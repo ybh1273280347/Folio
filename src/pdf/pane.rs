@@ -13,7 +13,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use folio_pdf::{NormRect, Selection};
-use super::viewer::{Highlight, PdfEvent, PdfView};
+use folio_pdf_viewer::{Highlight, PdfEvent, PdfStrings, PdfStyle, PdfView, QuestionMark};
 use std::path::PathBuf;
 
 pub enum PdfPaneEvent {
@@ -68,17 +68,86 @@ pub struct PdfPane {
     _subscriptions: Vec<Subscription>,
 }
 
+fn pdf_style() -> PdfStyle {
+    let p = crate::theme::palette();
+    PdfStyle {
+        bg: gpui_kit::rgb(p.background).into(),
+        canvas_bg: p.island_canvas().into(),
+        border: p.subtle_border().into(),
+        divider: p.subtle_divider().into(),
+        placeholder_bg: gpui_kit::rgb(p.surface).into(),
+        placeholder_fg: gpui_kit::rgb(p.muted).into(),
+        header_fg: gpui_kit::rgb(p.text).into(),
+        header_muted: gpui_kit::rgb(p.muted).into(),
+        surface: p.elevated_surface().into(),
+        card_border: p.card_border().into(),
+        hover: gpui_kit::rgb(p.hover).into(),
+        pressed: gpui_kit::rgb(p.pressed).into(),
+        accent: gpui_kit::rgb(p.accent).into(),
+        is_dark: p.is_dark(),
+    }
+}
+
+fn pdf_strings() -> PdfStrings {
+    use crate::i18n::media::*;
+    PdfStrings {
+        search_placeholder: PDF_SEARCH_PLACEHOLDER.get(),
+        highlight: PDF_HIGHLIGHT.get(),
+        highlighter: PDF_HIGHLIGHTER.get(),
+        clear: PDF_CLEAR.get(),
+        add_note: PDF_ADD_NOTE.get(),
+        copy: PDF_COPY.get(),
+        translate: TRANSLATE_TITLE.get(),
+        ask_ai: PDF_ASK_AI.get(),
+        send_to_canvas: PDF_SEND_TO_CANVAS.get(),
+        add_bookmark: PDF_ADD_BOOKMARK.get(),
+        remove_bookmark: PDF_REMOVE_BOOKMARK.get(),
+        bookmark_page: PDF_BOOKMARK_PAGE.get(),
+        unbookmark_page: PDF_UNBOOKMARK_PAGE.get(),
+        prev_page: PDF_PREV_PAGE.get(),
+        next_page: PDF_NEXT_PAGE.get(),
+        page_jump_tip: PDF_PAGE_JUMP_TIP.get(),
+        zoom_out: PDF_ZOOM_OUT.get(),
+        fit_page: PDF_FIT_PAGE.get(),
+        zoom_in: PDF_ZOOM_IN.get(),
+        actual_size: PDF_ACTUAL_SIZE.get(),
+        prev_match: PDF_PREV_MATCH.get(),
+        next_match: PDF_NEXT_MATCH.get(),
+        close_find: PDF_CLOSE_FIND.get(),
+        scroll_top: PDF_SCROLL_TOP.get(),
+        scroll_bottom: PDF_SCROLL_BOTTOM.get(),
+        no_outline: PDF_NO_OUTLINE.get(),
+        no_bookmarks: PDF_NO_BOOKMARKS.get(),
+        all_pages: PDF_TAB_ALL_PAGES.get(),
+        bookmarks: PDF_TAB_BOOKMARKS.get(),
+        outline: PDF_TAB_OUTLINE.get(),
+        open_failed: PDF_OPEN_FAILED.get(),
+        loading: PDF_LOADING.get(),
+        page_number: pdf_page_number,
+        err_read: pdf_err_read,
+        err_open: pdf_err_open,
+    }
+}
+
 impl PdfPane {
     pub fn path(&self) -> &std::path::Path { &self.path }
 
     pub(crate) fn set_questions(&mut self, questions: std::rc::Rc<Vec<crate::ai::Question>>, cx: &mut Context<Self>) {
         self.questions = questions;
         if let Some(view) = &self.view {
-            view.update(cx, |v, cx| {
-                v.questions = self.questions.clone();
-                cx.notify();
-            });
+            view.update(cx, |v, cx| v.set_questions(self.question_marks(), cx));
         }
+    }
+
+    fn question_marks(&self) -> Vec<QuestionMark> {
+        self.questions.iter().enumerate().filter_map(|(index, question)| {
+            match &question.source {
+                crate::ai::QuestionSource::Pdf { path, page } if path == &self.path => {
+                    Some(QuestionMark { index, page: *page, rects: question.rects.clone() })
+                }
+                _ => None,
+            }
+        }).collect()
     }
 
     pub fn is_outline_open(&self, cx: &App) -> bool {
@@ -325,7 +394,7 @@ impl PdfPane {
 
     fn mount_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        let view = cx.new(|cx| PdfView::new(path, window, cx));
+        let view = cx.new(|cx| PdfView::new(path, pdf_style, pdf_strings(), window, cx));
         let palette: Vec<(SharedString, Hsla)> = HIGHLIGHT_COLORS
             .iter()
             .map(|(id, _label, hex)| (SharedString::from(*id), gpui_kit::rgb(*hex).into()))
@@ -334,7 +403,7 @@ impl PdfPane {
         let highlights = self.build_highlights();
         let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
         view.update(cx, |v, cx| {
-            v.questions = self.questions.clone();
+            v.set_questions(self.question_marks(), cx);
             v.set_highlight_palette(palette, cx);
             v.set_highlights(highlights, cx);
             v.set_bookmarks(bookmarks, cx);
@@ -401,8 +470,15 @@ impl PdfPane {
                     |this| &mut this.translate,
                 );
             }
-            PdfEvent::AskAi(question, anchor) => {
-                cx.emit(PdfPaneEvent::AskAi(question.clone(), *anchor));
+            PdfEvent::AskAi { text, page, rects, anchor } => {
+                let mut question = crate::ai::Question::new(text.clone(), crate::ai::QuestionSource::Pdf {
+                    path: self.path.clone(), page: *page,
+                });
+                question.rects = rects.clone();
+                cx.emit(PdfPaneEvent::AskAi(question, *anchor));
+            }
+            PdfEvent::QuestionClicked { index, anchor } => {
+                cx.emit(PdfPaneEvent::AskAi(self.questions[*index].clone(), *anchor));
             }
             PdfEvent::ClearHighlights { page, erase_rects, box_rect } => {
                 self.clear_highlights_in_range(*page, erase_rects.clone(), *box_rect, cx);
@@ -820,7 +896,7 @@ impl PdfPane {
             input.set_placeholder(crate::i18n::media::PDF_ANN_PLACEHOLDER.get(), window, cx);
         });
         if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.refresh_locale(window, cx));
+            view.update(cx, |view, cx| view.refresh_locale(pdf_strings(), window, cx));
         }
     }
 

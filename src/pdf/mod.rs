@@ -1,7 +1,5 @@
-//! PDF pane and virtualized GPUI viewer.
+//! Connect the PDF viewer to Folio's document and annotation workflows.
 
 mod pane;
-mod viewer;
 
 pub use pane::{PdfPane, PdfPaneEvent};
-pub use viewer::render_page;

@@ -34,12 +34,14 @@ crates/folio-ui/
     ├── dropdown_search.rs
     ├── reorder_motion.rs
     ├── scrollbar.rs
+    ├── question_badge.rs
     ├── selection_indicator.rs
     └── toggle_switch.rs
 ```
 
 | 控件 | 文件 | 用途 |
 | --- | --- | --- |
+| `question_badge` | `src/question_badge.rs` | PDF、Markdown 和 AI 回答共用的问题序号徽标。调用方传入从 1 开始的全局序号和相对坐标，负责绑定点击行为 |
 | `SharedSelectionIndicator` | `src/selection_indicator.rs` | 在多个标签、选项或行之间复用并滑动同一个选中背景 |
 | `DropdownSearch` | `src/dropdown_search.rs` | 包装 `gpui-kit::Select`，统一可搜索下拉弹层的搜索框 |
 | `DropdownSearchField` | `src/dropdown_search.rs` | 供自管筛选和结果列表的弹层复用搜索框外壳 |

@@ -1,6 +1,6 @@
 //! Top-level Render implementation for PdfView, plus loading/error views and tooltip component.
 
-use crate::ui::FolioTooltipExt as _;
+use folio_ui::FolioTooltipExt as _;
 use super::*;
 
 impl Render for PdfView {
@@ -42,13 +42,13 @@ impl Render for PdfView {
         if !waiting_for_initial_fit {
             self.ensure_window(window, cx);
         }
-        let style = PdfStyle::current();
+        let style = (self.style)();
 
         if let Some(err) = &self.load_error {
-            return load_failed(style, err.clone()).into_any_element();
+            return load_failed(style, self.strings.open_failed, err.clone()).into_any_element();
         }
         if self.dims.is_empty() {
-            return loading(style).into_any_element();
+            return loading(style, self.strings.loading).into_any_element();
         }
 
         let total = self.dims.len();
@@ -96,7 +96,7 @@ impl Render for PdfView {
                     .child(
                         div()
                             .text_color(style.placeholder_fg)
-                            .child(crate::i18n::media::pdf_page_number(i + 1)),
+                            .child((self.strings.page_number)(i + 1)),
                     ),
             };
             // Markup: paint text highlights as unified single-contour rounded silhouettes
@@ -294,9 +294,9 @@ impl Render for PdfView {
                         }
                     }
                 }
-                for (index, q) in self.questions.iter().enumerate() {
-                    let crate::ai::QuestionSource::Pdf { path, page } = &q.source else { continue };
-                    if path != &self.path || *page != i + 1 { continue; }
+                for q in &self.questions {
+                    if q.page != i + 1 { continue; }
+                    let index = q.index;
                     for r in &q.rects {
                         slot = slot.child(div().absolute().left(px(r.x * page_width)).top(px(r.y * disp_h))
                             .w(px(r.w * page_width)).h(px(r.h * disp_h))
@@ -304,10 +304,10 @@ impl Render for PdfView {
                     }
                     if let Some(end) = q.rects.last() {
                         let pos = gpui::point(px((end.right() * page_width).min(page_width - 22.)), px((end.y * disp_h - 18.).max(0.)));
-                        slot = slot.child(crate::ai::question_badge(index + 1, pos)
+                        slot = slot.child(folio_ui::question_badge(index + 1, pos)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.emit(PdfEvent::AskAi(this.questions[index].clone(), window.mouse_position()));
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                cx.emit(PdfEvent::QuestionClicked { index, anchor: window.mouse_position() });
                             })));
                     }
                 }
@@ -467,7 +467,7 @@ impl Render for PdfView {
                                         .rounded(px(1.5))
                                         .bg(active_hl_color),
                                 )
-                                .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_HIGHLIGHT.get()))
+                                .folio_tooltip("pdf-selection", self.tip_text(self.strings.highlight))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.palette_open = !this.palette_open;
                                     cx.notify();
@@ -477,7 +477,7 @@ impl Render for PdfView {
                             .child(
                                 pill_btn(SharedString::from(format!("pdf-sel-comment-{i}")), false)
                                     .child(Icon::new(IconName::MessageSquarePlus).size(px(14.0)))
-                                    .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_ADD_NOTE.get()))
+                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.add_note))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.text_sel = None;
                                         this.palette_open = false;
@@ -498,7 +498,7 @@ impl Render for PdfView {
                                         false,
                                     )
                                     .child(Icon::new(IconName::Copy).size(px(14.0)))
-                                    .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_COPY.get()))
+                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.copy))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         if let Some(text) = this.extract_selected_text(sel_state) {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -518,7 +518,7 @@ impl Render for PdfView {
                                     false,
                                 )
                                 .child(Icon::new(IconName::Languages).size(px(14.0)))
-                                .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::TRANSLATE_TITLE.get()))
+                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.translate))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
@@ -540,17 +540,16 @@ impl Render for PdfView {
                                     false,
                                 )
                                 .child(Icon::new(IconName::Sparkles).size(px(14.0)))
-                                .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_ASK_AI.get()))
+                                .folio_tooltip("pdf-selection", self.tip_text(self.strings.ask_ai))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
-                                        let mut q = crate::ai::Question::new(text, crate::ai::QuestionSource::Pdf {
-                                            path: this.path.clone(), page: i + 1,
-                                        });
-                                        q.rects = question_rects.clone();
                                         this.text_sel = None;
-                                        cx.emit(PdfEvent::AskAi(q, window.mouse_position()));
+                                        cx.emit(PdfEvent::AskAi {
+                                            text, page: i + 1, rects: question_rects.clone(),
+                                            anchor: window.mouse_position(),
+                                        });
                                     }
                                     this.palette_open = false;
                                     cx.notify();
@@ -567,7 +566,7 @@ impl Render for PdfView {
                                     false,
                                 )
                                 .child(Icon::new(IconName::LayoutGrid).size(px(14.0)))
-                                .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_SEND_TO_CANVAS.get()))
+                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.send_to_canvas))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let quote = this
                                         .extract_selected_text(sel_state)
@@ -679,7 +678,7 @@ impl Render for PdfView {
                                                 .line_height(px(14.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(style.header_muted)
-                                                .child(crate::i18n::media::PDF_HIGHLIGHTER.get()),
+                                                .child(self.strings.highlighter),
                                         )
                                         .child(
                                             div()
@@ -695,7 +694,7 @@ impl Render for PdfView {
                                                 .line_height(px(14.0))
                                                 .text_color(style.header_muted)
                                                 .cursor_pointer()
-                                                .child(crate::i18n::media::PDF_CLEAR.get())
+                                                .child(self.strings.clear)
                                                 .on_click(cx.listener(
                                                     move |this, _, _window, cx| {
                                                         this.text_sel = None;
@@ -841,7 +840,7 @@ impl Render for PdfView {
                             .size(px(22.0))
                             .rounded(px(5.0))
                             .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
-                            .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_PREV_PAGE.get())),
+                            .folio_tooltip("pdf-viewport", self.tip_text(self.strings.prev_page)),
                     )
                     .child(
                         div()
@@ -868,14 +867,14 @@ impl Render for PdfView {
                                 window.focus(&this.focus, cx);
                                 cx.notify();
                             }))
-                            .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_PAGE_JUMP_TIP.get())),
+                            .folio_tooltip("pdf-viewport", self.tip_text(self.strings.page_jump_tip)),
                     )
                     .child(
                         self.icon_control("pdf-next", IconName::ChevronRight, false)
                             .size(px(22.0))
                             .rounded(px(5.0))
                             .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
-                            .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_NEXT_PAGE.get())),
+                            .folio_tooltip("pdf-viewport", self.tip_text(self.strings.next_page)),
                     )
                     .child({
                         let bookmarked = !self.dims.is_empty() && self.is_page_bookmarked(current);
@@ -888,9 +887,9 @@ impl Render for PdfView {
                             .folio_tooltip(
                                 "pdf-viewport",
                                 self.tip_text(if bookmarked {
-                                    crate::i18n::media::PDF_UNBOOKMARK_PAGE.get()
+                                    self.strings.unbookmark_page
                                 } else {
-                                    crate::i18n::media::PDF_BOOKMARK_PAGE.get()
+                                    self.strings.bookmark_page
                                 }),
                             )
                     }),
@@ -901,7 +900,7 @@ impl Render for PdfView {
                     .size(px(22.0))
                     .rounded(px(5.0))
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
-                    .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_ZOOM_OUT.get())),
+                    .folio_tooltip("pdf-viewport", self.tip_text(self.strings.zoom_out)),
             )
             .child(
                 div()
@@ -921,7 +920,7 @@ impl Render for PdfView {
                     })
                     .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
                     .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
-                    .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_FIT_PAGE.get()))
+                    .folio_tooltip("pdf-viewport", self.tip_text(self.strings.fit_page))
                     .child(format!("{zoom_percent}%")),
             )
             .child(
@@ -929,7 +928,7 @@ impl Render for PdfView {
                     .size(px(22.0))
                     .rounded(px(5.0))
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
-                    .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_ZOOM_IN.get())),
+                    .folio_tooltip("pdf-viewport", self.tip_text(self.strings.zoom_in)),
             )
             .child(capsule_sep())
             .child(
@@ -953,7 +952,7 @@ impl Render for PdfView {
                             .hover(move |s| s.bg(style.hover))
                             .on_click(cx.listener(|this, _, _window, cx| this.reset_zoom(cx)))
                     })
-                    .folio_tooltip("pdf-viewport", self.tip_text(crate::i18n::media::PDF_ACTUAL_SIZE.get()))
+                    .folio_tooltip("pdf-viewport", self.tip_text(self.strings.actual_size))
                     .child("100%"),
             );
 
@@ -1322,13 +1321,13 @@ impl Render for PdfView {
                         self.icon_control("pdf-find-prev", IconName::ChevronLeft, false)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.prev_match(cx)))
-                            .folio_tooltip("pdf-search", self.tip_text(crate::i18n::media::PDF_PREV_MATCH.get())),
+                            .folio_tooltip("pdf-search", self.tip_text(self.strings.prev_match)),
                     )
                     .child(
                         self.icon_control("pdf-find-next", IconName::ChevronRight, false)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.next_match(cx)))
-                            .folio_tooltip("pdf-search", self.tip_text(crate::i18n::media::PDF_NEXT_MATCH.get())),
+                            .folio_tooltip("pdf-search", self.tip_text(self.strings.next_match)),
                     )
                     .child(
                         self.icon_control("pdf-find-close", IconName::Close, false)
@@ -1336,7 +1335,7 @@ impl Render for PdfView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_search(window, cx)),
                             )
-                            .folio_tooltip("pdf-search", self.tip_text(crate::i18n::media::PDF_CLOSE_FIND.get())),
+                            .folio_tooltip("pdf-search", self.tip_text(self.strings.close_find)),
                     ),
             ))
         } else {
@@ -1471,7 +1470,7 @@ impl Render for PdfView {
                         make_jump_btn(
                             "pdf-scroll-top",
                             IconName::ChevronUp,
-                            crate::i18n::media::PDF_SCROLL_TOP.get(),
+                            self.strings.scroll_top,
                         )
                         .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
                     }))
@@ -1479,7 +1478,7 @@ impl Render for PdfView {
                         make_jump_btn(
                             "pdf-scroll-bottom",
                             IconName::ChevronDown,
-                            crate::i18n::media::PDF_SCROLL_BOTTOM.get(),
+                            self.strings.scroll_bottom,
                         )
                         .on_click(cx.listener(|this, _, _window, cx| this.scroll_to_bottom(cx)))
                     }))
@@ -1580,7 +1579,7 @@ impl Render for PdfView {
 
 /// The terminal-failure pane: the file name stays in the tab; the pane says
 /// why the viewer is empty (instead of an eternal loading indicator).
-fn load_failed(style: PdfStyle, err: SharedString) -> impl IntoElement {
+fn load_failed(style: PdfStyle, title: &'static str, err: SharedString) -> impl IntoElement {
     div()
         .size_full()
         .flex()
@@ -1592,7 +1591,7 @@ fn load_failed(style: PdfStyle, err: SharedString) -> impl IntoElement {
         .child(
             div()
                 .text_color(style.placeholder_fg)
-                .child(crate::i18n::media::PDF_OPEN_FAILED.get()),
+                .child(title),
         )
         .child(
             div()
@@ -1603,7 +1602,7 @@ fn load_failed(style: PdfStyle, err: SharedString) -> impl IntoElement {
         )
 }
 
-fn loading(style: PdfStyle) -> impl IntoElement {
+fn loading(style: PdfStyle, label: &'static str) -> impl IntoElement {
     div()
         .size_full()
         .flex()
@@ -1613,6 +1612,6 @@ fn loading(style: PdfStyle) -> impl IntoElement {
         .child(
             div()
                 .text_color(style.placeholder_fg)
-                .child(crate::i18n::media::PDF_LOADING.get()),
+                .child(label),
         )
 }

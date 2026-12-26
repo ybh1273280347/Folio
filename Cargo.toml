@@ -26,6 +26,7 @@ folio-markdown-editor = { path = "crates/folio-markdown-editor", default-feature
 gpui_xterm = { git = "https://github.com/ybh1273280347/gpui_xterm.git", rev = "72e33d1" }
 portable-pty = "0.9"
 folio-pdf = { path = "crates/folio-pdf" }
+folio-pdf-viewer = { path = "crates/folio-pdf-viewer" }
 folio-ui = { path = "crates/folio-ui" }
 pdf-inspector = "1.27.0"
 image = "0.25.10"

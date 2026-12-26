@@ -2614,6 +2614,7 @@ dependencies = [
  "folio-canvas",
  "folio-markdown-editor",
  "folio-pdf",
+ "folio-pdf-viewer",
  "folio-ui",
  "gpui-kit",
  "gpui-webview",
@@ -2671,6 +2672,17 @@ version = "0.1.0"
 dependencies = [
  "hayro",
  "kurbo 0.13.1",
+ "log",
+]
+
+[[package]]
+name = "folio-pdf-viewer"
+version = "0.1.0"
+dependencies = [
+ "folio-pdf",
+ "folio-ui",
+ "gpui-kit",
+ "image",
  "log",
 ]
 

@@ -381,7 +381,7 @@ impl Workspace {
                     let doc = folio_pdf::parse(Arc::new(bytes)).ok()?;
                     let (page_w, _) = folio_pdf::page_dims(&doc).into_iter().next()?;
                     let scale = (240.0 / page_w.max(1.0)).clamp(0.18, 0.65);
-                    crate::pdf::render_page(&doc, 0, scale).ok()
+                    folio_pdf_viewer::render_page(&doc, 0, scale).ok()
                 });
                 rendered.push((hash, thumb));
             }

@@ -1,6 +1,6 @@
 //! Left-hand PDF navigation sidebar: outline tree, thumbnail lazy-loader, and 3-tab panel shell.
 
-use crate::ui::FolioTooltipExt as _;
+use folio_ui::FolioTooltipExt as _;
 use super::*;
 
 impl PdfView {
@@ -276,9 +276,9 @@ impl PdfView {
             .folio_tooltip(
                 "pdf-sidebar",
                 self.tip_text(if is_bookmarked {
-                    crate::i18n::media::PDF_REMOVE_BOOKMARK.get()
+                    self.strings.remove_bookmark
                 } else {
-                    crate::i18n::media::PDF_ADD_BOOKMARK.get()
+                    self.strings.add_bookmark
                 }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -388,7 +388,7 @@ impl PdfView {
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .child(crate::i18n::media::PDF_NO_OUTLINE.get()),
+                                    .child(self.strings.no_outline),
                             )
                             .into_any_element()
                     } else {
@@ -491,7 +491,7 @@ impl PdfView {
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .child(crate::i18n::media::PDF_NO_BOOKMARKS.get()),
+                                    .child(self.strings.no_bookmarks),
                             )
                             .into_any_element()
                     } else {
@@ -604,7 +604,7 @@ impl PdfView {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(style.header_fg)
-                                .child(crate::i18n::media::PDF_TAB_ALL_PAGES.get()),
+                                .child(self.strings.all_pages),
                         ),
                 )
                 .child(
@@ -620,21 +620,21 @@ impl PdfView {
                             "pdf-outline-view-thumbs",
                             IconName::LayoutGrid,
                             OutlineMode::Thumbnails,
-                            crate::i18n::media::PDF_TAB_ALL_PAGES.get(),
+                            self.strings.all_pages,
                             cx,
                         ))
                         .child(make_tab(
                             "pdf-outline-view-bookmarks",
                             IconName::Bookmark,
                             OutlineMode::Bookmarks,
-                            crate::i18n::media::PDF_TAB_BOOKMARKS.get(),
+                            self.strings.bookmarks,
                             cx,
                         ))
                         .child(make_tab(
                             "pdf-outline-view-dir",
                             IconName::ListTree,
                             OutlineMode::Directory,
-                            crate::i18n::media::PDF_TAB_OUTLINE.get(),
+                            self.strings.outline,
                             cx,
                         ))
                         .child(indicator_layer),
