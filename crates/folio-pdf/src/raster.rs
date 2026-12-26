@@ -2,15 +2,12 @@
 
 use std::sync::Arc;
 
-use gpui_kit::gpui::RenderImage;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
-use image::{Frame, RgbaImage};
 
-use crate::pdf::outline::{self, OutlineItem, PdfLink};
+use crate::outline::{self, OutlineItem, PdfLink};
 
-/// feature) and caches pages internally, so it's shared via `Arc` across the
-/// background render tasks.
+/// Parsed once and shared across background render tasks via `Arc`.
 pub type Document = Pdf;
 
 /// Why loading a PDF failed.
@@ -44,19 +41,16 @@ pub fn parse_with_password(
     }
 }
 
-/// Everything [`PdfView`] needs to display a document: the parsed doc, per-page
-/// sizes, the outline, and per-page links.
-pub(super) struct Prepared {
-    pub(super) doc: Arc<Document>,
-    pub(super) dims: Vec<(f32, f32)>,
-    pub(super) toc: Vec<OutlineItem>,
-    pub(super) links: Vec<Vec<PdfLink>>,
+/// Document and navigation data ready for display.
+pub struct Prepared {
+    pub doc: Arc<Document>,
+    pub dims: Vec<(f32, f32)>,
+    pub toc: Vec<OutlineItem>,
+    pub links: Vec<Vec<PdfLink>>,
 }
 
-/// Parse `bytes` with `password` and measure it — the off-thread half of a load,
-/// shared by the initial open, a password [`PdfView::unlock`], and
-/// [`PdfView::replace_bytes`].
-pub(super) fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
+/// Parse and measure on initial load, password retry or replacement.
+pub fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
     let doc = parse_with_password(bytes, password)?;
     let dims = page_dims(&doc);
     let toc = outline::outline(&doc);
@@ -75,7 +69,8 @@ pub fn page_dims(doc: &Document) -> Vec<(f32, f32)> {
     doc.pages().iter().map(|p| p.render_dimensions()).collect()
 }
 
-pub(super) fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
+/// Render a zero-based page to (width, height, opaque row-major BGRA8 pixels).
+pub fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let pixmaps = hayro::render_pdf(doc, scale, InterpreterSettings::default(), Some(idx..=idx))
         .ok_or_else(|| format!("render page {idx}"))?;
     let pixmap = pixmaps
@@ -101,32 +96,4 @@ pub(super) fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Res
         out[3] = 255;
     }
     Ok((w, h, bgra))
-}
-
-/// Rasterize a single page (0-based) of an already-parsed [`Document`] at `scale`
-/// (PDF point-size × this) to a BGRA `RenderImage` composited onto white. Higher
-/// scale = sharper but more memory; [`PdfView`] picks `scale` from the display's
-/// pixel ratio, zoom, and quality so pages are crisp without wasting memory.
-pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
-    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
-    let buf = RgbaImage::from_raw(w, h, bgra).ok_or_else(|| "bad pixel buffer".to_string())?;
-    Ok(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
-}
-
-pub(super) fn render_page_rehydratable(
-    doc: &Arc<Document>,
-    idx: usize,
-    scale: f32,
-) -> Result<Arc<RenderImage>, String> {
-    render_page(doc, idx, scale)
-}
-
-/// True if a link/image `src` points at a PDF (by extension, case-insensitive).
-#[allow(dead_code)]
-pub fn is_pdf(src: &str) -> bool {
-    let src = src.trim_end();
-    // A URL query (`report.pdf?v=2`) doesn't change what the file is; `#`
-    // stays — it's the page-jump anchor (`file.pdf#p3`), stripped by callers.
-    let path = src.split('?').next().unwrap_or(src);
-    path.to_lowercase().ends_with(".pdf")
 }

@@ -378,10 +378,10 @@ impl Workspace {
             for (rel_path, hash) in pending {
                 let abs = root.join(rel_path.replace('/', "\\"));
                 let thumb = std::fs::read(&abs).ok().and_then(|bytes| {
-                    let doc = crate::pdf::parse(Arc::new(bytes)).ok()?;
-                    let (page_w, _) = crate::pdf::page_dims(&doc).into_iter().next()?;
+                    let doc = folio_pdf::parse(Arc::new(bytes)).ok()?;
+                    let (page_w, _) = folio_pdf::page_dims(&doc).into_iter().next()?;
                     let scale = (240.0 / page_w.max(1.0)).clamp(0.18, 0.65);
-                    crate::pdf::render_page(&doc, 0, scale).ok()
+                    folio_pdf_viewer::render_page(&doc, 0, scale).ok()
                 });
                 rendered.push((hash, thumb));
             }

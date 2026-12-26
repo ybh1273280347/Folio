@@ -6,6 +6,7 @@ mod minimap;
 mod popovers;
 
 use super::*;
+use folio_ui::question_badge;
 use crate::ui::{RADIUS, SPACING};
 
 pub(super) fn inline_quote_token(

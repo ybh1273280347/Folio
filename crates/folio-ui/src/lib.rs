@@ -2,6 +2,7 @@
 
 mod dropdown_search;
 pub mod hover_intent;
+mod question_badge;
 mod radius;
 mod reorder_motion;
 mod scrollbar;
@@ -21,6 +22,7 @@ pub use hover_intent::{
     SUBMENU_OPEN_DELAY_MS, SWAP_CROSSFADE_MS, SWAP_FAST_DWELL_MS, SWAP_SLOW_DWELL_MS, SafeTriangle,
     VELOCITY_WINDOW_MS, is_instant_hover_modifier, on_instant_hover_press, point_in_triangle,
 };
+pub use question_badge::question_badge;
 pub use radius::{
     RADIUS, RADIUS_CARD_PX, RADIUS_CHIP_PX, RADIUS_CONTROL_PX, RADIUS_DIALOG_PX, RadiusTokens,
 };

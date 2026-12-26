@@ -189,11 +189,11 @@ pub fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<Prepared, Failure>
     let (quote, comment) = validate_create(params)?;
     let page = params.page.filter(|p| *p > 0)
         .ok_or_else(|| Failure::new("invalid_page", crate::i18n::tags::ERR_ANN_PDF_PAGE_REQUIRED.get()))?;
-    let document = crate::pdf::parse(Arc::new(bytes)).map_err(|e| Failure::new("parse_error", crate::i18n::tags::err_ann_pdf_parse(&e)))?;
+    let document = folio_pdf::parse(Arc::new(bytes)).map_err(|e| Failure::new("parse_error", crate::i18n::tags::err_ann_pdf_parse(&e)))?;
     if page > document.pages().len() {
         return Err(Failure::new("invalid_page", crate::i18n::tags::err_ann_pdf_page_count(document.pages().len())));
     }
-    let text = crate::pdf::extract_page_text(&document, page - 1)
+    let text = folio_pdf::extract_page_text(&document, page - 1)
         .filter(|text| !text.is_empty()).ok_or_else(|| Failure::new("no_text_layer", crate::i18n::tags::ERR_ANN_PDF_NO_TEXT_LAYER.get()))?;
     let matches = text.find_matches(quote);
     let index = choose_match(params, matches.iter().enumerate().map(|(i, rects)|

@@ -6,21 +6,21 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
 
 1. **零文档内顶栏与画布景深**
    - 内容区顶部不设常驻工具栏，侧边不设常驻窄工具轨，让正文或页面直顶标签栏下方，最大化阅读与编辑视野。
-   - 分页或画布类文档使用浅灰底板（`palette.island_canvas()`）承载页面，纸面通过柔和投影与极细发丝边浮于底板之上，避免生硬的 `1px` 实线边框。[PDF 视图](src/pdf/viewer.rs) · [主题令牌](src/theme.rs)
+   - 分页或画布类文档使用浅灰底板（`palette.island_canvas()`）承载页面，纸面通过柔和投影与极细发丝边浮于底板之上，避免生硬的 `1px` 实线边框。[PDF 视图](crates/folio-pdf-viewer/src/render.rs) · [主题令牌](src/theme.rs)
 2. **标签栏双侧槽位（主标签页与分屏阅读栏一致）**
    - **最左侧**：文档具备结构或分页导航时，统一挂载大纲开关按钮（`IconName::ListTree`，`26×26`），控制左侧导航面板开合。
    - **最右侧**：只放置当前文档最高频的 2～3 个动作图标（`26×26`，如 Markdown 的图谱/复制/源码、PDF 的查找/批注），低频操作收纳进菜单或快捷键，不在内容区重复摆放入口。[主标签栏](src/workspace/documents/view.rs) · [分屏阅读栏](src/workspace/documents.rs)
 3. **左侧统一导航面板（大纲与多视图切换）**
    - 文档内导航（目录大纲、页面缩略图等）统一停靠在文档最左侧；同一文档若存在多种导航视图（如 PDF 的「目录 / 缩略图」），收进同一面板顶部切换，不拆成左右两个面板。
-   - 树形目录统一采用父级折叠箭头、`1px` 竖向层级引导线与当前活动位置左侧主题色竖条；无目录时自动回退至可用视图（如缩略图）。[Markdown 大纲](src/markdown/pane/outline.rs) · [PDF 大纲与缩略图](src/pdf/viewer.rs)
+   - 树形目录统一采用父级折叠箭头、`1px` 竖向层级引导线与当前活动位置左侧主题色竖条；无目录时自动回退至可用视图（如缩略图）。[Markdown 大纲](src/markdown/pane/outline.rs) · [PDF 大纲与缩略图](crates/folio-pdf-viewer/src/sidebar.rs)
 4. **右下角悬浮视口胶囊（缩放 + 文档特有定位）**
    - 所有可缩放视图在右下角统一悬浮极简圆角胶囊：`[ −  N%  + | 100% ]`——点击中间百分比适应视图，点击右侧 `100%` 复位（当前已为 `100%` 时 50% 透明度置灰）；默认打开尽量以 `100%` 呈现。
-   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/pane.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](src/pdf/viewer.rs)
+   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/pane.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](crates/folio-pdf-viewer/src/render.rs)
 5. **零模式切换的直觉鼠标语义**
    - 尽量不引入「选择 / 抓手 / 框选」模式切换按钮，全应用沿用同一套鼠标语义：
      - **左键落点在内容/文字上拖拽**：光标选取，松手按需弹出悬浮操作胶囊（高亮、批注、复制、翻译、问 AI、发送到画布等）；
      - **左键落点在空白处拖拽**：直接矩形框选区域（`Alt + 左键拖拽` 可在文字上强制框选）；
-     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](src/pdf/viewer.rs) · [Windows 拖拽光标](https://github.com/ybh1273280347/gpui/blob/folio/v0.3.0/crates/gpui_platform_windows/src/events.rs)
+     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](crates/folio-pdf-viewer/src/render.rs) · [Windows 拖拽光标](https://github.com/ybh1273280347/gpui/blob/folio/v0.3.0/crates/gpui_platform_windows/src/events.rs)
 6. **右侧共享批注抽屉与原地无框编辑**
    - 支持批注的文档统一在右侧展开可拖拽调宽抽屉，复用共享批注卡片样式、Markdown+公式评论渲染、按页/按序分组以及双击原地无框编辑，不各写一套重边框彩色卡片。[共享批注组件](src/annotations/ui.rs) · [PDF 批注抽屉](src/pdf/pane.rs) · [Markdown 批注抽屉](src/markdown/pane/view.rs)
 

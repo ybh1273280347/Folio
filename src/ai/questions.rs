@@ -28,7 +28,7 @@ pub struct Question {
     pub annotation: String,
     pub source: QuestionSource,
     #[serde(skip)]
-    pub rects: Vec<crate::pdf::NormRect>,
+    pub rects: Vec<folio_pdf::NormRect>,
     #[serde(skip)]
     pub answer_position: Option<Point<Pixels>>,
 }
@@ -69,27 +69,6 @@ pub(super) fn split_questions(body: &str) -> (Vec<Question>, &str) {
         return (items, tail.strip_prefix('\n').unwrap_or(tail));
     }
     (Vec::new(), body)
-}
-
-pub(crate) fn question_badge(number: usize, position: Point<Pixels>) -> Stateful<Div> {
-    div()
-        .id(("question-badge", number))
-        .absolute()
-        .left(position.x)
-        .top(position.y)
-        .h(px(21.))
-        .min_w(px(21.))
-        .px(px(4.))
-        .rounded_full()
-        .rounded_bl(px(3.))
-        .bg(gpui_kit::rgb(0x0786ff))
-        .text_color(gpui_kit::rgb(0xffffff))
-        .text_size(px(12.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(number.to_string())
 }
 
 pub(crate) fn question_input(

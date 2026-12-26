@@ -1,0 +1,10 @@
+[package]
+name = "folio-pdf"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hayro = "0.8"
+kurbo = "0.13"
+log = "0.4"

@@ -190,7 +190,7 @@ impl Render for MarkdownPane {
                     if let Some(end) = rects.last() {
                         let pos = point((end.right() - pane_origin.x).min(pane_size.width - px(22.)),
                             end.top() - pane_origin.y - px(18.));
-                        question_marks.push(crate::ai::question_badge(index + 1, pos)
+                        question_marks.push(folio_ui::question_badge(index + 1, pos)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 cx.emit(MarkdownEvent::Question(pane.questions[index].clone(), window.mouse_position()));

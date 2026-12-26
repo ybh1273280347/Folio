@@ -5,10 +5,10 @@ mod render;
 mod search_selection;
 mod sidebar;
 
-pub use raster::{Document, page_dims, parse, render_page};
+pub use raster::render_page;
 #[cfg(test)]
 use raster::is_pdf;
-use raster::{LoadError, Prepared, prepare, render_page_rehydratable};
+use folio_pdf::{Document, LoadError, Prepared, prepare};
 use search_selection::{
     DragSelection, TextSelection, norm_rect_between, paint_silhouette_contours,
 };
@@ -35,13 +35,8 @@ use gpui_kit::component::{
 
 use gpui::{ClickEvent, MouseMoveEvent, PathBuilder, canvas, deferred};
 
-use super::outline::{LinkTarget, OutlineItem, PdfLink};
-use super::silhouette::{SilhouetteContour, build_highlight_silhouette};
-use super::text::{NormPoint, NormRect, PageText, Selection, extract_page_text};
-
-// ─────────────────────────────── Low-level primitives ───────────────────────────────
-
-/// A parsed PDF. Parse once (not per page) — re-parsing a large file for every page
+use folio_pdf::{LinkTarget, OutlineItem, PdfLink, SilhouetteContour, build_highlight_silhouette};
+use folio_pdf::{NormPoint, NormRect, PageText, Selection, extract_page_text};
 
 // ─────────────────────────────── Viewport virtualization ───────────────────────────────
 
@@ -322,46 +317,26 @@ struct Slot {
     failed_gen: Option<u64>,
 }
 
-/// Colors for [`PdfView`] chrome, projected directly from [`crate::theme::palette`].
+/// Colors for [`PdfView`] chrome, resolved from the host theme at render time.
 #[derive(Clone, Copy)]
-struct PdfStyle {
-    bg: Hsla,
-    canvas_bg: Hsla,
-    border: Hsla,
-    divider: Hsla,
-    placeholder_bg: Hsla,
-    placeholder_fg: Hsla,
-    header_fg: Hsla,
-    header_muted: Hsla,
-    surface: Hsla,
-    card_border: Hsla,
-    hover: Hsla,
-    pressed: Hsla,
-    accent: Hsla,
-    is_dark: bool,
+pub struct PdfStyle {
+    pub bg: Hsla,
+    pub canvas_bg: Hsla,
+    pub border: Hsla,
+    pub divider: Hsla,
+    pub placeholder_bg: Hsla,
+    pub placeholder_fg: Hsla,
+    pub header_fg: Hsla,
+    pub header_muted: Hsla,
+    pub surface: Hsla,
+    pub card_border: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub accent: Hsla,
+    pub is_dark: bool,
 }
 
 impl PdfStyle {
-    fn current() -> Self {
-        let p = crate::theme::palette();
-        Self {
-            bg: gpui_kit::rgb(p.background).into(),
-            canvas_bg: p.island_canvas().into(),
-            border: p.subtle_border().into(),
-            divider: p.subtle_divider().into(),
-            placeholder_bg: gpui_kit::rgb(p.surface).into(),
-            placeholder_fg: gpui_kit::rgb(p.muted).into(),
-            header_fg: gpui_kit::rgb(p.text).into(),
-            header_muted: gpui_kit::rgb(p.muted).into(),
-            surface: p.elevated_surface().into(),
-            card_border: p.card_border().into(),
-            hover: gpui_kit::rgb(p.hover).into(),
-            pressed: gpui_kit::rgb(p.pressed).into(),
-            accent: gpui_kit::rgb(p.accent).into(),
-            is_dark: p.is_dark(),
-        }
-    }
-
     fn popover_shadow(self) -> Vec<BoxShadow> {
         vec![
             BoxShadow::new(
@@ -448,7 +423,53 @@ struct SearchMatch {
     rects: Vec<NormRect>,
 }
 
-/// Events emitted by [`PdfView`] for [`super::PdfPane`] to handle.
+/// A question on this document. The index is in the host's full question list.
+pub struct QuestionMark {
+    pub index: usize,
+    pub page: usize,
+    pub rects: Vec<NormRect>,
+}
+
+/// Localized labels supplied at creation and on locale changes.
+pub struct PdfStrings {
+    pub search_placeholder: &'static str,
+    pub highlight: &'static str,
+    pub highlighter: &'static str,
+    pub clear: &'static str,
+    pub add_note: &'static str,
+    pub copy: &'static str,
+    pub translate: &'static str,
+    pub ask_ai: &'static str,
+    pub send_to_canvas: &'static str,
+    pub add_bookmark: &'static str,
+    pub remove_bookmark: &'static str,
+    pub bookmark_page: &'static str,
+    pub unbookmark_page: &'static str,
+    pub prev_page: &'static str,
+    pub next_page: &'static str,
+    pub page_jump_tip: &'static str,
+    pub zoom_out: &'static str,
+    pub fit_page: &'static str,
+    pub zoom_in: &'static str,
+    pub actual_size: &'static str,
+    pub prev_match: &'static str,
+    pub next_match: &'static str,
+    pub close_find: &'static str,
+    pub scroll_top: &'static str,
+    pub scroll_bottom: &'static str,
+    pub no_outline: &'static str,
+    pub no_bookmarks: &'static str,
+    pub all_pages: &'static str,
+    pub bookmarks: &'static str,
+    pub outline: &'static str,
+    pub open_failed: &'static str,
+    pub loading: &'static str,
+    pub page_number: fn(usize) -> String,
+    pub err_read: fn(&dyn std::fmt::Display) -> String,
+    pub err_open: fn(&dyn std::fmt::Display) -> String,
+}
+
+/// Events emitted by [`PdfView`] for the host pane to handle.
 pub enum PdfEvent {
     LockChanged,
     LoadFailed,
@@ -479,7 +500,16 @@ pub enum PdfEvent {
         text: String,
         anchor: gpui::Point<gpui::Pixels>,
     },
-    AskAi(crate::ai::Question, gpui::Point<gpui::Pixels>),
+    AskAi {
+        text: String,
+        page: usize,
+        rects: Vec<NormRect>,
+        anchor: gpui::Point<gpui::Pixels>,
+    },
+    QuestionClicked {
+        index: usize,
+        anchor: gpui::Point<gpui::Pixels>,
+    },
     SendToCanvas {
         page: usize,
         quote: String,
@@ -498,8 +528,9 @@ pub enum PdfEvent {
 /// [`release`](PdfView::release) before dropping it (e.g. when its tab closes) to
 /// free the atlas textures gpui won't free on plain drop.
 pub struct PdfView {
-    pub(super) questions: std::rc::Rc<Vec<crate::ai::Question>>,
-    path: PathBuf,
+    questions: Vec<QuestionMark>,
+    style: fn() -> PdfStyle,
+    strings: PdfStrings,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
     pdf: Option<Arc<Document>>,
@@ -618,12 +649,14 @@ impl PdfView {
     /// Create a viewer for `path`, kicking off the off-thread read + parse + measure.
     pub fn new(
         path: PathBuf,
+        style: fn() -> PdfStyle,
+        strings: PdfStrings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(crate::i18n::media::PDF_SEARCH_PLACEHOLDER.get())
+                .placeholder(strings.search_placeholder)
         });
         let search_subscription = cx.subscribe(
             &search_input,
@@ -642,14 +675,13 @@ impl PdfView {
                 _ => {}
             },
         );
-        let load_path = path.clone();
         cx.spawn(async move |this, cx| {
             // Read the file off-thread, keep the bytes (so an encrypted PDF can be
             // retried with a password without re-reading), then parse + measure.
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = Arc::new(std::fs::read(&load_path).map_err(|e| e.to_string())?);
+                    let bytes = Arc::new(std::fs::read(path).map_err(|e| e.to_string())?);
                     Ok::<_, String>((bytes.clone(), prepare(bytes, "")))
                 })
                 .await;
@@ -658,7 +690,7 @@ impl PdfView {
                 Err(e) => {
                     log::error!("read pdf: {e}");
                     let _ = this.update(cx, |this, cx| {
-                        this.fail_load(crate::i18n::media::pdf_err_read(&e), cx);
+                        this.fail_load((this.strings.err_read)(&e), cx);
                     });
                     return;
                 }
@@ -675,7 +707,7 @@ impl PdfView {
                     }
                     Err(LoadError::Other(e)) => {
                         log::error!("parse pdf: {e}");
-                        this.fail_load(crate::i18n::media::pdf_err_open(&e), cx);
+                        this.fail_load((this.strings.err_open)(&e), cx);
                     }
                 }
             });
@@ -683,7 +715,8 @@ impl PdfView {
         .detach();
 
         Self {
-            path,
+            style,
+            strings,
             questions: Default::default(),
             pdf: None,
             bytes: None,
@@ -742,10 +775,17 @@ impl PdfView {
         }
     }
 
-    pub fn refresh_locale(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_questions(&mut self, questions: Vec<QuestionMark>, cx: &mut Context<Self>) {
+        self.questions = questions;
+        cx.notify();
+    }
+
+    pub fn refresh_locale(&mut self, strings: PdfStrings, window: &mut Window, cx: &mut Context<Self>) {
+        self.strings = strings;
         self.search_input.update(cx, |input, cx| {
-            input.set_placeholder(crate::i18n::media::PDF_SEARCH_PLACEHOLDER.get(), window, cx);
+            input.set_placeholder(self.strings.search_placeholder, window, cx);
         });
+        cx.notify();
     }
 
     /// Store a freshly parsed document + its measurements and clear the lock — the
@@ -1393,7 +1433,7 @@ impl PdfView {
         cx.spawn(async move |this, cx| {
             let page = cx
                 .background_executor()
-                .spawn(async move { render_page_rehydratable(&pdf, i, scale) })
+                .spawn(async move { render_page(&pdf, i, scale) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.page_rendering = false;
@@ -1435,7 +1475,7 @@ impl PdfView {
         icon: IconName,
         active: bool,
     ) -> gpui::Stateful<gpui::Div> {
-        let style = PdfStyle::current();
+        let style = (self.style)();
         let accent_tint = style.accent_tint();
         div()
             .id(id)

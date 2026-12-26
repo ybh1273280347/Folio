@@ -1,0 +1,12 @@
+[package]
+name = "folio-pdf-viewer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+folio-pdf = { path = "../folio-pdf" }
+folio-ui = { path = "../folio-ui" }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+image = "0.25.10"
+log = "0.4"

@@ -20,7 +20,7 @@ mod waiting;
 
 pub use manager::AiPane;
 pub(crate) use questions::{
-    Question, QuestionSource, question_badge, question_editor, question_input,
+    Question, QuestionSource, question_editor, question_input,
 };
 pub use quote::SelectionQuote;
 pub(crate) use rpc::{WorkspaceToolAction, WorkspaceToolRequest, canonical_project_key};

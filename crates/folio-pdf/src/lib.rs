@@ -1,0 +1,14 @@
+//! PDF loading, page rasterization, text layout and selection without a window system.
+
+mod layout;
+mod outline;
+mod raster;
+mod silhouette;
+mod text;
+
+pub use outline::{LinkTarget, OutlineItem, PdfLink};
+pub use raster::{
+    Document, LoadError, Prepared, page_dims, parse, parse_with_password, prepare, rasterize_page_bgra,
+};
+pub use silhouette::{RoundedCorner, SilhouetteContour, build_highlight_silhouette};
+pub use text::{DragCaret, NormPoint, NormRect, PageText, Selection, extract_page_text};
