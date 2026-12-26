@@ -79,6 +79,24 @@ pub const SHORTCUT_DEFS: &[ShortcutDef] = &[
         default_key: "ctrl-shift-j",
     },
     ShortcutDef {
+        id: "latex_find_refs",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_FIND_REFS,
+        default_key: "shift-f12",
+    },
+    ShortcutDef {
+        id: "latex_rename",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_RENAME,
+        default_key: "f2",
+    },
+    ShortcutDef {
+        id: "latex_inline_math",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_INLINE_MATH,
+        default_key: "ctrl-shift-m",
+    },
+    ShortcutDef {
         id: "toggle_sidebar",
         category: pref_i18n::CAT_WORKSPACE,
         label: pref_i18n::SC_TOGGLE_SIDEBAR,

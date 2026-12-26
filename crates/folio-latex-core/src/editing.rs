@@ -619,6 +619,25 @@ pub fn smart_enter_edit(text: &str, cursor: usize) -> Option<SmartEdit> {
     None
 }
 
+/// Post-newline smart Enter hook for editors that emit `PressEnter` *after*
+/// inserting `\n<indent>` (such as `gpui-kit` `EditorState`).
+/// `cursor` is the caret byte offset on the newly created line.
+pub fn smart_enter_after_newline(text: &str, cursor: usize) -> Option<SmartEdit> {
+    let cursor = cursor.min(text.len());
+    let curr_line_start = text[..cursor].rfind('\n')?;
+    if !text[curr_line_start + 1..cursor].trim().is_empty() {
+        return None;
+    }
+    let prev_line_end = if curr_line_start > 0 && text.as_bytes()[curr_line_start - 1] == b'\r' {
+        curr_line_start - 1
+    } else {
+        curr_line_start
+    };
+    let mut edit = smart_enter_edit(text, prev_line_end)?;
+    edit.replace_range.end = cursor;
+    Some(edit)
+}
+
 fn has_unmatched_closing_env(after_text: &str, env: &str) -> bool {
     let begin_pat = format!("\\begin{{{env}}}");
     let end_pat = format!("\\end{{{env}}}");
@@ -760,6 +779,11 @@ mod tests {
         let item_line = "  \\item First item";
         let edit = smart_enter_edit(item_line, item_line.len()).unwrap();
         assert_eq!(edit.replacement, "\n  \\item ");
+
+        let after_nl = "  \\begin{itemize}\n  ";
+        let post = smart_enter_after_newline(after_nl, after_nl.len()).unwrap();
+        assert_eq!(post.replace_range, 17..20);
+        assert_eq!(post.replacement, "\n    \\item \n  \\end{itemize}");
     }
 
     #[test]

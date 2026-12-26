@@ -382,6 +382,29 @@ impl Documents {
         &self.active
     }
 
+    pub(super) fn open_editors(&self) -> impl Iterator<Item = (&str, &Entity<EditorState>)> {
+        self.open.iter().map(|(k, d)| (k.as_str(), &d.editor))
+    }
+
+    pub(super) fn open_editor(&self, path: &str) -> Option<&Entity<EditorState>> {
+        self.open.get(path).map(|d| &d.editor)
+    }
+
+    pub(super) fn reading_editor(&self, path: &str) -> Option<&Entity<EditorState>> {
+        self.reading_editors.get(path).map(|(ed, _)| ed)
+    }
+
+    pub(super) fn open_buffer_text(&self, path: &str) -> Option<&str> {
+        self.open.get(path).map(|d| d.buffer.text())
+    }
+
+    pub(super) fn open_buffers_snapshot(&self) -> BTreeMap<String, String> {
+        self.open
+            .iter()
+            .map(|(k, d)| (k.clone(), d.buffer.text().to_owned()))
+            .collect()
+    }
+
     pub(super) fn tabs(&self) -> &[String] {
         &self.tabs
     }

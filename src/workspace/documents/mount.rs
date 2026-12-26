@@ -522,12 +522,20 @@ impl Workspace {
                     app.documents.focused_markdown = None;
                     app.documents.focused_reading_editor = (role == PaneRole::Reading).then(|| path.clone());
                 }
+                InputEvent::PressEnter { shift: false, secondary: false } => {
+                    if app.latex_try_smart_enter(&path, &state, window, cx) {
+                        cx.notify();
+                    }
+                }
                 InputEvent::Change => {
                     let text = state.read(cx).text();
                     if text == app.documents.open[&path].buffer.text() {
                         return;
                     }
                     app.edit_document(&path, text.to_string(), cx);
+                    if files::is_tex(Path::new(&path)) {
+                        state.update(cx, |ed, cx| crate::latex::sync_editor_folds(ed, cx));
+                    }
                     let document = &app.documents.open[&path];
                     let peer = match role {
                         PaneRole::Tab => app.documents.reading_editors.get(&path).map(|(editor, _)| editor),
@@ -868,6 +876,7 @@ impl Workspace {
             let editor = EditorState::new(window, cx)
                 .language(language)
                 .line_number(show_lines)
+                .folding(language == "latex")
                 .searchable(true)
                 .context_menu(false);
             if language == "plaintext" {
@@ -904,6 +913,7 @@ impl Workspace {
             let line_highlight = editor.update(cx, |editor, cx| {
                 editor.create_range_decorations_collection(Vec::new(), cx)
             });
+            self.attach_latex_editor(path, &editor, cx);
             let bracket_highlight = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Tab, &editor, window, cx);
             self.documents.open.insert(
@@ -937,6 +947,7 @@ impl Workspace {
         {
             let text = self.documents.open[path].buffer.text().to_owned();
             let editor = cx.new(|cx| new_editor(window, cx).default_value(text));
+            self.attach_latex_editor(path, &editor, cx);
             let brackets = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Reading, &editor, window, cx);
             self.documents.reading_editors.insert(

@@ -10,6 +10,7 @@ const INDEPENDENT_FEATURES: &[&str] = &[
     "database",
     "files",
     "graph",
+    "latex",
     "model",
     "rag",
     "storage",

@@ -145,6 +145,10 @@ impl Build {
         self.synctex.as_ref()
     }
 
+    pub(super) fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
     fn begin_batch(&mut self, targets: Vec<String>) -> String {
         let mut remaining = VecDeque::from(targets);
         let first = remaining.pop_front().expect("batch contains at least one target");
@@ -725,6 +729,8 @@ impl Workspace {
                 self.report(error, cx);
             }
             self.build.panels.logs = self.build.failed();
+            self.sync_latex_diagnostics_to_open_editors(cx);
+            self.refresh_latex_index(cx);
             if let Some(target) = completed.next_target {
                 self.prepare_batch_target(target, window, cx);
             }

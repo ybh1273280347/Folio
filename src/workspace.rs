@@ -7,6 +7,7 @@ mod dialogs;
 mod documents;
 mod file_tree;
 mod graph;
+mod latex;
 mod layout;
 mod panels;
 mod projects;
@@ -66,6 +67,11 @@ actions!(
         OpenFile,
         Compile,
         SyncTexForward,
+        LatexFindReferences,
+        LatexRenameSymbol,
+        LatexBold,
+        LatexEmph,
+        LatexInlineMath,
         ToggleSidebar,
         ToggleAi,
         AskAi,
@@ -135,6 +141,7 @@ pub struct Workspace {
     graph: GraphViews,
     database: DatabaseViews,
     documents: Documents,
+    latex: crate::latex::LatexSession,
     window_handle: AnyWindowHandle,
     build: Build,
     zen_mode: bool,
@@ -178,6 +185,10 @@ impl Workspace {
         let (projects, initial_location) = Projects::load();
         let math = cx.new(MathRenderer::new);
         math.update(cx, |renderer, cx| renderer.set_appearance(&settings, cx));
+        cx.subscribe(&math, |_, _, _: &crate::math::MathReady, cx| {
+            cx.notify();
+        })
+        .detach();
         let terminal = cx.new(|cx| TerminalPane::new(settings.terminal.clone(), settings.theme.palette, cx));
         cx.subscribe_in(&terminal, window, |app, _, event: &TerminalPaneEvent, window, cx| {
             match event {
@@ -281,6 +292,16 @@ impl Workspace {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "escape" | "up" | "down") {
                     let _ = this.update(cx, |app, cx| {
+                        if key == "escape" && app.latex.rename.take().is_some() {
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        if key == "escape" && app.latex.references.take().is_some() {
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
                         if key == "escape" && app.question.take().is_some() {
                             app.sync_questions(cx);
                             app.focus_active_or_workspace(window, cx);
@@ -363,6 +384,7 @@ impl Workspace {
             graph,
             database,
             documents: Documents::default(),
+            latex: crate::latex::LatexSession::default(),
             window_handle: window.window_handle(),
             build: Build::default(),
             zen_mode: false,

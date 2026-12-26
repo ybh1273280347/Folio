@@ -529,6 +529,7 @@ impl Workspace {
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
         self.reset_database_after_project_switch(cx);
+        self.reset_latex_on_project_switch();
         cx.notify();
         Ok(())
     }
@@ -623,6 +624,8 @@ impl Workspace {
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
         self.reset_database_after_project_switch(cx);
+        self.reset_latex_on_project_switch();
+        self.refresh_latex_index(cx);
         cx.notify();
         Ok(())
     }

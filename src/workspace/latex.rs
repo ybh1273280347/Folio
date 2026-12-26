@@ -1,0 +1,503 @@
+//! Workspace coordination for LaTeX indexing, LSP attachment, inline diagnostics,
+//! Find All References, Cross-File Safe Rename, and formatting/editing shortcuts.
+
+use super::{
+    LatexBold, LatexEmph, LatexFindReferences, LatexInlineMath, LatexRenameSymbol, Workspace,
+};
+use crate::files;
+use crate::latex::{
+    LatexNavTab, RenameDialogState,
+    lsp::{LatexLspProvider, attach_latex_lsp, sync_editor_diagnostics},
+    math_preview::render_live_math_card,
+    nav_panel::{self, NavPanelCallbacks},
+    references,
+};
+use crate::storage;
+use folio_latex_core::navigation::{RenameableKind, SymbolAtCursor};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, Window,
+    component::input::{EditorState, InputEvent, InputState},
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::rc::Rc;
+
+impl Workspace {
+    pub(super) fn reset_latex_on_project_switch(&mut self) {
+        self.latex.reset_project();
+    }
+
+    pub(super) fn refresh_latex_index(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.directory().cloned() else {
+            return;
+        };
+        let root = project.root_path();
+        let all_files: Vec<String> = self
+            .tree
+            .files()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        self.latex.update_project_files(&root, all_files);
+
+        let main_file = self
+            .compile_target()
+            .filter(|t| files::is_tex(Path::new(t)))
+            .or_else(|| (!project.main_file.is_empty()).then(|| project.main_file.clone()));
+        let work_dir = storage::data_directory()
+            .ok()
+            .map(|d| crate::build::compiler::work_dir_for(&d.join("builds"), &project.id));
+        let synctex = self.build.synctex().cloned();
+        let index_arc = self.latex.index.clone();
+
+        cx.spawn(async move |this, cx| {
+            let built_index = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut idx = folio_latex_core::index::scan_project(
+                        &root,
+                        main_file.as_deref(),
+                        work_dir.as_deref(),
+                    );
+                    if let Some(ctx) = synctex.as_ref()
+                        && ctx.has_map()
+                        && !idx.headings.is_empty()
+                    {
+                        let queries: Vec<(String, u32)> = idx
+                            .headings
+                            .iter()
+                            .map(|h| (h.path.clone(), h.line))
+                            .collect();
+                        let pages = folio_latex_core::synctex::resolve_heading_pages(ctx, &queries);
+                        for (heading, page) in idx.headings.iter_mut().zip(pages) {
+                            heading.pdf_page = page;
+                        }
+                    }
+                    idx
+                })
+                .await;
+            if let Ok(mut guard) = index_arc.write() {
+                *guard = built_index;
+            }
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    pub(super) fn attach_latex_editor(
+        &self,
+        rel_path: &str,
+        editor: &Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_tex_or_bib = files::is_tex(Path::new(rel_path))
+            || Path::new(rel_path)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("bib"));
+        if !is_tex_or_bib {
+            return;
+        }
+        let provider = LatexLspProvider {
+            file_rel_path: rel_path.replace('\\', "/"),
+            project_root: self.latex.project_root.clone(),
+            index: self.latex.index.clone(),
+            project_files: self.latex.project_files.clone(),
+            texlab: self.latex.texlab.clone(),
+        };
+        let app = cx.entity();
+        let on_open = Rc::new(move |file: String, line: u32, window: &mut Window, cx: &mut gpui_kit::App| {
+            app.update(cx, |app, cx| {
+                app.open_source_at_line(&file, line, window, cx);
+            });
+        });
+        let build_diags = self.build.diagnostics().to_vec();
+        let rel = rel_path.to_owned();
+        editor.update(cx, |ed, cx| {
+            attach_latex_lsp(ed, provider, on_open);
+            if files::is_tex(Path::new(&rel)) {
+                crate::latex::sync_editor_folds(ed, cx);
+            }
+            if !build_diags.is_empty() {
+                sync_editor_diagnostics(ed, &rel, &build_diags, &[], cx);
+            }
+        });
+    }
+
+    pub(super) fn sync_latex_diagnostics_to_open_editors(&mut self, cx: &mut Context<Self>) {
+        let build_diags = self.build.diagnostics().to_vec();
+        let targets: Vec<(String, Entity<EditorState>)> = self
+            .documents
+            .open_editors()
+            .filter(|(path, _)| {
+                files::is_tex(Path::new(path))
+                    || Path::new(path)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+            })
+            .map(|(path, ed)| (path.to_owned(), ed.clone()))
+            .collect();
+        for (path, editor) in targets {
+            editor.update(cx, |ed, cx| {
+                sync_editor_diagnostics(ed, &path, &build_diags, &[], cx);
+            });
+        }
+    }
+
+    fn active_tex_editor(&self, cx: &gpui_kit::App) -> Option<(String, Entity<EditorState>)> {
+        let active = self.documents.active();
+        if active.is_empty() || !files::is_tex(Path::new(active)) {
+            return None;
+        }
+        let editor = self.documents.open_editor(active)?;
+        let _ = editor.read(cx);
+        Some((active.to_owned(), editor.clone()))
+    }
+
+    fn open_buffers_snapshot(&self) -> BTreeMap<String, String> {
+        self.documents.open_buffers_snapshot()
+    }
+
+    pub(super) fn latex_find_references(
+        &mut self,
+        _: &LatexFindReferences,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.directory() else {
+            return;
+        };
+        let Some((_path, editor)) = self.active_tex_editor(cx) else {
+            return;
+        };
+        let (text, offset) = {
+            let ed = editor.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        let files: Vec<String> = self.tree.files().iter().map(|f| f.path.clone()).collect();
+        let buffers = self.open_buffers_snapshot();
+        match folio_latex_core::navigation::find_references(
+            &project.root_path(),
+            &text,
+            offset,
+            &files,
+            &buffers,
+        ) {
+            Some(result) if !result.occurrences.is_empty() => {
+                self.latex.references = Some(result);
+                cx.notify();
+            }
+            _ => {
+                self.report(crate::i18n::media::LATEX_FIND_REFS_NONE.get(), cx);
+            }
+        }
+    }
+
+    pub(super) fn latex_start_rename(
+        &mut self,
+        _: &LatexRenameSymbol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, editor)) = self.active_tex_editor(cx) else {
+            return;
+        };
+        if !editor.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let (text, offset) = {
+            let ed = editor.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        let (original, kind_label) = match folio_latex_core::navigation::symbol_at_offset(&text, offset) {
+            Some(SymbolAtCursor::LabelDef { label, .. } | SymbolAtCursor::LabelRef { label, .. }) => {
+                (label, "Label")
+            }
+            Some(SymbolAtCursor::Citation { key, .. }) => (key, "Citation"),
+            _ => {
+                self.report(crate::i18n::media::LATEX_FIND_REFS_NONE.get(), cx);
+                return;
+            }
+        };
+
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
+        cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                app.latex_confirm_rename(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |inp, cx| inp.focus(window, cx));
+        self.latex.rename = Some(RenameDialogState {
+            original,
+            kind_label,
+            source_path: path,
+            source_offset: offset,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn latex_confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.directory().cloned() else {
+            return;
+        };
+        let Some(rename) = self.latex.rename.as_ref() else {
+            return;
+        };
+        let new_name = rename.input.read(cx).value().trim().to_string();
+        let source_path = rename.source_path.clone();
+        let source_offset = rename.source_offset;
+        let source_text = self
+            .documents
+            .open_buffer_text(&source_path)
+            .unwrap_or_default()
+            .to_owned();
+
+        let files: Vec<String> = self.tree.files().iter().map(|f| f.path.clone()).collect();
+        let buffers = self.open_buffers_snapshot();
+        let plans = match folio_latex_core::navigation::plan_rename(
+            &project.root_path(),
+            &source_text,
+            source_offset,
+            &new_name,
+            &files,
+            &buffers,
+        ) {
+            Ok(plans) => plans,
+            Err(err) => {
+                if let Some(state) = self.latex.rename.as_mut() {
+                    state.error = Some(err);
+                }
+                cx.notify();
+                return;
+            }
+        };
+
+        let mut total_replacements = 0usize;
+        let mut touched_files = 0usize;
+        for plan in plans {
+            total_replacements += plan.replacements;
+            touched_files += 1;
+            if let Some(editor) = self.documents.open_editor(&plan.path).cloned() {
+                editor.update(cx, |ed, cx| ed.set_value(&plan.updated_content, window, cx));
+                self.edit_document(&plan.path, plan.updated_content.clone(), cx);
+                if let Some(reading_ed) = self.documents.reading_editor(&plan.path).cloned() {
+                    reading_ed.update(cx, |ed, cx| ed.set_value(&plan.updated_content, window, cx));
+                }
+            } else {
+                let abs = project.root_path().join(&plan.path);
+                if let Err(err) = fs::write(&abs, &plan.updated_content) {
+                    self.report(err, cx);
+                    return;
+                }
+            }
+        }
+
+        self.latex.rename = None;
+        self.latex.references = None;
+        self.refresh_latex_index(cx);
+        if total_replacements > 0 {
+            self.report(
+                crate::i18n::media::latex_rename_done(total_replacements, touched_files),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn latex_toggle_bold(
+        &mut self,
+        _: &LatexBold,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.latex_toggle_format("textbf", window, cx);
+    }
+
+    pub(super) fn latex_toggle_emph(
+        &mut self,
+        _: &LatexEmph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.latex_toggle_format("emph", window, cx);
+    }
+
+    pub(super) fn latex_toggle_inline_math(
+        &mut self,
+        _: &LatexInlineMath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.latex_toggle_format("$", window, cx);
+    }
+
+    fn latex_toggle_format(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_path, editor)) = self.active_tex_editor(cx) else {
+            return;
+        };
+        if !editor.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        editor.update(cx, |ed, cx| {
+            let text = ed.value().to_string();
+            let sel = ed.selected_range();
+            let edit = folio_latex_core::editing::toggle_inline_format(&text, sel, command);
+            crate::latex::apply_smart_edit(ed, edit, window, cx);
+        });
+    }
+
+    pub(super) fn latex_insert_ref(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_path, editor)) = self.active_tex_editor(cx) else {
+            return;
+        };
+        let snippet = format!("\\ref{{{label}}}");
+        editor.update(cx, |ed, cx| {
+            ed.insert(snippet, window, cx);
+            ed.focus(window, cx);
+        });
+    }
+
+    pub(super) fn latex_try_smart_enter(
+        &mut self,
+        path: &str,
+        editor: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !files::is_tex(Path::new(path)) {
+            return false;
+        }
+        let edit = {
+            let ed = editor.read(cx);
+            let sel = ed.selected_range();
+            if !sel.is_empty() {
+                return false;
+            }
+            let text = ed.value().to_string();
+            folio_latex_core::editing::smart_enter_after_newline(&text, sel.start)
+        };
+        let Some(edit) = edit else {
+            return false;
+        };
+        editor.update(cx, |ed, cx| {
+            crate::latex::apply_smart_edit(ed, edit, window, cx);
+        });
+        true
+    }
+
+    pub(super) fn render_latex_nav_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let index = self.latex.snapshot_index();
+        let active_file = self.documents.active().to_owned();
+        let active_line = self
+            .active_text_cursor(cx)
+            .map(|(_, line, _)| line)
+            .unwrap_or(1);
+
+        let app_tab = cx.entity();
+        let app_jump = cx.entity();
+        let app_ref = cx.entity();
+
+        nav_panel::render(
+            &index,
+            &active_file,
+            active_line,
+            self.latex.nav_tab,
+            NavPanelCallbacks {
+                on_select_tab: Rc::new(move |tab: LatexNavTab, _, cx| {
+                    app_tab.update(cx, |app, cx| {
+                        app.latex.nav_tab = tab;
+                        cx.notify();
+                    });
+                }),
+                on_jump: Rc::new(move |file, line, window, cx| {
+                    app_jump.update(cx, |app, cx| {
+                        app.open_source_at_line(&file, line, window, cx);
+                    });
+                }),
+                on_insert_ref: Rc::new(move |label, window, cx| {
+                    app_ref.update(cx, |app, cx| {
+                        app.latex_insert_ref(&label, window, cx);
+                    });
+                }),
+            },
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn render_latex_live_math(
+        &self,
+        editor: &Entity<EditorState>,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<AnyElement> {
+        let index = self.latex.snapshot_index();
+        render_live_math_card(
+            editor,
+            &self.math,
+            &index.macros,
+            &self.latex.math_last_good,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn render_latex_references_drawer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let result = self.latex.references.as_ref()?;
+        let app_jump = cx.entity();
+        let app_close = cx.entity();
+        Some(references::render_references_drawer(
+            result,
+            Rc::new(move |file, line, window, cx| {
+                app_jump.update(cx, |app, cx| {
+                    app.open_source_at_line(&file, line, window, cx);
+                });
+            }),
+            Rc::new(move |_, cx| {
+                app_close.update(cx, |app, cx| {
+                    app.latex.references = None;
+                    cx.notify();
+                });
+            }),
+            window,
+            cx,
+        ))
+    }
+
+    pub(super) fn render_latex_rename_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.latex.rename.as_ref()?;
+        let app_ok = cx.entity();
+        let app_cancel = cx.entity();
+        Some(references::render_rename_bar(
+            state,
+            Rc::new(move |window, cx| {
+                app_ok.update(cx, |app, cx| app.latex_confirm_rename(window, cx));
+            }),
+            Rc::new(move |_, cx| {
+                app_cancel.update(cx, |app, cx| {
+                    app.latex.rename = None;
+                    cx.notify();
+                });
+            }),
+        ))
+    }
+
+    #[allow(dead_code)]
+    fn _kind_guard(_k: RenameableKind) {}
+}

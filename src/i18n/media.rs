@@ -339,6 +339,21 @@ pub fn build_diag_switch_engine(engine: &str) -> String {
         Locale::En => format!("Switch to {engine} & Rebuild"),
     }
 }
+pub const LATEX_NAV_OUTLINE: BiText = BiText::new("大纲", "Outline");
+pub const LATEX_NAV_FLOATS: BiText = BiText::new("图表", "Floats");
+pub const LATEX_NAV_NO_OUTLINE: BiText = BiText::new("未检测到章节标题", "No section headings found");
+pub const LATEX_NAV_NO_FLOATS: BiText = BiText::new("暂无带 \\label 的图/表/算法", "No labeled figures, tables, or algorithms");
+pub const LATEX_MATH_INLINE_PREVIEW: BiText = BiText::new("行内公式预览", "Inline Math Preview");
+pub const LATEX_MATH_DISPLAY_PREVIEW: BiText = BiText::new("块级公式预览", "Display Math Preview");
+pub const LATEX_RENAME_TITLE: BiText = BiText::new("重命名", "Rename");
+pub const LATEX_RENAME_APPLY: BiText = BiText::new("应用", "Apply");
+pub const LATEX_FIND_REFS_NONE: BiText = BiText::new("请将光标放在 \\label、\\ref 或 \\cite 键上。", "Place cursor on a \\label, \\ref, or \\cite key.");
+pub fn latex_rename_done(replacements: usize, files: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已跨 {files} 个文件更新 {replacements} 处引用。"),
+        Locale::En => format!("Updated {replacements} occurrence(s) across {files} file(s)."),
+    }
+}
 
 pub const MD_PDF_CANCELLED: BiText = BiText::new("PDF 导出已取消。", "PDF export cancelled.");
 pub const MD_PDF_FONT_EMBED: BiText = BiText::new("无法将当前字体嵌入 PDF", "Unable to embed current font into PDF");

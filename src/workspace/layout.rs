@@ -547,6 +547,11 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(Self::compile))
             .on_action(cx.listener(Self::synctex_forward))
+            .on_action(cx.listener(Self::latex_find_references))
+            .on_action(cx.listener(Self::latex_start_rename))
+            .on_action(cx.listener(Self::latex_toggle_bold))
+            .on_action(cx.listener(Self::latex_toggle_emph))
+            .on_action(cx.listener(Self::latex_toggle_inline_math))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
                 app.dismiss_sidebar_peek(cx);

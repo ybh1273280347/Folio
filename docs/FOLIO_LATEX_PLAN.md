@@ -51,12 +51,12 @@ flowchart LR
 
 | 序号 | 任务 | 状态 | 说明 / 提交 |
 | --- | --- | --- | --- |
-| 1B.1 | `crates/folio-latex-core` 接入 `TexLab` LSP 进程池（诊断、补全、悬停、跳转） | 待开始 | 可选外部二进制，无 TexLab 时降级为原生索引 |
-| 1B.2 | 评估并扩展 `gpui-kit` `EditorState` 通用编辑钩子（波浪线诊断、折叠、补全弹层、悬停命中、行号点击） | 待开始 | 反哺 Markdown 源码模式 |
-| 1B.3 | 独立 `crates/folio-latex` 窗格：上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏）、F12/`Ctrl+单击` 跳转定义、F2 跨文件重命名、Shift+F12 查找引用 | 待开始 | 无 GPL 依赖 |
-| 1B.4 | LaTeX 快捷编辑（`$…$` / `\begin{…}` 自动配对、`\item` 续行、`\textbf`/`\emph`/环境包裹与重命名）与穿透 `\input` 的左侧大纲导航栏 | 待开始 | 遵循 `FrontExperience.md` 左侧统一导航规范 |
-| 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标/悬停原生公式实时预览（自动展开项目自定义数学宏）与 `\ref`/`\includegraphics`/`\cite` 悬停富卡片 | 待开始 | 零 WebView2 |
-| 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 待开始 | |
+| 1B.1 | `crates/folio-latex-core` 接入 `TexLab` LSP 进程池（诊断、补全、悬停、跳转）及纯 Rust 补全/跳转/重命名/编辑引擎 | 已完成 | `72885c5b`（16 项单测全过） |
+| 1B.2 | 复用 `gpui-kit` 原生 `EditorState` 扩展点（`Lsp` 补全/悬停/定义跳转、`DiagnosticSet` 行内波浪线、`.folding(true)` 折叠），零改动外部 fork | 已完成 | `src/latex/lsp.rs` |
+| 1B.3 | 独立 `src/latex/` 模块接入上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏/环境/命令）、F12/`Ctrl+单击` 跳转、Shift+F12 查找所有引用、F2 跨文件重命名 | 已完成 | 通过 `architecture_boundaries` 边界检查 |
+| 1B.4 | LaTeX 快捷编辑（`\begin{…}` 回车自动补 `\end{…}`、`\item` 续行与退出、`Ctrl+B` `\textbf`、`Ctrl+I` `\emph`、`Ctrl+Shift+M` `$…$`）与左侧统一导航面板（穿透 `\input` 大纲含 SyncTeX 页码 + 图表 Floats 一键插 `\ref{}`） | 已完成 | 严格遵循 `FrontExperience.md` 左侧 `26×26` 大纲槽位 |
+| 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
+| 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 进行中 | `runtime/folio-latex-phase1b-acceptance/` |
 
 ### Phase 2：CS 学术效率倍增器（表格、Draw.io 联动、引用核验、arXiv 打包、`latexdiff`）
 

@@ -156,6 +156,26 @@ pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
     );
     push_key(
         &mut bindings,
+        settings.key_for("latex_find_refs"),
+        LatexFindReferences,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
+        settings.key_for("latex_rename"),
+        LatexRenameSymbol,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
+        settings.key_for("latex_inline_math"),
+        LatexInlineMath,
+        Some("Input"),
+    );
+    push_key(&mut bindings, "ctrl-b".into(), LatexBold, Some("Input"));
+    push_key(&mut bindings, "ctrl-i".into(), LatexEmph, Some("Input"));
+    push_key(
+        &mut bindings,
         settings.key_for("toggle_sidebar"),
         ToggleSidebar,
         None,
