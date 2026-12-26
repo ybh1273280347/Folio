@@ -215,10 +215,11 @@ pub fn remove_markdown_highlight(
 ) -> Result<Option<String>, Failure> {
     let mut model = BlockEditorModel::from_markdown(source, extensions)
         .map_err(|e| Failure::new("parse_error", e.to_string()))?;
+    // Deletion targets the saved ID. If its excerpt has disappeared, remove
+    // only the sidecar record, never a different occurrence in the document.
     let changed = model.clear_saved_highlight(&item.quote, item.occurrence)
-        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?
-        .ok_or_else(|| Failure::new("quote_not_found", crate::i18n::tags::ERR_ANN_QUOTE_NOT_FOUND.get()))?;
-    Ok(changed.then(|| model.source()))
+        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
+    Ok((changed == Some(true)).then(|| model.source()))
 }
 
 /// Runs on the UI thread: callers merge a fresh store and refresh all panes before the next request commits.

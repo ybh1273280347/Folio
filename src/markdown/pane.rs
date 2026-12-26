@@ -1078,10 +1078,13 @@ impl MarkdownPane {
                         if let Some((block, range, quote, occurrence)) =
                             editor.read(cx).highlight_at_caret()
                         {
-                            if let Some(existing) =
-                                pane.annotations.iter().find(|a| {
-                                    a.quote == quote && a.occurrence == occurrence
-                                }).cloned()
+                            let model = editor.read(cx).model();
+                            if let Some(existing) = pane.annotations.iter()
+                                .find(|a| a.quote == quote && a.occurrence == occurrence)
+                                .or_else(|| pane.annotations.iter().find(|a| {
+                                    a.quote.contains('\n')
+                                        && model.saved_quote_contains_caret(&a.quote, a.occurrence)
+                                })).cloned()
                             {
                                 pane.active_highlight_span = None;
                                 if pane.active_annotation_id != Some(existing.id) {
