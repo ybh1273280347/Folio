@@ -325,6 +325,13 @@ impl BlockEditorState {
         let offset = handle.offset();
         let current_y = f32::from(offset.y);
         let max_y = f32::from(handle.max_offset().y).max(0.0);
+        // A drag between frames must also release the pending caret reveal,
+        // otherwise prepaint immediately starts the same jump again.
+        if self.scroll_glide.borrow_mut().sync_external(current_y, -max_y, 0.) {
+            self.reveal.set(false);
+            self.navigation_jump.set(None);
+            return false;
+        }
         let (next_y, moving) = self.scroll_glide.borrow_mut().step(
             current_y,
             -max_y,
@@ -405,6 +412,8 @@ impl BlockEditorState {
     /// Cancel any active smooth scroll glide (e.g., when precision touchpad or scrollbar takes over).
     pub fn cancel_smooth_scroll(&mut self) {
         self.scroll_glide.borrow_mut().cancel();
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
         self.clear_fold_scroll_anchors();
     }
 

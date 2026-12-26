@@ -53,7 +53,7 @@ impl EditorRoot {
         let already_stepped = state.glide_stepped_this_frame.replace(false);
         let mut started_reveal = false;
 
-        if state.scroll_glide.borrow_mut().sync_external(current_y) {
+        if state.scroll_glide.borrow_mut().sync_external(current_y, -max_y, 0.) {
             state.reveal.set(false);
             state.navigation_jump.set(None);
         }

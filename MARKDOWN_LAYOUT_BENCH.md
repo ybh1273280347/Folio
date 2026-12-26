@@ -1,6 +1,27 @@
 # Folio Markdown Layout Benchmark
 
-本报告记录 Folio 对照 nsh 相关性能 PR 的适配结果。benchmark 只启动 Folio 自己的 `markdown_layout_bench`，不运行 vendor 测试。
+本报告记录 Folio 对照 nsh 相关性能 PR 的适配结果。布局与滚动基准分别运行 Folio 的 `markdown_layout_bench` 和 `markdown_scroll_bench`。
+
+## 长文档滚动停止与大纲定位
+
+对照 [NSH #7661](https://github.com/longbridge/nsh/pull/7661)，检查文档滚动后是否持续请求布局。Windows Release，400、2,000、10,000 个中英混排段落，各在中间插入一个二级标题。每份文档分别以 100%、125%、150%、200% 测量。
+
+```powershell
+cargo run --release --locked --features gpui-kit/test-support --example markdown_scroll_bench
+cargo run --release --locked --features gpui-kit/test-support --example markdown_scroll_bench -- --reduce-motion
+```
+
+基准使用隐藏 GPUI 窗口、640 × 480 滚动容器和 Folio 的编辑器，按窗格的时序在布局前推进滚动。每次操作绘制一帧，再用 `simulate_next_frame` 派发已登记的回调，仅有回调时继续绘制。3 秒仍有回调即失败。默认动效按真实经过时间采样，基准没有显示器帧率限制，帧数不可换算为实际 FPS。这里测的是连续布局请求，不含桌面进程的空闲 CPU 或定时器后续唤醒。
+
+| 场景 | 基线 f984b746 | 修复后 |
+|---|---|---|
+| Ctrl+End | 12/12 停止，光标可见 | 12/12 停止，约 210 ms |
+| 紧接着跳到中间标题 | 7/12 到达，5 次提前停止 | 12/12 到达，480～482 ms |
+| 直接滚到底部 | 无持续请求 | 12/12 无追加帧 |
+| 跳转首帧后将滚动位置设为 320 px | 修正边界判断后首次加测，发现跳转会重启 | 12/12 保持手动位置，追加 1 帧 |
+| 减少动效 | Ctrl+End 追加 1 帧，大纲追加 4～5 帧 | 同基线，每组最终回调数均为 0 |
+
+基线的失败包括 10,000 段全部四档和 2,000 段的 125% 档。具体次数受动画采样速度影响。修复后 10,000 段的标题光标距离视口顶部约 120 px。未复现上游的无限布局，保留原高度索引和像素精度。诊断见[滚动边界与手动接管](BugExperience/markdown.md#长文档跳转提前结束或拖动后跳回)。
 
 ## 运行方式
 

@@ -8,6 +8,10 @@ publish = false
 frame-bench = ["dep:gpui_platform_windows"]
 
 [[example]]
+name = "markdown_scroll_bench"
+required-features = ["gpui-kit/test-support"]
+
+[[example]]
 name = "windows_frames"
 required-features = ["frame-bench"]
 
