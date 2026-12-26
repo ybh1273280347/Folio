@@ -717,7 +717,12 @@ impl MarkdownPane {
                                         .appearance(false)
                                         .bordered(true)
                                         .size_full()
-                                        .font_family("Consolas")
+                                        .font_family(
+                                            crate::model::monospace_family(
+                                                &self.settings.block_code_font,
+                                            )
+                                            .to_owned(),
+                                        )
                                         .text_size(px(16.)),
                                 ),
                             )

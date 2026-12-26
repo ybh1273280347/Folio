@@ -602,6 +602,9 @@ impl Workspace {
                 show_raw_log: self.build.show_raw_log,
                 copied_recently: self.build.log_copied,
                 tab_selection: self.build.log_tab_selection.clone(),
+                terminal_font: crate::model::monospace_family(&self.settings.terminal.font_family)
+                    .to_owned()
+                    .into(),
             },
             log::LogPanelCallbacks {
                 on_close: Rc::new(move |_, _, cx| {

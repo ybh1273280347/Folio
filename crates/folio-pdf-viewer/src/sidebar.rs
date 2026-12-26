@@ -66,10 +66,13 @@ impl PdfView {
                 div().w(px(14.0)).flex_shrink_0().into_any_element()
             };
 
+            let full_title = node.title.clone();
+            let title_truncated = folio_ui::TruncationProbe::new();
             let mut row = div()
                 .id(("pdf-toc", idx))
                 .relative()
                 .w_full()
+                .min_w_0()
                 .px(px(6.0))
                 .py(px(5.0))
                 .rounded(px(6.0))
@@ -78,6 +81,7 @@ impl PdfView {
                 .flex_row()
                 .items_start()
                 .gap(px(4.0))
+                .folio_tooltip_when("pdf-outline", full_title, title_truncated.clone())
                 .when(is_active, |r| {
                     r.child(
                         div()
@@ -93,8 +97,12 @@ impl PdfView {
                 .child(chevron)
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .text_size(px(12.5))
                         .line_height(px(17.5))
                         .when(is_active, |t| t.font_weight(FontWeight::MEDIUM))
@@ -105,7 +113,11 @@ impl PdfView {
                         } else {
                             style.header_muted
                         })
-                        .child(node.title.clone()),
+                        .child(node.title.clone())
+                        .child(folio_ui::measure_text_truncation(
+                            node.title.clone(),
+                            title_truncated,
+                        )),
                 );
 
             if !muted {
@@ -119,7 +131,7 @@ impl PdfView {
                     }));
             }
 
-            let mut group = div().w_full().flex().flex_col().gap(px(1.0)).child(row);
+            let mut group = div().w_full().min_w_0().flex().flex_col().gap(px(1.0)).child(row);
             if has_children && !collapsed {
                 let (ml, pl) = if depth < 3 { (12.0, 4.0) } else { (10.0, 2.0) };
                 let children =
@@ -128,6 +140,7 @@ impl PdfView {
                     div()
                         .ml(px(ml))
                         .pl(px(pl))
+                        .min_w_0()
                         .border_l_1()
                         .border_color(style.divider)
                         .flex()
@@ -413,11 +426,13 @@ impl PdfView {
                         div()
                             .relative()
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
                             .child(
                                 div()
                                     .id("pdf-toc")
                                     .size_full()
+                                    .min_w_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.toc_scroll)
                                     .on_scroll(cx.listener(|_this, _event, _window, cx| {

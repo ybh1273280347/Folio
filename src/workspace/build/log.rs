@@ -4,7 +4,10 @@ use crate::model::Engine;
 use crate::ui::{RADIUS, SPACING, SharedSelectionIndicator, with_folio_tooltip};
 use folio_latex_core::{Diagnostic, DiagnosticLevel, UiLang};
 use gpui_kit::{
-    assets::IconName, base::StyledExt, component::text::TextView, prelude::FluentBuilder, *,
+    assets::IconName,
+    base::{StyledExt, text::{TextView, TextViewStyle}},
+    prelude::FluentBuilder,
+    *,
 };
 use std::rc::Rc;
 
@@ -24,6 +27,7 @@ pub(super) struct LogPanelData {
     pub show_raw_log: bool,
     pub copied_recently: bool,
     pub tab_selection: SharedSelectionIndicator<bool>,
+    pub terminal_font: SharedString,
 }
 
 fn current_ui_lang() -> UiLang {
@@ -98,8 +102,17 @@ pub(super) fn panel(
             Bounds::new(point(px(local_x), px(local_y)), size(px(bar_w), px(bar_h)))
         });
 
+    let terminal_font = data.terminal_font;
     let body: AnyElement = if show_raw {
+        let log_style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+            .with_code_block(
+                StyleRefinement::default()
+                    .font_family(terminal_font.clone())
+                    .rounded(crate::ui::MD_BLOCK_RADIUS)
+                    .bg(gpui_kit::rgb(palette.code_background)),
+            );
         TextView::markdown("build-log-text", format!("````text\n{}\n````", data.logs))
+            .style(log_style)
             .selectable(true)
             .into_any_element()
     } else if data.diagnostics.is_empty() {
@@ -115,7 +128,7 @@ pub(super) fn panel(
     } else {
         let mut list = div().flex().flex_col().gap(SPACING.stack_tight);
         for (idx, diag) in data.diagnostics.iter().enumerate() {
-            list = list.child(render_diagnostic_card(idx, diag, lang, &cb));
+            list = list.child(render_diagnostic_card(idx, diag, lang, &terminal_font, &cb));
         }
         list.into_any_element()
     };
@@ -244,7 +257,7 @@ pub(super) fn panel(
                         .track_scroll(&scroll)
                         .p(SPACING.inset)
                         .pr(px(16.))
-                        .when(show_raw, |d| d.font_family("Consolas").text_xs())
+                        .when(show_raw, |d| d.font_family(terminal_font.clone()).text_xs())
                         .child(body),
                 )
                 .child(
@@ -261,6 +274,7 @@ fn render_diagnostic_card(
     idx: usize,
     diag: &Diagnostic,
     lang: UiLang,
+    terminal_font: &SharedString,
     cb: &LogPanelCallbacks,
 ) -> AnyElement {
     let palette = crate::theme::palette();
@@ -328,7 +342,7 @@ fn render_diagnostic_card(
         .when_some(loc_label, |row, loc| {
             row.child(
                 div()
-                    .font_family("Consolas")
+                    .font_family(terminal_font.clone())
                     .text_size(px(11.5))
                     .text_color(gpui_kit::rgb(palette.muted))
                     .truncate()
