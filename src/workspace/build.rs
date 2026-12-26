@@ -2,16 +2,19 @@
 
 mod log;
 
-use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, pdf::PdfPane};
-use crate::ui::{RADIUS, SPACING, with_folio_tooltip};
+use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, model::Engine, pdf::PdfPane};
+use crate::ui::{FolioTooltipExt as _, RADIUS, SPACING, with_folio_tooltip};
+use folio_latex_core::Diagnostic;
+use folio_latex_core::synctex::SyncTexContext;
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, assets::IconName, div, px,
+    StatefulInteractiveElement, Styled, Window, assets::IconName, div, prelude::FluentBuilder, px,
 };
 use std::{
     collections::VecDeque,
     io,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     time::{Duration, Instant},
 };
@@ -55,6 +58,13 @@ pub(super) struct Build {
     target: String,
     duration: Duration,
     logs: String,
+    diagnostics: Vec<Diagnostic>,
+    synctex: Option<SyncTexContext>,
+    pages_written: Option<u32>,
+    conference_template: Option<String>,
+    last_engine: Option<Engine>,
+    last_main_file: Option<String>,
+    show_raw_log: bool,
     source_version: u64,
     // A failed or cancelled job leaves the last successful artifact visible.
     preview: Option<Entity<PdfPane>>,
@@ -70,6 +80,13 @@ impl Default for Build {
             target: String::new(),
             duration: Duration::ZERO,
             logs: String::new(),
+            diagnostics: Vec::new(),
+            synctex: None,
+            pages_written: None,
+            conference_template: None,
+            last_engine: None,
+            last_main_file: None,
+            show_raw_log: false,
             source_version: 0,
             preview: None,
             panels: BuildPanelVisibility::default(),
@@ -120,7 +137,12 @@ impl Build {
 
     fn clear_result(&mut self) {
         self.logs.clear();
+        self.diagnostics.clear();
         self.status = BuildStatus::Idle;
+    }
+
+    pub(super) fn synctex(&self) -> Option<&SyncTexContext> {
+        self.synctex.as_ref()
     }
 
     fn begin_batch(&mut self, targets: Vec<String>) -> String {
@@ -195,11 +217,37 @@ impl Build {
                 self.status = result.status;
                 self.duration = self.duration.max(result.elapsed);
                 self.logs = result.log;
+                self.diagnostics = result.diagnostics;
+                if result.synctex.is_some() {
+                    self.synctex = result.synctex;
+                }
+                if result.pages_written.is_some() {
+                    self.pages_written = result.pages_written;
+                }
+                if result.conference_template.is_some() {
+                    self.conference_template = result.conference_template;
+                }
+                if result.engine.is_some() {
+                    self.last_engine = result.engine;
+                }
+                if result.main_file.is_some() {
+                    self.last_main_file = result.main_file;
+                }
+                if !self.diagnostics.is_empty() && self.status == BuildStatus::Failed {
+                    self.show_raw_log = false;
+                }
                 (result.preview, None)
             }
             Err(error) => {
                 self.status = BuildStatus::Failed;
                 self.logs.push_str(&format!("\n{error}\n"));
+                self.diagnostics.push(Diagnostic::new(
+                    None,
+                    None,
+                    folio_latex_core::DiagnosticLevel::Error,
+                    error.to_string(),
+                ));
+                self.show_raw_log = false;
                 (None, Some(error))
             }
         };
@@ -242,21 +290,45 @@ impl Build {
         }
         match self.status {
             BuildStatus::Idle => String::new(),
-            BuildStatus::Success => format!(
-                "✓ {seconds:.1}s{}",
+            BuildStatus::Success => {
+                let mut parts = format!("✓ {seconds:.1}s");
+                if let Some(pages) = self.pages_written {
+                    parts.push_str(&format!(" · {pages}p"));
+                }
+                if let Some(venue) = &self.conference_template {
+                    parts.push_str(&format!(" · {venue}"));
+                }
                 if source_version != self.source_version {
-                    crate::i18n::workspace::STATUS_NEEDS_REBUILD.get()
+                    parts.push_str(crate::i18n::workspace::STATUS_NEEDS_REBUILD.get());
+                }
+                parts
+            }
+            BuildStatus::Failed => {
+                let errors = self
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.level == folio_latex_core::DiagnosticLevel::Error)
+                    .count();
+                if errors > 0 {
+                    format!(
+                        "{} · {errors}E",
+                        crate::i18n::workspace::status_failed_secs(seconds)
+                    )
                 } else {
-                    ""
-                },
-            ),
-            BuildStatus::Failed => crate::i18n::workspace::status_failed_secs(seconds),
+                    crate::i18n::workspace::status_failed_secs(seconds)
+                }
+            }
             BuildStatus::Cancelled => crate::i18n::workspace::status_cancelled_secs(seconds),
         }
     }
 
     pub(super) fn reset_workspace(&mut self, window: &mut Window, cx: &mut App) {
         self.clear_result();
+        self.synctex = None;
+        self.pages_written = None;
+        self.conference_template = None;
+        self.last_engine = None;
+        self.last_main_file = None;
         self.release_preview(window, cx);
         self.panels.preview = false;
     }
@@ -295,12 +367,12 @@ mod tests {
         assert!(build.is_running());
         assert!(build.poll().is_none());
 
-        sender.send(BuildEvent::Finished(Ok(BuildResult {
-            status: BuildStatus::Cancelled,
-            elapsed: Duration::ZERO,
-            log: "stopped".into(),
-            preview: None,
-        }))).unwrap();
+        sender.send(BuildEvent::Finished(Ok(BuildResult::plain(
+            BuildStatus::Cancelled,
+            Duration::ZERO,
+            "stopped".into(),
+            None,
+        )))).unwrap();
         let completion = build.poll().unwrap();
         assert!(completion.next_target.is_none());
         assert!(!build.is_busy());
@@ -309,10 +381,10 @@ mod tests {
     }
 }
 
-use super::{Workspace, Compile, MUTED, button, rgb};
+use super::{Workspace, Compile, SyncTexForward, MUTED, button, rgb};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{Sizable, button::{Button, ButtonVariants}};
-use crate::{files::{self, FileKind}, model::{Engine, Project}, storage};
+use crate::{files::{self, FileKind}, model::Project, storage};
 use sha2::Digest;
 use std::{collections::BTreeSet, path::Path, thread};
 
@@ -376,6 +448,21 @@ impl Workspace {
                         .border_color(gpui_kit::rgb(palette.divider))
                         .child(preview_tab(crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()))
                         .child(div().flex_1())
+                        .when(self.build.synctex().is_some(), |bar| {
+                            bar.child(
+                                button(
+                                    "synctex-forward-btn",
+                                    "SyncTeX",
+                                )
+                                .folio_tooltip(
+                                    "build-preview-bar",
+                                    crate::i18n::workspace::ACTION_SYNCTEX_FORWARD.get(),
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.synctex_forward(&SyncTexForward, window, cx)
+                                })),
+                            )
+                        })
                         .child(
                             button(
                                 "export-build-pdf",
@@ -430,20 +517,190 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let clipboard_context = if self.build.diagnostics.is_empty() {
+            String::new()
+        } else {
+            let root = self
+                .projects
+                .directory()
+                .map(Project::root_path)
+                .or_else(|| {
+                    let active = self.documents.active();
+                    (!active.is_empty())
+                        .then(|| self.document_path(active))
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                })
+                .unwrap_or_default();
+            let main_file = self
+                .build
+                .last_main_file
+                .as_deref()
+                .unwrap_or(&self.build.target);
+            let engine = self
+                .build
+                .last_engine
+                .unwrap_or(Engine::default())
+                .to_latex_core();
+            folio_latex_core::diagnostics::format_context_for_clipboard(
+                &root,
+                main_file,
+                engine,
+                &self.build.diagnostics,
+            )
+        };
+
+        let app = cx.entity();
+        let app_raw = app.clone();
+        let app_open = app.clone();
+        let app_engine = app.clone();
+        let app_escape = app.clone();
+
         log::panel(
-            self.build.logs.clone(),
-            cx.listener(|app, _, _, cx| {
-                app.build.panels.logs = false;
-                cx.notify();
-            }),
+            log::LogPanelData {
+                logs: self.build.logs.clone(),
+                diagnostics: self.build.diagnostics.clone(),
+                clipboard_context,
+                show_raw_log: self.build.show_raw_log,
+            },
+            log::LogPanelCallbacks {
+                on_close: Rc::new(move |_, _, cx| {
+                    app.update(cx, |app, cx| {
+                        app.build.panels.logs = false;
+                        cx.notify();
+                    });
+                }),
+                on_select_raw: Rc::new(move |raw, _, cx| {
+                    app_raw.update(cx, |app, cx| {
+                        app.build.show_raw_log = raw;
+                        cx.notify();
+                    });
+                }),
+                on_open_location: Rc::new(move |file, line, window, cx| {
+                    app_open.update(cx, |app, cx| {
+                        app.open_source_at_line(&file, line, window, cx);
+                    });
+                }),
+                on_switch_engine: Rc::new(move |engine, window, cx| {
+                    app_engine.update(cx, |app, cx| {
+                        app.set_engine(engine, cx);
+                        app.compile(&Compile, window, cx);
+                    });
+                }),
+                on_enable_shell_escape: Rc::new(move |window, cx| {
+                    app_escape.update(cx, |app, cx| {
+                        app.enable_shell_escape(cx);
+                        app.compile(&Compile, window, cx);
+                    });
+                }),
+            },
             window,
             cx,
         )
     }
 
+    pub(super) fn clean_rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.build.is_busy() {
+            return;
+        }
+        if let (Some(project), Ok(data_dir)) = (self.projects.directory(), storage::data_directory()) {
+            let build_root = data_dir.join("builds");
+            let _ = compiler::clean_tex_work_dir(&build_root, &project.id);
+        }
+        self.compile(&Compile, window, cx);
+    }
+
     pub(super) fn publish_build_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(existing) = &self.build.preview {
+            if existing.read(cx).path() == path.as_path()
+                && existing.update(cx, |pane, cx| pane.reload_from_disk(cx))
+            {
+                return;
+            }
+        }
         self.build.release_preview(window, cx);
         self.build.preview = Some(self.new_pdf_pane(path, window, cx));
+    }
+
+    pub(super) fn synctex_forward(
+        &mut self,
+        _: &SyncTexForward,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.build.synctex().cloned() else {
+            self.report(crate::i18n::workspace::ERR_SYNCTEX_NOT_READY.get(), cx);
+            return;
+        };
+        let Some((active_path, line, col)) = self.active_text_cursor(cx) else {
+            return;
+        };
+        let rel_path = if self.projects.directory().is_some() {
+            active_path
+        } else {
+            Path::new(&active_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(active_path)
+        };
+        match folio_latex_core::synctex::forward_search(&ctx, &rel_path, line, col) {
+            Ok(Some(target)) => {
+                self.build.panels.preview = true;
+                if let Some(preview) = &self.build.preview {
+                    preview.update(cx, |pane, cx| {
+                        pane.flash_synctex(
+                            target.page as usize,
+                            target.x,
+                            target.y,
+                            target.width,
+                            target.height,
+                            cx,
+                        );
+                    });
+                }
+                cx.notify();
+            }
+            Ok(None) => self.report(crate::i18n::workspace::ERR_SYNCTEX_NO_MATCH.get(), cx),
+            Err(err) => self.report(err, cx),
+        }
+    }
+
+    pub(super) fn synctex_inverse(
+        &mut self,
+        pdf_path: &Path,
+        page: usize,
+        x_pt: f64,
+        y_pt: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.build.synctex().cloned() else {
+            return;
+        };
+        // Only trigger inverse SyncTeX when double-clicking the compiled preview PDF or the
+        // project's compiled main PDF (never hijack unrelated PDFs opened for reading).
+        let is_build_preview = self
+            .build
+            .preview()
+            .is_some_and(|p| p.read(cx).path() == pdf_path);
+        let is_main_pdf = self
+            .build
+            .last_main_file
+            .as_deref()
+            .map(|main| ctx.project_root.join(main).with_extension("pdf"))
+            .is_some_and(|expected| {
+                dunce::canonicalize(&expected).ok() == dunce::canonicalize(pdf_path).ok()
+            });
+        if !is_build_preview && !is_main_pdf {
+            return;
+        }
+        match folio_latex_core::synctex::inverse_search(&ctx, page as u32, x_pt, y_pt) {
+            Ok(target) => {
+                self.open_source_at_line(&target.path, target.line, window, cx);
+            }
+            Err(err) => {
+                self.report(err, cx);
+            }
+        }
     }
 
     /// Returns true when a cancelled build has settled and the window can exit.
@@ -533,7 +790,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn compile_target(&self) -> Option<&str> {
+    pub(super) fn compile_target(&self) -> Option<String> {
         let focused = self.documents.focused_markdown().unwrap_or(self.documents.active());
         let lower = focused.to_lowercase();
         if files::is_markdown(&lower)
@@ -542,12 +799,26 @@ impl Workspace {
             || (self.projects.active_id().is_none()
                 && files::is_tex(Path::new(self.documents.active())))
         {
-            Some(focused)
-        } else {
-            self.projects.directory()
-                .map(|project| project.main_file.as_str())
-                .filter(|file| !file.is_empty())
+            return Some(focused.to_owned());
         }
+        let project = self.projects.directory()?;
+        let open_tex = files::is_tex(Path::new(self.documents.active()))
+            .then_some(self.documents.active());
+        let candidates: Vec<String> = self
+            .tree
+            .files()
+            .iter()
+            .filter(|f| files::is_tex(Path::new(&f.path)))
+            .map(|f| f.path.clone())
+            .collect();
+        let configured = (!project.main_file.is_empty()).then_some(project.main_file.as_str());
+        folio_latex_core::root::resolve_compile_root(
+            &project.root_path(),
+            open_tex,
+            configured,
+            &candidates,
+        )
+        .or_else(|| configured.map(str::to_owned))
     }
 
     pub(super) fn compile(&mut self, _: &Compile, _: &mut Window, cx: &mut Context<Self>) {
@@ -557,8 +828,8 @@ impl Workspace {
             return;
         }
         // Match the original app: a focused Markdown split overrides the active
-        // tab; other files use the project's configured TeX entry point.
-        let Some(target) = self.compile_target().map(str::to_owned) else {
+        // tab; other files use the resolved TeX entry point.
+        let Some(target) = self.compile_target() else {
             self.report(crate::i18n::workspace::ERR_SELECT_MAIN_TEX.get(), cx);
             return;
         };
@@ -590,6 +861,8 @@ impl Workspace {
                     .to_string_lossy()
                     .into_owned(),
                 engine: Engine::default(),
+                shell_escape: false,
+                document_engines: Default::default(),
             }
         });
         if !self.save_all(cx) {

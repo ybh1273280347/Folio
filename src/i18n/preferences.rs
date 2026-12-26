@@ -189,6 +189,7 @@ pub const SC_SAVE_ALL: BiText = BiText::new("保存全部文件", "Save all file
 pub const SC_OPEN_PROJECT: BiText = BiText::new("打开本地项目", "Open local project");
 pub const SC_OPEN_FILE: BiText = BiText::new("打开本地文件", "Open local file");
 pub const SC_COMPILE: BiText = BiText::new("编译文档", "Compile document");
+pub const SC_SYNCTEX_FORWARD: BiText = BiText::new("SyncTeX 定位到 PDF", "SyncTeX jump to PDF");
 pub const SC_TOGGLE_SIDEBAR: BiText = BiText::new("显示 / 隐藏左侧栏", "Toggle left sidebar");
 pub const SC_FIND_FILE: BiText = BiText::new("查找项目文件", "Find project file");
 pub const SC_TOGGLE_AI: BiText = BiText::new("打开 / 收起 AI 助手", "Toggle AI Assistant");

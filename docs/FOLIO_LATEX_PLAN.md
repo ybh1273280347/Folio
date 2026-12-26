@@ -39,13 +39,13 @@ flowchart LR
 
 | 序号 | 任务 | 状态 | 说明 / 提交 |
 | --- | --- | --- | --- |
-| 1A.1 | 建立分支 `feat/folio-latex`、归档 Apache-2.0 声明与本进度文档 | 已完成 | `docs/FOLIO_LATEX_PLAN.md`、`resources/licenses/LATTICE-*` |
-| 1A.2 | `crates/folio-latex-core` 基础骨架：编译引擎、根文档探测、`-shell-escape` 按项目可控、隐藏 aux 目录、卡死检测、进程树清理、TeX 工具探测 | 已完成 | `crates/folio-latex-core/src/{build,root,stall,tex_env}.rs` |
-| 1A.3 | `crates/folio-latex-core` 结构化日志诊断引擎：解析 TeX / BibTeX / Biber 日志，人话解释、引擎错配（`xeCJK`/`fontspec`）自动纠偏、CJK 丢字与缺包提示、一键复制诊断上下文文本 | 已完成 | `crates/folio-latex-core/src/diagnostics.rs`（单测通过） |
-| 1A.4 | `crates/folio-latex-core` 双向 SyncTeX（含 `.bbl -> .bib`、`minted` 源码重定向、段落空行落点修正）与纯 Rust 项目语义索引（`\label` / `.bib` / `\input` / `\graphicspath` / 自定义宏 / `.aux` 编译编号与页码） | 已完成 | `crates/folio-latex-core/src/{synctex,synctex_records,index}.rs`（单测通过） |
-| 1A.5 | Folio 编译面板与模型接入：`Project` 增加按项目 `shell_escape` / 按主文件记忆引擎；构建日志区升级为「诊断卡片 + 原始日志」双视图（点击跳源码行、一键复制诊断上下文、引擎错配一键切换重试） | 进行中 | 严格遵循 `FrontExperience.md` 与 `folio-ui` 令牌 |
-| 1A.6 | `folio-pdf-viewer` + `PdfPane` + `Workspace` 双向 SyncTeX 闭环：源码 `Ctrl+Shift+J` / 快捷按钮正向跳 PDF 高亮脉冲；PDF 双击反向跳源码并高亮定位行 | 待开始 | 支持构建预览与分屏 PDF |
-| 1A.7 | Phase 1A 回归验证 + 快速构建测试版 + 准备 CS 样例工程与验收说明 | 待开始 | 邀请用户体验 |
+| 1A.1 | 建立分支 `feat/folio-latex`、归档 Apache-2.0 声明与本进度文档 | 已完成 | `989a24bc` |
+| 1A.2 | `crates/folio-latex-core` 基础骨架：编译引擎、根文档探测、`-shell-escape` 按项目可控、隐藏 aux 目录、卡死检测、进程树清理、TeX 工具探测 | 已完成 | `989a24bc` |
+| 1A.3 | `crates/folio-latex-core` 结构化日志诊断引擎：解析 TeX / BibTeX / Biber 日志，人话解释、引擎错配（`xeCJK`/`fontspec`）自动纠偏、CJK 丢字与缺包提示、一键复制诊断上下文文本 | 已完成 | `989a24bc`（11 项单测通过） |
+| 1A.4 | `crates/folio-latex-core` 双向 SyncTeX（含 `.bbl -> .bib`、`minted` 源码重定向、段落空行落点修正）与纯 Rust 项目语义索引（`\label` / `.bib` / `\input` / `\graphicspath` / 自定义宏 / `.aux` 编译编号与页码） | 已完成 | `989a24bc`（11 项单测通过） |
+| 1A.5 | Folio 编译面板与模型接入：`Project` 增加按项目 `shell_escape` / 按主文件记忆引擎；构建日志区升级为「诊断卡片 + 原始日志」双视图（点击跳源码行、一键复制诊断上下文、引擎错配一键切换重试） | 已完成 | 本次提交（`cargo check` / `architecture_boundaries` / `build::` 单测全过） |
+| 1A.6 | `folio-pdf-viewer` + `PdfPane` + `Workspace` 双向 SyncTeX 闭环与原地热更新 PDF（保留滚动与缩放）：源码 `Ctrl+Shift+J` / 预览栏 `SyncTeX` 按钮正向跳 PDF 高亮；PDF 双击反向跳源码并闪烁高亮行 | 已完成 | 本次提交 |
+| 1A.7 | Phase 1A 回归验证 + 快速构建测试版 + 准备 CS 样例工程与验收说明 | 进行中 | `runtime/folio-latex-phase1a-acceptance/` |
 
 ### Phase 1B：专业 LaTeX 源码编辑体验 + TexLab LSP + 原生公式预览
 

@@ -60,9 +60,19 @@ impl Render for Workspace {
             self.zen_mode, graph_open || database_open, modal_open || show_work_area_drop, window, cx,
         );
         self.build.sync_preview_visibility(!self.zen_mode && !graph_open && !database_open, window, cx);
-        let engine = self.projects.directory().map(|project| project.engine);
+        let resolved_target = self.compile_target();
+        let engine = self.projects.directory().map(|project| {
+            resolved_target
+                .as_deref()
+                .filter(|t| files::is_tex(Path::new(t)))
+                .map(|t| project.effective_engine(t))
+                .unwrap_or(project.engine)
+        });
+        let shell_escape = self.projects.directory().is_some_and(|p| p.shell_escape);
         let engine_app = cx.entity();
         let main_app = cx.entity();
+        let options_app = cx.entity();
+        let clean_app = cx.entity();
         let main_label = self.projects.directory()
             .map(|project| project.main_file.clone())
             .filter(|path| !path.is_empty())
@@ -536,6 +546,7 @@ impl Render for Workspace {
                 cx.listener(|app, _: &OpenFile, window, cx| app.open_file_dialog(window, cx)),
             )
             .on_action(cx.listener(Self::compile))
+            .on_action(cx.listener(Self::synctex_forward))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
                 app.dismiss_sidebar_peek(cx);
@@ -641,7 +652,7 @@ impl Render for Workspace {
                             .text_xs()
                             .window_control_area(WindowControlArea::Drag),
                     )
-                    .when(self.compile_target().is_some(), |header| {
+                    .when(resolved_target.is_some(), |header| {
                         header.child(
                             button("compile", label)
                                 .h(px(28.))
@@ -651,7 +662,7 @@ impl Render for Workspace {
                                 .folio_tooltip(
                                     "workspace-titlebar",
                                     crate::i18n::workspace::tooltip_compile_target(
-                                        self.compile_target().unwrap_or_else(|| {
+                                        resolved_target.as_deref().unwrap_or_else(|| {
                                             crate::i18n::workspace::MAIN_FILE_FALLBACK.get()
                                         }),
                                     ),
@@ -682,13 +693,13 @@ impl Render for Workspace {
                                         [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex]
                                             .into_iter()
                                             .fold(
-                                                menu.min_w(px(176.)).label(
+                                                menu.min_w(px(220.)).label(
                                                     crate::i18n::workspace::LABEL_COMPILE_ENGINE.get(),
                                                 ),
                                                 |menu, choice| {
                                                     let app = engine_app.clone();
                                                     menu.item(
-                                                        FolioMenuItem::new(format!("{choice:?}"))
+                                                        FolioMenuItem::new(choice.display_name())
                                                             .checked(engine == Some(choice))
                                                             .on_click(move |_, _, cx| {
                                                                 app.update(cx, |app, cx| {
@@ -698,7 +709,7 @@ impl Render for Workspace {
                                                     )
                                                 },
                                             );
-                                    main_files.iter().fold(
+                                    let menu = main_files.iter().fold(
                                         menu.separator().label(
                                             crate::i18n::workspace::LABEL_MAIN_FILE.get(),
                                         ),
@@ -715,7 +726,32 @@ impl Render for Workspace {
                                                     }),
                                             )
                                         },
-                                    )
+                                    );
+                                    let opt_app = options_app.clone();
+                                    let rebuild_app = clean_app.clone();
+                                    menu.separator()
+                                        .label(crate::i18n::workspace::LABEL_BUILD_OPTIONS.get())
+                                        .item(
+                                            FolioMenuItem::new(
+                                                crate::i18n::workspace::OPTION_SHELL_ESCAPE.get(),
+                                            )
+                                            .checked(shell_escape)
+                                            .on_click(move |_, _, cx| {
+                                                opt_app.update(cx, |app, cx| {
+                                                    app.toggle_shell_escape(cx);
+                                                })
+                                            }),
+                                        )
+                                        .item(
+                                            FolioMenuItem::new(
+                                                crate::i18n::workspace::ACTION_CLEAN_REBUILD.get(),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                rebuild_app.update(cx, |app, cx| {
+                                                    app.clean_rebuild(window, cx);
+                                                })
+                                            }),
+                                        )
                                 }),
                         ))
                     })

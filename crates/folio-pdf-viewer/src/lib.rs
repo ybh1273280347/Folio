@@ -521,6 +521,12 @@ pub enum PdfEvent {
         page: usize,
         bookmarked: bool,
     },
+    /// User double-clicked a point on a page (`page` is 1-based, coordinates in PDF points from top-left).
+    DoubleClicked {
+        page: usize,
+        x_pt: f64,
+        y_pt: f64,
+    },
 }
 
 /// Construct with [`PdfView::new`] inside `cx.new`; it loads and measures the file
@@ -633,6 +639,10 @@ pub struct PdfView {
     flash_gen: u64,
     /// A reveal requested before the document finished loading; applied once it does.
     pending_reveal: Option<usize>,
+    /// Temporary SyncTeX forward-search highlight `(0-based page, normalized rect)`.
+    synctex_highlight: Option<(usize, NormRect)>,
+    synctex_gen: u64,
+    pending_synctex: Option<(usize, f64, f64, f64, f64)>,
     /// Whether the find-in-PDF bar is open.
     search_open: bool,
     /// The current search query (edited in the find bar).
@@ -766,6 +776,9 @@ impl PdfView {
             flash: None,
             flash_gen: 0,
             pending_reveal: None,
+            synctex_highlight: None,
+            synctex_gen: 0,
+            pending_synctex: None,
             search_open: false,
             search_query: String::new(),
             search_input,
@@ -839,6 +852,9 @@ impl PdfView {
         // A note→PDF jump that arrived before the document loaded: apply it now.
         if let Some(p) = self.pending_reveal.take() {
             self.flash_to_page(p, cx);
+        }
+        if let Some((page, x, y, w, h)) = self.pending_synctex.take() {
+            self.flash_synctex_rect(page, x, y, w, h, cx);
         }
     }
 
@@ -1059,6 +1075,58 @@ impl PdfView {
             let _ = this.update(cx, |this, cx| {
                 if this.flash_gen == token {
                     this.flash = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Highlight a SyncTeX target rectangle (PDF points from top-left, 1-based `page_1based`)
+    /// and scroll it into view.
+    pub fn flash_synctex_rect(
+        &mut self,
+        page_1based: usize,
+        x_pt: f64,
+        y_pt: f64,
+        w_pt: f64,
+        h_pt: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dims.is_empty() {
+            self.pending_synctex = Some((page_1based, x_pt, y_pt, w_pt, h_pt));
+            return;
+        }
+        let idx = page_1based.saturating_sub(1).min(self.dims.len() - 1);
+        let (pw, ph) = self.dims[idx];
+        let pw = (pw as f64).max(1.0);
+        let ph = (ph as f64).max(1.0);
+        let x = (x_pt / pw).clamp(0.0, 1.0) as f32;
+        let y = (y_pt / ph).clamp(0.0, 1.0) as f32;
+        let w = (w_pt / pw).clamp(0.02, 1.0 - x as f64) as f32;
+        let h = (h_pt / ph).clamp(0.012, 1.0 - y as f64) as f32;
+
+        self.scroll.scroll_to_top_of_item(idx);
+        let disp_h = display_height(self.dims[idx], self.page_width());
+        let vp_h = f32::from(self.scroll.bounds().size.height);
+        let target_in_page = y * disp_h;
+        if vp_h > 0.0 && target_in_page > vp_h * 0.3 {
+            let mut offset = self.scroll.offset();
+            offset.y = px(f32::from(offset.y) - (target_in_page - vp_h * 0.3));
+            self.scroll.set_offset(offset);
+        }
+
+        self.synctex_highlight = Some((idx, NormRect { x, y, w, h }));
+        self.synctex_gen = self.synctex_gen.wrapping_add(1);
+        let token = self.synctex_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.synctex_gen == token {
+                    this.synctex_highlight = None;
                     cx.notify();
                 }
             });

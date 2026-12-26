@@ -150,6 +150,12 @@ pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
     push_key(&mut bindings, settings.key_for("compile"), Compile, None);
     push_key(
         &mut bindings,
+        settings.key_for("synctex_forward"),
+        SyncTexForward,
+        None,
+    );
+    push_key(
+        &mut bindings,
         settings.key_for("toggle_sidebar"),
         ToggleSidebar,
         None,

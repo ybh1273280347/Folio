@@ -265,6 +265,14 @@ impl Workspace {
                 app.schedule_rag_sync();
             }
             PdfPaneEvent::SaveFailed(error) => app.report(error, cx),
+            PdfPaneEvent::DoubleClicked {
+                path,
+                page,
+                x_pt,
+                y_pt,
+            } => {
+                app.synctex_inverse(path, *page, *x_pt, *y_pt, window, cx);
+            }
         })
         .detach();
         pane
@@ -636,6 +644,125 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn jump_to_document_line(
+        &mut self,
+        path: &str,
+        line_1based: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.open.get_mut(path) else {
+            return;
+        };
+        let line0 = line_1based.saturating_sub(1);
+        let mut highlight_range = None;
+        document.editor.update(cx, |editor, cx| {
+            let text = editor.value().to_string();
+            highlight_range = files::line_byte_range(&text, line0);
+            let Some(range) = &highlight_range else {
+                return;
+            };
+            let point = editor.text().offset_to_point(range.start);
+            editor.set_cursor_position(editor.text().offset_to_position(range.start), window, cx);
+            if let Some(line_height) = editor.line_height() {
+                let row = editor
+                    .display_map()
+                    .buffer_pos_to_display_pos(BufferPoint::new(point.row, point.column))
+                    .row;
+                let mut offset = editor.scroll_offset();
+                offset.y = editor.input_bounds().size.height * 0.25 - line_height * row;
+                editor.set_scroll_offset(offset, cx);
+            }
+            editor.focus(window, cx);
+        });
+        if let Some(range) = highlight_range {
+            document.line_highlight.set(
+                vec![RangeDecoration::new(range)
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(gpui_kit::base::Theme::global(cx).tokens.colors.selection)],
+                cx,
+            );
+            let key = path.to_owned();
+            document.line_highlight_timer = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1400))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(doc) = app.documents.open.get(&key) {
+                        doc.line_highlight.clear(cx);
+                    }
+                });
+            });
+        }
+    }
+
+    /// Open a project-relative (or standalone) source file and jump to `line_1based` with flash highlight.
+    pub(in crate::workspace) fn open_source_at_line(
+        &mut self,
+        rel_or_abs_path: &str,
+        line_1based: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key_path = if let Some(canonical_root) = self.canonical_project_root() {
+            let candidate = canonical_root.join(rel_or_abs_path.replace('/', "\\"));
+            let Ok(resolved) = dunce::canonicalize(&candidate) else {
+                self.report(crate::i18n::workspace::err_file_not_found(&candidate), cx);
+                return;
+            };
+            if !resolved.is_file() || !files::is_relevant(&resolved) {
+                self.report(crate::i18n::workspace::err_unsupported_open(&resolved), cx);
+                return;
+            }
+            let Ok(relative) = resolved.strip_prefix(&canonical_root) else {
+                return;
+            };
+            relative.to_string_lossy().replace('\\', "/")
+        } else {
+            // Loose standalone file mode.
+            let active = self.documents.active();
+            let base = Path::new(active)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            let candidate = if Path::new(rel_or_abs_path).is_absolute() {
+                PathBuf::from(rel_or_abs_path)
+            } else {
+                base.join(rel_or_abs_path.replace('/', "\\"))
+            };
+            let Ok(resolved) = dunce::canonicalize(&candidate) else {
+                self.report(crate::i18n::workspace::err_file_not_found(&candidate), cx);
+                return;
+            };
+            resolved.to_string_lossy().into_owned()
+        };
+
+        let resolved_abs = self.document_path(&key_path);
+        let file = ProjectFile {
+            kind: FileKind::for_open_path(&resolved_abs),
+            path: key_path.clone(),
+        };
+        if let Err(error) = self.open_file(&file, window, cx) {
+            self.report(error, cx);
+            return;
+        }
+        self.jump_to_document_line(&key_path, line_1based.max(1) as usize, window, cx);
+        cx.notify();
+    }
+
+    /// Return `(active_tab_path, 1-based line, 1-based column)` for the active text editor, if any.
+    pub(in crate::workspace) fn active_text_cursor(&self, cx: &App) -> Option<(String, u32, u32)> {
+        let active = self.documents.active();
+        if active.is_empty() {
+            return None;
+        }
+        let doc = self.documents.open.get(active)?;
+        let ed = doc.editor.read(cx);
+        let offset = ed.selected_range().start;
+        let pt = ed.text().offset_to_point(offset);
+        Some((active.to_owned(), pt.row as u32 + 1, pt.column as u32 + 1))
     }
 
     pub(super) fn jump_to_document_hit(

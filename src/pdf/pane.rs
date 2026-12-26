@@ -28,6 +28,12 @@ pub enum PdfPaneEvent {
         rects: Vec<AnnotationRect>,
     },
     OpenCanvasBacklink(crate::canvas::CanvasBacklink),
+    DoubleClicked {
+        path: PathBuf,
+        page: usize,
+        x_pt: f64,
+        y_pt: f64,
+    },
 }
 impl EventEmitter<PdfPaneEvent> for PdfPane {}
 
@@ -62,6 +68,7 @@ pub struct PdfPane {
     annotations_drawer_width: f32,
     annotations_drawer_drag: Option<(f32, f32)>,
     pending_jump_page: Option<usize>,
+    pending_synctex: Option<(usize, f64, f64, f64, f64)>,
     translate: crate::translate::TranslatePopover,
     _math: Entity<MathRenderer>,
     md_extensions: MarkdownExtensions,
@@ -197,6 +204,34 @@ impl PdfPane {
         }
     }
 
+    pub fn flash_synctex(
+        &mut self,
+        page_1based: usize,
+        x_pt: f64,
+        y_pt: f64,
+        w_pt: f64,
+        h_pt: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = &self.view {
+            view.update(cx, |v, cx| v.flash_synctex_rect(page_1based, x_pt, y_pt, w_pt, h_pt, cx));
+        } else {
+            self.pending_synctex = Some((page_1based, x_pt, y_pt, w_pt, h_pt));
+        }
+    }
+
+    /// Reload updated PDF bytes in place while preserving scroll offset and zoom level.
+    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(&self.path) else {
+            return false;
+        };
+        view.update(cx, |v, cx| v.replace_bytes(bytes, cx));
+        true
+    }
+
     pub fn sync_annotations(&mut self, items: &[AnnotationItem], cx: &mut Context<Self>) {
         // Close inputs whose record changed so stale text cannot overwrite a tool edit.
         let unchanged = |id: &u64| items.iter().find(|item| item.id == *id)
@@ -284,6 +319,7 @@ impl PdfPane {
             annotations_drawer_width: 268.0,
             annotations_drawer_drag: None,
             pending_jump_page: None,
+            pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
             _math: math,
             md_extensions,
@@ -400,6 +436,7 @@ impl PdfPane {
             .map(|(id, _label, hex)| (SharedString::from(*id), gpui_kit::rgb(*hex).into()))
             .collect();
         let pending_jump = self.pending_jump_page;
+        let pending_synctex = self.pending_synctex.take();
         let highlights = self.build_highlights();
         let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
         view.update(cx, |v, cx| {
@@ -409,6 +446,9 @@ impl PdfPane {
             v.set_bookmarks(bookmarks, cx);
             if let Some(page) = pending_jump {
                 v.flash_to_page(page, cx);
+            }
+            if let Some((page, x, y, w, h)) = pending_synctex {
+                v.flash_synctex_rect(page, x, y, w, h, cx);
             }
         });
         self.view_subscription = Some(cx.subscribe_in(
@@ -552,6 +592,14 @@ impl PdfPane {
                 if let Err(err) = annotations::save_pdf_bookmarks(&self.path, &pages) {
                     eprintln!("PDF bookmarks save failed: {err}");
                 }
+            }
+            PdfEvent::DoubleClicked { page, x_pt, y_pt } => {
+                cx.emit(PdfPaneEvent::DoubleClicked {
+                    path: self.path.clone(),
+                    page: *page,
+                    x_pt: *x_pt,
+                    y_pt: *y_pt,
+                });
             }
         }
     }

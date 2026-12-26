@@ -65,6 +65,7 @@ actions!(
         OpenProject,
         OpenFile,
         Compile,
+        SyncTexForward,
         ToggleSidebar,
         ToggleAi,
         AskAi,

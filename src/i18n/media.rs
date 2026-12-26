@@ -327,8 +327,18 @@ pub fn cjk_font_load_failed(msg: &str) -> String {
 }
 
 pub const COMPILER_MAIN_TEX_ONLY: BiText = BiText::new("主文件必须是 .tex 文件。", "Main file must be a .tex file.");
-pub const BUILD_LOG_TITLE: BiText = BiText::new("编译日志", "Build Logs");
-pub const BUILD_LOG_COPY_ALL: BiText = BiText::new("复制全部", "Copy All");
+pub const BUILD_LOG_COPY_ALL: BiText = BiText::new("复制日志", "Copy Log");
+pub const BUILD_DIAG_TAB: BiText = BiText::new("诊断", "Diagnostics");
+pub const BUILD_RAW_TAB: BiText = BiText::new("原始日志", "Raw Log");
+pub const BUILD_DIAG_COPY_CTX: BiText = BiText::new("复制诊断上下文", "Copy Diagnostics");
+pub const BUILD_DIAG_EMPTY: BiText = BiText::new("本次编译无错误或警告。", "No errors or warnings in this build.");
+pub const BUILD_DIAG_ENABLE_SHELL_ESCAPE: BiText = BiText::new("启用 -shell-escape 并重编", "Enable -shell-escape & Rebuild");
+pub fn build_diag_switch_engine(engine: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("切换至 {engine} 并重编"),
+        Locale::En => format!("Switch to {engine} & Rebuild"),
+    }
+}
 
 pub const MD_PDF_CANCELLED: BiText = BiText::new("PDF 导出已取消。", "PDF export cancelled.");
 pub const MD_PDF_FONT_EMBED: BiText = BiText::new("无法将当前字体嵌入 PDF", "Unable to embed current font into PDF");
