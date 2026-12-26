@@ -139,8 +139,8 @@ fn next_access_tick() -> u64 {
 
 #[derive(Default)]
 struct FormulaCache {
-    assets: HashMap<String, CachedFormula>,
-    pending: HashSet<String>,
+    assets: HashMap<[u8; 32], CachedFormula>,
+    pending: HashSet<[u8; 32]>,
     exports: usize,
     revision: u64,
 }
@@ -154,7 +154,7 @@ impl FormulaCache {
         let remove_count = self.assets.len() - (MAX_CACHED_FORMULAS * 3 / 4);
         let mut order: Vec<_> = self.assets
             .iter()
-            .map(|(key, entry)| (entry.last_used, key.clone()))
+            .map(|(&key, entry)| (entry.last_used, key))
             .collect();
         order.sort_unstable_by_key(|(tick, _)| *tick);
         for (_, key) in order.into_iter().take(remove_count) {
@@ -174,7 +174,7 @@ impl FormulaCache {
             entry.last_used = next_access_tick();
             return Some(entry.formula.clone());
         }
-        if self.pending.insert(key.clone()) {
+        if self.pending.insert(key) {
             requests
                 .send(MathRequest {
                     key,
@@ -215,7 +215,7 @@ struct MathAppearance {
     inline_scale: f32,
 }
 struct MathRequest {
-    key: String,
+    key: [u8; 32],
     latex: String,
     display: bool,
     font: MathFont,
@@ -408,17 +408,14 @@ impl MathRenderer {
         }
     }
 }
-fn key(latex: &str, display: bool, appearance: MathAppearance) -> String {
-    Sha256::digest(
-        format!(
-            "native-v3:{}:{}:{display}:{latex}",
-            appearance.font.filename(), appearance.fallback_font.0,
-        )
-        .as_bytes(),
-    )
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn key(latex: &str, display: bool, appearance: MathAppearance) -> [u8; 32] {
+    // In-memory only. Scale and theme are applied after typesetting.
+    Sha256::new()
+        .chain_update([appearance.font as u8, display as u8])
+        .chain_update(appearance.fallback_font.0.to_le_bytes())
+        .chain_update(latex.as_bytes())
+        .finalize()
+        .into()
 }
 #[derive(Clone)]
 pub struct MathPlugin {
@@ -835,7 +832,18 @@ mod tests {
             });
         });
         measure("cached failure", &mut cache);
-        assert!(rx.try_recv().is_err());
+        let inline = &inputs[1];
+        let scaled = MathAppearance { inline_scale: 1.5, ..appearance };
+        assert!(matches!(
+            cache.request(&tx, inline, false, scaled),
+            Some(Formula::Failed(_))
+        ));
+        let latin = MathAppearance { font: MathFont::LatinModern, ..appearance };
+        let fallback = MathAppearance { fallback_font: FontId(2), ..appearance };
+        assert!(cache.request(&tx, inline, true, appearance).is_none());
+        assert!(cache.request(&tx, inline, false, latin).is_none());
+        assert!(cache.request(&tx, inline, false, fallback).is_none());
+        assert_eq!(rx.try_iter().count(), 3);
     }
 
     #[test]
