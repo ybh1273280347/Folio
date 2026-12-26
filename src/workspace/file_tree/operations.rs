@@ -1,7 +1,8 @@
 //! File tree CRUD, drag/drop move, external import, clipboard paste, trash, and name dialog.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -19,14 +20,17 @@ use gpui_kit::{
     *,
 };
 
-use super::{NameAction, SidebarTarget, TreeDropHover};
+use super::{
+    NameAction, SidebarTarget, TreeClipboard, TreeClipboardEntry, TreeClipboardMode, TreeDropHover,
+};
 use crate::{
     files,
     ui::{
         FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip,
     },
     workspace::{
-        CopyFilePath, DeleteFileTreeItem, FindFile, PasteToFileTree, Workspace, button,
+        CopyFilePath, CopyFileTreeItem, CutFileTreeItem, DeleteFileTreeItem, DuplicateFileTreeItem,
+        FindFile, PasteToFileTree, RenameFileTreeItem, Workspace, button,
         dialogs::{Dialog, DialogButtons},
     },
 };
@@ -36,7 +40,7 @@ pub(super) struct CreatablePreset {
     pub(super) ext: &'static str,
     pub(super) sample_path: &'static str,
     pub(super) menu_label: &'static str,
-    pub(super) folder_label: crate::i18n::BiText,
+    pub(super) submenu_label: crate::i18n::BiText,
 }
 
 pub(super) const CREATABLE_PRESETS: &[CreatablePreset] = &[
@@ -44,45 +48,144 @@ pub(super) const CREATABLE_PRESETS: &[CreatablePreset] = &[
         ext: "md",
         sample_path: "untitled.md",
         menu_label: ".md",
-        folder_label: crate::i18n::workspace::MENU_NEW_MARKDOWN,
+        submenu_label: crate::i18n::workspace::MENU_NEW_NOTE,
     },
     CreatablePreset {
         ext: "canvas",
         sample_path: "untitled.canvas",
         menu_label: ".canvas",
-        folder_label: crate::i18n::workspace::MENU_NEW_CANVAS,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_CANVAS,
     },
     CreatablePreset {
         ext: "base",
         sample_path: "untitled.base",
         menu_label: ".base",
-        folder_label: crate::i18n::workspace::MENU_NEW_BASE,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_BASE,
     },
     CreatablePreset {
         ext: "tex",
         sample_path: "untitled.tex",
         menu_label: ".tex",
-        folder_label: crate::i18n::workspace::MENU_NEW_TEX,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_TEX,
     },
     CreatablePreset {
         ext: "drawio",
         sample_path: "untitled.drawio",
         menu_label: ".drawio",
-        folder_label: crate::i18n::workspace::MENU_NEW_DRAWIO,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_DRAWIO,
     },
     CreatablePreset {
         ext: "bib",
         sample_path: "untitled.bib",
         menu_label: ".bib",
-        folder_label: crate::i18n::workspace::MENU_NEW_BIB,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_BIB,
     },
     CreatablePreset {
         ext: "txt",
         sample_path: "untitled.txt",
         menu_label: ".txt",
-        folder_label: crate::i18n::workspace::MENU_NEW_TXT,
+        submenu_label: crate::i18n::workspace::MENU_NEW_SUB_TXT,
     },
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PasteSourceKind {
+    None,
+    Internal,
+    ExternalFiles,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsPasteKind {
+    None,
+    ExternalFiles,
+    Image,
+}
+
+fn os_clipboard_fingerprint(item: &ClipboardItem) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) => {
+                1u8.hash(&mut hasher);
+                paths.paths().hash(&mut hasher);
+            }
+            ClipboardEntry::Image(image) => {
+                2u8.hash(&mut hasher);
+                image.format.hash(&mut hasher);
+                image.bytes.len().hash(&mut hasher);
+                let sample = &image.bytes[..image.bytes.len().min(256)];
+                sample.hash(&mut hasher);
+            }
+            ClipboardEntry::String(text) => {
+                3u8.hash(&mut hasher);
+                text.text.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn os_clipboard_paste_kind(item: &ClipboardItem) -> OsPasteKind {
+    let mut has_image = false;
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty() => {
+                return OsPasteKind::ExternalFiles;
+            }
+            ClipboardEntry::Image(_) => {
+                has_image = true;
+            }
+            ClipboardEntry::String(text)
+                if !has_image && crate::image::clipboard::extract_svg_text(&text.text).is_some() =>
+            {
+                has_image = true;
+            }
+            _ => {}
+        }
+    }
+    if has_image {
+        OsPasteKind::Image
+    } else {
+        OsPasteKind::None
+    }
+}
+
+pub(super) fn effective_paste_source(
+    project_id: &str,
+    tree_clip: Option<&TreeClipboard>,
+    os_clip: Option<&ClipboardItem>,
+) -> PasteSourceKind {
+    let os_kind = os_clip.map_or(OsPasteKind::None, os_clipboard_paste_kind);
+    let os_fp = os_clip.map(os_clipboard_fingerprint);
+    if let Some(clip) = tree_clip
+        && clip.project_id == project_id
+        && !clip.entries.is_empty()
+    {
+        // A newer OS screenshot or external file copy overrides an older internal copy.
+        if os_kind != OsPasteKind::None && os_fp != clip.os_fingerprint {
+            return match os_kind {
+                OsPasteKind::ExternalFiles => PasteSourceKind::ExternalFiles,
+                OsPasteKind::Image => PasteSourceKind::Image,
+                OsPasteKind::None => PasteSourceKind::None,
+            };
+        }
+        return PasteSourceKind::Internal;
+    }
+    match os_kind {
+        OsPasteKind::ExternalFiles => PasteSourceKind::ExternalFiles,
+        OsPasteKind::Image => PasteSourceKind::Image,
+        OsPasteKind::None => PasteSourceKind::None,
+    }
+}
+
+fn entry_display_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned())
+}
 
 pub(in crate::workspace) fn new_file_menu_item(label: &'static str, icon: impl Fn() -> AnyElement + 'static) -> FolioMenuItem {
     FolioMenuItem::new(label).custom_icon(move |_, _| icon())
@@ -313,29 +416,44 @@ impl Workspace {
         if dragged.1 != project.id {
             return Err(io::Error::other(crate::i18n::workspace::ERR_MOVE_SAME_PROJECT_FOLDER_ONLY.get()));
         }
+        self.move_folder_into_folder(&dragged.0, folder, window, cx).map(|_| ())
+    }
+
+    pub(super) fn move_folder_into_folder(
+        &mut self,
+        source: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<String> {
+        let project = self.projects.directory().ok_or_else(|| {
+            io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get())
+        })?;
         if self.build.is_busy() {
-            return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FOLDER.get()));
+            return Err(io::Error::other(
+                crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FOLDER.get(),
+            ));
         }
         let root = project.root_path();
-        let renamed = files::move_folder_into(&root, &dragged.0, folder)?;
-        if renamed == dragged.0 {
-            return Ok(());
+        let renamed = files::move_folder_into(&root, source, folder)?;
+        if renamed == source {
+            return Ok(renamed);
         }
-        self.relocate_folder_state(&dragged.0, &renamed, window, cx);
+        self.relocate_folder_state(source, &renamed, window, cx);
         self.tree.focused_folder = Some(renamed.clone());
         self.expand_ancestors(&renamed);
         // Folder-local .folio stores move with the directory.
         self.tree.reload_watched_listing(&root)?;
-        let relocated = [(dragged.0.clone(), renamed.clone())];
+        let relocated = [(source.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, true, window, cx);
         self.projects.save()?;
         self.remember_session()?;
         if !cx.reduce_motion() {
-            self.tree.folder_landing = Some((renamed, Instant::now()));
+            self.tree.folder_landing = Some((renamed.clone(), Instant::now()));
         }
         self.tree.file_tree_focus.focus(window, cx);
         cx.notify();
-        Ok(())
+        Ok(renamed)
     }
 
     /// Copy native file drops and clipboard files through the same project destination rules.
@@ -670,6 +788,162 @@ impl Workspace {
         menu
     }
 
+    /// Context-menu create section shared by folders and the project root empty area:
+    /// primary `.md` note, new folder, and remaining formats tucked into "New Other >".
+    pub(super) fn populate_new_menu_grouped(
+        menu: crate::ui::FolioMenu,
+        app: Entity<Self>,
+        folder: Option<String>,
+    ) -> crate::ui::FolioMenu {
+        let md_app = app.clone();
+        let md_folder = folder.clone();
+        let folder_app = app.clone();
+        let folder_prefix = folder
+            .as_ref()
+            .map_or_else(String::new, |folder| format!("{folder}/"));
+        let other_app = app.clone();
+        let other_folder = folder;
+        menu.item(
+            new_file_menu_item(crate::i18n::workspace::MENU_NEW_NOTE.get(), || {
+                crate::ui::file_icon("untitled.md", false, false)
+            })
+            .on_click(move |_, window, cx| {
+                md_app.update(cx, |app, cx| {
+                    if let Some(dir) = &md_folder {
+                        app.tree.focused_folder = Some(dir.clone());
+                    }
+                    if let Err(error) = app.new_preset_in("md", md_folder.as_deref(), window, cx) {
+                        app.report(error, cx);
+                    }
+                });
+            }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FOLDER.get())
+                .icon(IconName::FolderPlus)
+                .on_click(move |_, window, cx| {
+                    folder_app.update(cx, |app, cx| {
+                        app.start_name(NameAction::CreateFolder, &folder_prefix, window, cx)
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::submenu(
+                crate::i18n::workspace::MENU_NEW_OTHER.get(),
+                move |mut sub| {
+                    sub = sub.min_w(px(184.));
+                    for preset in CREATABLE_PRESETS.iter().skip(1) {
+                        let preset_app = other_app.clone();
+                        let preset_folder = other_folder.clone();
+                        let ext = preset.ext;
+                        let sample_path = preset.sample_path;
+                        sub = sub.item(
+                            new_file_menu_item(preset.submenu_label.get(), move || {
+                                crate::ui::file_icon(sample_path, ext == "drawio", false)
+                            })
+                            .on_click(move |_, window, cx| {
+                                preset_app.update(cx, |app, cx| {
+                                    if let Some(dir) = &preset_folder {
+                                        app.tree.focused_folder = Some(dir.clone());
+                                    }
+                                    if let Err(error) =
+                                        app.new_preset_in(ext, preset_folder.as_deref(), window, cx)
+                                    {
+                                        app.report(error, cx);
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    sub
+                },
+            )
+            .icon(IconName::Plus),
+        )
+    }
+
+    pub(super) fn paste_menu_item(
+        app: Entity<Self>,
+        target_folder: String,
+        cx: &App,
+    ) -> FolioMenuItem {
+        let paste_kind = {
+            let app_ref = app.read(cx);
+            app_ref.projects.directory().map_or(PasteSourceKind::None, |project| {
+                let os_clip = cx.read_from_clipboard();
+                effective_paste_source(&project.id, app_ref.tree.clipboard.as_ref(), os_clip.as_ref())
+            })
+        };
+        let (label, icon) = match paste_kind {
+            PasteSourceKind::Image => (crate::i18n::workspace::MENU_PASTE_IMAGE.get(), IconName::Image),
+            _ => (crate::i18n::workspace::MENU_PASTE.get(), IconName::ClipboardPaste),
+        };
+        FolioMenuItem::new(label)
+            .icon(icon)
+            .shortcut("Ctrl+V")
+            .disabled(paste_kind == PasteSourceKind::None)
+            .on_click(move |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    app.paste_into_folder(&target_folder, window, cx)
+                });
+            })
+    }
+
+    pub(super) fn copy_path_submenu(
+        app: Entity<Self>,
+        full_path: PathBuf,
+        relative_path: String,
+        display_name: String,
+        file_kind: Option<files::FileKind>,
+    ) -> FolioMenuItem {
+        let is_file = file_kind.is_some();
+        let full_str = full_path.to_string_lossy().into_owned();
+        let title = if is_file {
+            crate::i18n::workspace::MENU_COPY_CONTENT_AND_PATH.get()
+        } else {
+            crate::i18n::workspace::MENU_COPY_PATH_SUBMENU.get()
+        };
+        let name_label = if is_file {
+            crate::i18n::workspace::MENU_COPY_FILE_NAME.get()
+        } else {
+            crate::i18n::workspace::MENU_COPY_NAME.get()
+        };
+        FolioMenuItem::submenu(title, move |sub| {
+            let full_for_copy = full_str.clone();
+            let rel_for_copy = relative_path.clone();
+            let name_for_copy = display_name.clone();
+            let has_content_copy = file_kind
+                .is_some_and(|kind| kind.is_text() || kind == files::FileKind::Image);
+            sub.min_w(px(196.))
+                .item(
+                    FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FULL_PATH.get())
+                        .shortcut("Shift+Alt+C")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full_for_copy.clone()));
+                        }),
+                )
+                .item(
+                    FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_RELATIVE_PATH.get())
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(rel_for_copy.clone()));
+                        }),
+                )
+                .item(
+                    FolioMenuItem::new(name_label).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(name_for_copy.clone()));
+                    }),
+                )
+                .when(has_content_copy, |sub| sub.separator())
+                .when(file_kind == Some(files::FileKind::Image), |sub| {
+                    sub.item(crate::image::clipboard::CopyImage::File(full_path.clone()).menu_item())
+                })
+                .when(file_kind.is_some_and(files::FileKind::is_text), |sub| {
+                    sub.item(copy_file_contents_item(app.clone(), full_path.clone()))
+                })
+        })
+        .icon(IconName::Copy)
+    }
+
     pub(super) fn render_new_file_split_button(&self, cx: &Context<Self>) -> AnyElement {
         let md_app = cx.entity();
         let menu_app = cx.entity();
@@ -879,6 +1153,9 @@ impl Workspace {
         if deleted.is_empty() && !removed_folder {
             return deleted;
         }
+        if let Some(folder) = folder {
+            self.tree.prune_clipboard_folder(folder);
+        }
         self.documents.select_last_tab_if_closed();
         self.promote_first_reading_pane_if_tabs_empty(false, window, cx);
         let main = project.main_file.clone();
@@ -969,6 +1246,220 @@ impl Workspace {
         String::new()
     }
 
+    fn focused_tree_entries(&self) -> Vec<TreeClipboardEntry> {
+        if !self.tree.selected_files.is_empty() {
+            return self
+                .tree
+                .selected_files
+                .iter()
+                .cloned()
+                .map(TreeClipboardEntry::File)
+                .collect();
+        }
+        if let Some(folder) = self.tree.focused_folder.clone() {
+            return vec![TreeClipboardEntry::Folder(folder)];
+        }
+        if let Some(file) = self
+            .tree
+            .focused_file
+            .as_ref()
+            .filter(|path| self.tree.files.iter().any(|file| &file.path == *path))
+            .cloned()
+        {
+            return vec![TreeClipboardEntry::File(file)];
+        }
+        if !self.documents.active().is_empty()
+            && self
+                .tree
+                .files
+                .iter()
+                .any(|file| file.path == self.documents.active())
+        {
+            return vec![TreeClipboardEntry::File(self.documents.active().to_owned())];
+        }
+        Vec::new()
+    }
+
+    pub(super) fn set_tree_clipboard(
+        &mut self,
+        mode: TreeClipboardMode,
+        entries: Vec<TreeClipboardEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.directory() else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let count = entries.len();
+        let single_name = (count == 1).then(|| entry_display_name(entries[0].path()));
+        let os_fingerprint = cx.read_from_clipboard().as_ref().map(os_clipboard_fingerprint);
+        self.tree.clipboard = Some(TreeClipboard {
+            project_id: project.id.clone(),
+            mode,
+            entries,
+            os_fingerprint,
+        });
+        let message = match mode {
+            TreeClipboardMode::Copy => {
+                crate::i18n::workspace::report_copied_tree_items(count, single_name.as_deref())
+            }
+            TreeClipboardMode::Cut => {
+                crate::i18n::workspace::report_cut_tree_items(count, single_name.as_deref())
+            }
+        };
+        self.report(message, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn copy_file_tree_item(
+        &mut self,
+        _: &CopyFileTreeItem,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.focused_tree_entries();
+        self.set_tree_clipboard(TreeClipboardMode::Copy, entries, cx);
+    }
+
+    pub(in crate::workspace) fn cut_file_tree_item(
+        &mut self,
+        _: &CutFileTreeItem,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.focused_tree_entries();
+        self.set_tree_clipboard(TreeClipboardMode::Cut, entries, cx);
+    }
+
+    pub(in crate::workspace) fn duplicate_file_tree_item(
+        &mut self,
+        _: &DuplicateFileTreeItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.focused_tree_entries();
+        self.duplicate_entries(entries, window, cx);
+    }
+
+    pub(super) fn duplicate_entries(
+        &mut self,
+        entries: Vec<TreeClipboardEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.directory() else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let root = project.root_path();
+        let suffix = crate::i18n::workspace::COPY_NAME_SUFFIX.get();
+        let mut created_files = Vec::new();
+        let mut created_folders = Vec::new();
+        for entry in entries {
+            let target_folder = Self::file_parent_relative(entry.path());
+            let result = match entry {
+                TreeClipboardEntry::File(path) => {
+                    files::copy_project_file(&root, &path, &target_folder, true, suffix)
+                        .map(|created| created_files.push(created))
+                }
+                TreeClipboardEntry::Folder(path) => {
+                    files::copy_project_folder(&root, &path, &target_folder, true, suffix)
+                        .map(|created| created_folders.push(created))
+                }
+            };
+            if let Err(error) = result {
+                self.report(error, cx);
+                break;
+            }
+        }
+        let total = created_files.len() + created_folders.len();
+        if total == 0 {
+            return;
+        }
+        self.trash.dismiss();
+        for rel in created_files.iter().chain(created_folders.iter()) {
+            self.expand_ancestors(rel);
+        }
+        if let Err(error) = self.refresh_files(window, cx) {
+            self.report(error, cx);
+            return;
+        }
+        if !created_files.is_empty() {
+            self.tree.selected_files = created_files.iter().cloned().collect();
+            self.tree.focused_file = created_files.first().cloned();
+            self.tree.focused_folder = None;
+        } else if let Some(folder) = created_folders.first() {
+            self.tree.selected_files.clear();
+            self.tree.focused_file = None;
+            self.tree.focused_folder = Some(folder.clone());
+        }
+        let single_name = if total == 1 {
+            created_files
+                .first()
+                .or(created_folders.first())
+                .map(|path| entry_display_name(path))
+        } else {
+            None
+        };
+        self.report(
+            crate::i18n::workspace::report_duplicated_tree_items(total, single_name.as_deref()),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn rename_file_tree_item(
+        &mut self,
+        _: &RenameFileTreeItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projects.directory().is_none() || self.tree.name_dialog_active {
+            return;
+        }
+        if self.tree.selected_files.len() == 1
+            && let Some(path) = self.tree.selected_files.iter().next().cloned()
+        {
+            let name = entry_display_name(&path);
+            self.start_name(NameAction::RenameFile(path), &name, window, cx);
+            return;
+        }
+        if self.tree.selected_files.len() > 1 {
+            return;
+        }
+        if let Some(folder) = self.tree.focused_folder.clone() {
+            let name = entry_display_name(&folder);
+            self.start_name(NameAction::RenameFolder(folder), &name, window, cx);
+            return;
+        }
+        if let Some(file) = self
+            .tree
+            .focused_file
+            .as_ref()
+            .filter(|path| self.tree.files.iter().any(|file| &file.path == *path))
+            .cloned()
+        {
+            let name = entry_display_name(&file);
+            self.start_name(NameAction::RenameFile(file), &name, window, cx);
+            return;
+        }
+        if !self.documents.active().is_empty()
+            && self
+                .tree
+                .files
+                .iter()
+                .any(|file| file.path == self.documents.active())
+        {
+            let path = self.documents.active().to_owned();
+            let name = entry_display_name(&path);
+            self.start_name(NameAction::RenameFile(path), &name, window, cx);
+        }
+    }
+
     pub(in crate::workspace) fn paste_to_file_tree(
         &mut self,
         _: &PasteToFileTree,
@@ -976,41 +1467,203 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let folder = self.paste_target_folder();
-        self.paste_into_folder(&folder, true, window, cx);
+        self.paste_into_folder(&folder, window, cx);
     }
 
     pub(super) fn paste_into_folder(
         &mut self,
         folder_rel: &str,
-        accept_files: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.projects.directory() else {
+        let Some(project) = self.projects.directory().cloned() else {
             return;
         };
-        let Some(item) = cx.read_from_clipboard() else {
-            self.report(crate::i18n::workspace::REPORT_NO_CLIPBOARD_IMAGE.get(), cx);
-            return;
-        };
-        if accept_files {
-            // Explorer supplies native file entries. Folio's Copy Path writes a text entry.
-            let paths = item.entries().iter().find_map(|entry| match entry {
-                gpui_kit::ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty() => Some(paths.paths()),
-                _ => None,
-            });
-            if let Some(paths) = paths {
-                if let Err(error) = self.import_external_files(paths, folder_rel, window, cx) {
+        let os_item = cx.read_from_clipboard();
+        let source = effective_paste_source(
+            &project.id,
+            self.tree.clipboard.as_ref(),
+            os_item.as_ref(),
+        );
+        match source {
+            PasteSourceKind::Internal => {
+                let Some(clip) = self.tree.clipboard.clone() else {
+                    return;
+                };
+                self.paste_internal_clipboard(clip, &project.root_path(), folder_rel, window, cx);
+            }
+            PasteSourceKind::ExternalFiles => {
+                if self
+                    .tree
+                    .clipboard
+                    .as_ref()
+                    .is_some_and(|clip| clip.mode == TreeClipboardMode::Cut)
+                {
+                    self.tree.clipboard = None;
+                }
+                if let Some(item) = os_item
+                    && let Some(paths) = item.entries().iter().find_map(|entry| match entry {
+                        gpui_kit::ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty() => {
+                            Some(paths.paths())
+                        }
+                        _ => None,
+                    })
+                    && let Err(error) = self.import_external_files(paths, folder_rel, window, cx)
+                {
                     self.report(error, cx);
                 }
-                return;
+            }
+            PasteSourceKind::Image => {
+                if self
+                    .tree
+                    .clipboard
+                    .as_ref()
+                    .is_some_and(|clip| clip.mode == TreeClipboardMode::Cut)
+                {
+                    self.tree.clipboard = None;
+                }
+                let Some(item) = os_item else {
+                    return;
+                };
+                self.paste_clipboard_images(&item, &project.root_path(), folder_rel, window, cx);
+            }
+            PasteSourceKind::None => {
+                self.report(crate::i18n::workspace::REPORT_NOTHING_TO_PASTE.get(), cx);
             }
         }
-        let root = project.root_path();
+    }
+
+    fn paste_internal_clipboard(
+        &mut self,
+        clip: TreeClipboard,
+        root: &Path,
+        folder_rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match clip.mode {
+            TreeClipboardMode::Cut => {
+                if self.build.is_busy() {
+                    self.report(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get(), cx);
+                    return;
+                }
+                let mut file_sources = Vec::new();
+                let mut folder_sources = Vec::new();
+                for entry in &clip.entries {
+                    match entry {
+                        TreeClipboardEntry::File(path) => file_sources.push(path.as_str()),
+                        TreeClipboardEntry::Folder(path) => folder_sources.push(path.as_str()),
+                    }
+                }
+                let mut moved_names = Vec::new();
+                if !file_sources.is_empty() {
+                    match self.move_project_document_files(
+                        root,
+                        file_sources.iter().copied(),
+                        folder_rel,
+                        window,
+                        cx,
+                    ) {
+                        Ok(()) => {
+                            for src in &file_sources {
+                                moved_names.push(entry_display_name(src));
+                            }
+                        }
+                        Err(error) => {
+                            self.report(error, cx);
+                            return;
+                        }
+                    }
+                }
+                for src_folder in folder_sources {
+                    match self.move_folder_into_folder(src_folder, folder_rel, window, cx) {
+                        Ok(renamed) => moved_names.push(entry_display_name(&renamed)),
+                        Err(error) => {
+                            self.report(error, cx);
+                            return;
+                        }
+                    }
+                }
+                self.tree.clipboard = None;
+                if !moved_names.is_empty() {
+                    let single = (moved_names.len() == 1).then(|| moved_names[0].as_str());
+                    self.report(
+                        crate::i18n::workspace::report_moved_tree_items(moved_names.len(), single),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            TreeClipboardMode::Copy => {
+                let suffix = crate::i18n::workspace::COPY_NAME_SUFFIX.get();
+                let mut created_files = Vec::new();
+                let mut created_folders = Vec::new();
+                for entry in &clip.entries {
+                    let result = match entry {
+                        TreeClipboardEntry::File(path) => {
+                            files::copy_project_file(root, path, folder_rel, false, suffix)
+                                .map(|created| created_files.push(created))
+                        }
+                        TreeClipboardEntry::Folder(path) => {
+                            files::copy_project_folder(root, path, folder_rel, false, suffix)
+                                .map(|created| created_folders.push(created))
+                        }
+                    };
+                    if let Err(error) = result {
+                        self.report(error, cx);
+                        break;
+                    }
+                }
+                let total = created_files.len() + created_folders.len();
+                if total == 0 {
+                    return;
+                }
+                self.trash.dismiss();
+                for rel in created_files.iter().chain(created_folders.iter()) {
+                    self.expand_ancestors(rel);
+                }
+                if let Err(error) = self.refresh_files(window, cx) {
+                    self.report(error, cx);
+                    return;
+                }
+                if !created_files.is_empty() {
+                    self.tree.selected_files = created_files.iter().cloned().collect();
+                    self.tree.focused_file = created_files.first().cloned();
+                    self.tree.focused_folder = None;
+                } else if let Some(folder) = created_folders.first() {
+                    self.tree.selected_files.clear();
+                    self.tree.focused_file = None;
+                    self.tree.focused_folder = Some(folder.clone());
+                }
+                let single = if total == 1 {
+                    created_files
+                        .first()
+                        .or(created_folders.first())
+                        .map(|path| entry_display_name(path))
+                } else {
+                    None
+                };
+                self.report(
+                    crate::i18n::workspace::report_pasted_tree_items(total, single.as_deref()),
+                    cx,
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    fn paste_clipboard_images(
+        &mut self,
+        item: &ClipboardItem,
+        root: &Path,
+        folder_rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target_dir = if folder_rel.is_empty() {
-            root.clone()
+            root.to_path_buf()
         } else {
-            match files::project_path(&root, folder_rel) {
+            match files::project_path(root, folder_rel) {
                 Ok(path) => path,
                 Err(error) => {
                     self.report(error, cx);
@@ -1019,7 +1672,7 @@ impl Workspace {
             }
         };
 
-        let saved = match crate::image::save_clipboard_images_to_dir(&item, &target_dir) {
+        let saved = match crate::image::save_clipboard_images_to_dir(item, &target_dir) {
             Ok(saved) if saved.is_empty() => {
                 self.report(crate::i18n::workspace::REPORT_NO_CLIPBOARD_IMAGE.get(), cx);
                 return;
@@ -1034,7 +1687,7 @@ impl Workspace {
         self.trash.dismiss();
         let mut created_rel = Vec::with_capacity(saved.len());
         for path in &saved {
-            if let Ok(rel) = path.strip_prefix(&root) {
+            if let Ok(rel) = path.strip_prefix(root) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 self.expand_ancestors(&rel_str);
                 created_rel.push(rel_str);
@@ -1142,5 +1795,57 @@ impl Workspace {
                 cx.on_next_frame(window, finish);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn internal_clip(project_id: &str, os_fingerprint: Option<u64>) -> TreeClipboard {
+        TreeClipboard {
+            project_id: project_id.to_owned(),
+            mode: TreeClipboardMode::Copy,
+            entries: vec![TreeClipboardEntry::File("notes/a.md".to_owned())],
+            os_fingerprint,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn paste_source_prefers_internal_clipboard_until_new_os_media_arrives() {
+        let plain_text = ClipboardItem::new_string("just text".to_owned());
+        let svg_a = ClipboardItem::new_string("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_owned());
+        let svg_b = ClipboardItem::new_string("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>".to_owned());
+
+        // Plain text alone is not pasteable into the file tree.
+        assert_eq!(
+            effective_paste_source("proj-1", None, Some(&plain_text)),
+            PasteSourceKind::None
+        );
+
+        // Internal clipboard captured while svg_a was already on OS clipboard stays primary.
+        let clip_with_svg_a = internal_clip("proj-1", Some(os_clipboard_fingerprint(&svg_a)));
+        assert_eq!(
+            effective_paste_source("proj-1", Some(&clip_with_svg_a), Some(&svg_a)),
+            PasteSourceKind::Internal
+        );
+
+        // Copying plain text afterwards does not clobber the internal file clipboard.
+        assert_eq!(
+            effective_paste_source("proj-1", Some(&clip_with_svg_a), Some(&plain_text)),
+            PasteSourceKind::Internal
+        );
+
+        // A new OS image/SVG supersedes the older internal file clipboard.
+        assert_eq!(
+            effective_paste_source("proj-1", Some(&clip_with_svg_a), Some(&svg_b)),
+            PasteSourceKind::Image
+        );
+
+        // Internal clipboard from another project is ignored.
+        assert_eq!(
+            effective_paste_source("proj-2", Some(&clip_with_svg_a), Some(&plain_text)),
+            PasteSourceKind::None
+        );
     }
 }

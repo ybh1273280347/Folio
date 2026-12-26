@@ -20,8 +20,8 @@ use gpui_kit::{
 
 use super::{
     FOLDER_LANDING, NameAction, PROJECT_ROW_HEIGHT, SidebarSpaceKind, SidebarTarget,
-    TreeSelectionDrag,
-    operations::{CREATABLE_PRESETS, copy_file_contents_item, new_file_menu_item},
+    TreeClipboardEntry, TreeClipboardMode, TreeSelectionDrag,
+    operations::copy_file_contents_item,
 };
 use crate::{
     files,
@@ -339,6 +339,10 @@ impl Workspace {
                     let work_area_bounds = self.tree.work_area_drop_bounds.clone();
                     let dragged_folder = self.tree.dragged_folder.clone();
                     let row_bounds = self.tree.tree_row_bounds.clone();
+                    let is_cut = self
+                        .projects
+                        .directory()
+                        .is_some_and(|project| self.tree.is_cut_folder(&project.id, path));
                     return div()
                         .id(SharedString::from(format!("folder-{path}")))
                         // Clicking row content stops propagation; the blank left gutter lets
@@ -368,7 +372,7 @@ impl Workspace {
                         })
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                         .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
-                        .when(lifted_folder.as_ref() == Some(path), |row| row.opacity(0.45))
+                        .when(lifted_folder.as_ref() == Some(path) || is_cut, |row| row.opacity(0.45))
                         .when_some(
                             landing.as_ref().filter(|(landed, _)| landed == path),
                             |row, (_, strength)| row.child(div().absolute().inset_0()
@@ -444,7 +448,7 @@ impl Workspace {
                             app.tree.file_tree_focus.focus(window, cx);
                             cx.notify();
                         }))
-                        .folio_context_menu(move |menu, _, _| {
+                        .folio_context_menu(move |menu, _, cx| {
                             // Windows Shell requires native separators for project paths stored with '/'.
                             let reveal: PathBuf = full.components().collect();
                             let deleted = deleted.clone();
@@ -454,109 +458,132 @@ impl Workspace {
                                 .expect("folder has name")
                                 .to_string_lossy()
                                 .into_owned();
-                            let folder_prefix_dir = format!("{deleted}/");
-                            let app = app.clone();
-                            let rename_app = app.clone();
-                            let create_folder_app = app.clone();
+                            let build_running = app.read(cx).build.is_running();
+                            let cut_app = app.clone();
+                            let cut_path = deleted.clone();
+                            let copy_app = app.clone();
+                            let copy_path = deleted.clone();
+                            let dup_app = app.clone();
+                            let dup_path = deleted.clone();
                             let paste_app = app.clone();
                             let paste_folder = deleted.clone();
                             let tag_folder = deleted.clone();
                             let tags_app = app.clone();
                             let db_folder = deleted.clone();
                             let db_app = app.clone();
-                            let menu = CREATABLE_PRESETS.iter().fold(menu.min_w(px(184.)), |menu, preset| {
-                                let preset_app = app.clone();
-                                let preset_folder = deleted.clone();
-                                let ext = preset.ext;
-                                let sample_path = preset.sample_path;
-                                menu.item(new_file_menu_item(preset.folder_label.get(), move || {
-                                    crate::ui::file_icon(sample_path, ext == "drawio", false)
-                                }).on_click(
-                                    move |_, window, cx| {
-                                        preset_app.update(cx, |app, cx| {
-                                            app.tree.focused_folder = Some(preset_folder.clone());
-                                            if let Err(error) = app.new_preset_in(
-                                                ext,
-                                                Some(&preset_folder),
+                            let copy_path_app = app.clone();
+                            let rename_app = app.clone();
+                            let delete_app = app.clone();
+                            let rel_path = deleted.clone();
+                            let folder_name = renamed_name.clone();
+                            Self::populate_new_menu_grouped(
+                                menu.min_w(px(216.)),
+                                app.clone(),
+                                Some(deleted.clone()),
+                            )
+                            .separator()
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_CUT.get())
+                                    .icon(IconName::Scissors)
+                                    .shortcut("Ctrl+X")
+                                    .on_click(move |_, _, cx| {
+                                        cut_app.update(cx, |app, cx| {
+                                            app.set_tree_clipboard(
+                                                TreeClipboardMode::Cut,
+                                                vec![TreeClipboardEntry::Folder(cut_path.clone())],
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::common::COPY.get())
+                                    .icon(IconName::Copy)
+                                    .shortcut("Ctrl+C")
+                                    .on_click(move |_, _, cx| {
+                                        copy_app.update(cx, |app, cx| {
+                                            app.set_tree_clipboard(
+                                                TreeClipboardMode::Copy,
+                                                vec![TreeClipboardEntry::Folder(copy_path.clone())],
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_DUPLICATE.get())
+                                    .icon(IconName::Files)
+                                    .shortcut("Ctrl+D")
+                                    .on_click(move |_, window, cx| {
+                                        dup_app.update(cx, |app, cx| {
+                                            app.duplicate_entries(
+                                                vec![TreeClipboardEntry::Folder(dup_path.clone())],
                                                 window,
                                                 cx,
-                                            ) {
-                                                app.report(error, cx);
-                                            }
+                                            );
                                         });
-                                    },
-                                ))
-                            });
-                            menu.item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FOLDER.get())
-                                    .icon(IconName::FolderPlus)
+                                    }),
+                            )
+                            .item(Self::paste_menu_item(paste_app, paste_folder, cx))
+                            .separator()
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_FOLDER_DATABASE.get())
+                                    .icon(IconName::Table2)
                                     .on_click(move |_, window, cx| {
-                                        create_folder_app.update(cx, |app, cx| {
+                                        db_app.update(cx, |app, cx| {
+                                            app.open_instant_folder_database(Some(&db_folder), window, cx);
+                                        });
+                                    }),
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_TAGS.get())
+                                    .icon(IconName::Tag)
+                                    .shortcut("Alt+T")
+                                    .on_click(move |_, window, cx| {
+                                        tags_app.update(cx, |app, cx| app.edit_folder_tags(&tag_folder, window, cx));
+                                    }),
+                            )
+                            .separator()
+                            .item(Self::copy_path_submenu(
+                                copy_path_app,
+                                reveal.clone(),
+                                rel_path,
+                                folder_name,
+                                None,
+                            ))
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
+                                    .icon(IconName::FolderOpen)
+                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                            )
+                            .separator()
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_RENAME.get())
+                                    .icon(IconName::PencilLine)
+                                    .shortcut("F2")
+                                    .on_click(move |_, window, cx| {
+                                        rename_app.update(cx, |app, cx| {
                                             app.start_name(
-                                                NameAction::CreateFolder,
-                                                &folder_prefix_dir,
+                                                NameAction::RenameFolder(renamed_path.clone()),
+                                                &renamed_name,
                                                 window,
                                                 cx,
                                             )
                                         })
                                     }),
-                                )
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
-                                        .icon(IconName::Image)
-                                        .on_click(move |_, window, cx| {
-                                            paste_app.update(cx, |app, cx| {
-                                                app.paste_into_folder(&paste_folder, false, window, cx)
-                                            })
-                                        }),
-                                )
-                                .separator()
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
-                                        .icon(IconName::FolderOpen)
-                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                                )
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_FOLDER_TAGS.get())
-                                        .icon(IconName::Tag)
-                                        .on_click(move |_, window, cx| {
-                                            tags_app.update(cx, |app, cx| app.edit_folder_tags(&tag_folder, window, cx));
-                                        }),
-                                )
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_FOLDER_DATABASE.get())
-                                        .icon(IconName::Table2)
-                                        .on_click(move |_, window, cx| {
-                                            db_app.update(cx, |app, cx| {
-                                                app.open_instant_folder_database(Some(&db_folder), window, cx);
-                                            });
-                                        }),
-                                )
-                                .separator()
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_RENAME.get())
-                                        .icon(IconName::PencilLine)
-                                        .on_click(move |_, window, cx| {
-                                            rename_app.update(cx, |app, cx| {
-                                                app.start_name(
-                                                    NameAction::RenameFolder(renamed_path.clone()),
-                                                    &renamed_name,
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                        }),
-                                )
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_DELETE_FOLDER.get())
-                                        .icon(IconName::Trash)
-                                        .danger()
-                                        .on_click(move |_, window, cx| {
-                                            app.update(cx, |app, cx| {
-                                                app.delete_folder(&deleted, window, cx)
-                                            })
-                                        }),
-                                )
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_DELETE_FOLDER.get())
+                                    .icon(IconName::Trash)
+                                    .shortcut("Delete")
+                                    .danger()
+                                    .disabled(build_running)
+                                    .on_click(move |_, window, cx| {
+                                        delete_app.update(cx, |app, cx| {
+                                            app.delete_folder(&deleted, window, cx)
+                                        })
+                                    }),
+                            )
                         })
                         .into_any_element();
                 }
@@ -599,6 +626,10 @@ impl Workspace {
                 let row_bounds = self.tree.tree_row_bounds.clone();
                 let is_active = active_path == file.path;
                 let any_selected = !self.tree.selected_files.is_empty();
+                let is_cut = self
+                    .projects
+                    .directory()
+                    .is_some_and(|project| self.tree.is_cut_file(&project.id, &file.path));
                 let row_group = SharedString::from(format!("tree-file-{}", file.path));
                 let selected_row_bg = gpui_kit::rgb(drag_palette.accent).opacity(if drag_palette.is_dark() {
                     0.16
@@ -639,6 +670,7 @@ impl Workspace {
                     })
                     .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                     .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
+                    .when(is_cut, |row| row.opacity(0.45))
                     .map(|row| {
                         let name_truncated = crate::ui::TruncationProbe::new();
                         row.folio_tooltip_when(
@@ -777,150 +809,210 @@ impl Workspace {
                     }))
                     .folio_context_menu(move |menu, _, cx| {
                         let reveal: PathBuf = full.components().collect();
-                        let copied = full.to_string_lossy().to_string();
                         let rename = rename.clone();
                         let name = name.clone();
                         let delete = delete.clone();
-                        let rename_app = app.clone();
-                        let delete_app = app.clone();
-                        let main_app = app.clone();
-                        let main = rename.clone();
-                        let split = split.clone();
-                        let split_app = app.clone();
-                        let paste_app = app.clone();
-                        let paste_folder = Self::file_parent_relative(&rename);
-                        let tags_app = app.clone();
-                        let tag_path = rename.clone();
-                        let (batch_selected, selected_count, build_busy, build_running) = {
+                        let (batch_selected, selected_count, has_selected_tex, build_busy, build_running) = {
                             let app_ref = app.read(cx);
                             let count = app_ref.tree.selected_files.len();
                             let is_sel = app_ref.tree.selected_files.contains(&rename);
+                            let has_tex = app_ref
+                                .tree
+                                .selected_files
+                                .iter()
+                                .any(|path| files::is_tex(Path::new(path)));
                             (
                                 is_sel && count > 1,
                                 count,
+                                has_tex,
                                 app_ref.build.is_busy(),
                                 app_ref.build.is_running(),
                             )
                         };
-                        let batch_compile_app = app.clone();
-                        let batch_tags_app = app.clone();
-                        let batch_delete_app = app.clone();
-                        let batch_clear_app = app.clone();
-                        menu.min_w(px(184.))
-                            .when(batch_selected, |menu| {
-                                menu.item(
-                                    FolioMenuItem::submenu(
-                                        crate::i18n::workspace::menu_batch_actions(selected_count),
-                                        move |sub| {
-                                            sub.min_w(px(172.))
-                                                .item(
-                                                    FolioMenuItem::new(
-                                                        crate::i18n::workspace::MENU_BATCH_COMPILE.get(),
-                                                    )
-                                                    .icon(IconName::Play)
-                                                    .disabled(build_busy)
-                                                    .on_click(move |_, window, cx| {
-                                                        batch_compile_app.update(cx, |app, cx| {
-                                                            app.compile_selected(window, cx);
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    FolioMenuItem::new(
-                                                        crate::i18n::workspace::MENU_BATCH_TAGS.get(),
-                                                    )
-                                                    .icon(IconName::Tag)
-                                                    .on_click(move |_, window, cx| {
-                                                        batch_tags_app.update(cx, |app, cx| {
-                                                            let paths = app
-                                                                .tree
-                                                                .selected_files
-                                                                .iter()
-                                                                .cloned()
-                                                                .collect();
-                                                            app.edit_file_tags(paths, window, cx);
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    FolioMenuItem::new(
-                                                        crate::i18n::workspace::MENU_BATCH_DELETE.get(),
-                                                    )
-                                                    .icon(IconName::Trash)
-                                                    .danger()
-                                                    .disabled(build_running)
-                                                    .on_click(move |_, window, cx| {
-                                                        batch_delete_app.update(cx, |app, cx| {
-                                                            app.delete_selected(window, cx);
-                                                        });
-                                                    }),
-                                                )
-                                                .separator()
-                                                .item(
-                                                    FolioMenuItem::new(
-                                                        crate::i18n::workspace::MENU_CLEAR_SELECTION.get(),
-                                                    )
-                                                    .icon(IconName::Close)
-                                                    .on_click(move |_, _, cx| {
-                                                        batch_clear_app.update(cx, |app, cx| {
-                                                            app.tree.selected_files.clear();
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                                )
-                                        },
-                                    )
-                                    .icon(IconName::Files),
+                        if batch_selected {
+                            let cut_app = app.clone();
+                            let copy_app = app.clone();
+                            let dup_app = app.clone();
+                            let batch_tags_app = app.clone();
+                            let batch_compile_app = app.clone();
+                            let batch_paths_app = app.clone();
+                            let batch_clear_app = app.clone();
+                            let batch_delete_app = app.clone();
+                            return menu
+                                .min_w(px(216.))
+                                .label(crate::i18n::workspace::menu_selected_count(selected_count))
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::menu_cut_items(
+                                        selected_count,
+                                    ))
+                                    .icon(IconName::Scissors)
+                                    .shortcut("Ctrl+X")
+                                    .on_click(move |_, _, cx| {
+                                        cut_app.update(cx, |app, cx| {
+                                            let entries = app
+                                                .tree
+                                                .selected_files
+                                                .iter()
+                                                .cloned()
+                                                .map(TreeClipboardEntry::File)
+                                                .collect();
+                                            app.set_tree_clipboard(TreeClipboardMode::Cut, entries, cx);
+                                        });
+                                    }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::menu_copy_items(
+                                        selected_count,
+                                    ))
+                                    .icon(IconName::Copy)
+                                    .shortcut("Ctrl+C")
+                                    .on_click(move |_, _, cx| {
+                                        copy_app.update(cx, |app, cx| {
+                                            let entries = app
+                                                .tree
+                                                .selected_files
+                                                .iter()
+                                                .cloned()
+                                                .map(TreeClipboardEntry::File)
+                                                .collect();
+                                            app.set_tree_clipboard(TreeClipboardMode::Copy, entries, cx);
+                                        });
+                                    }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_DUPLICATE.get())
+                                        .icon(IconName::Files)
+                                        .shortcut("Ctrl+D")
+                                        .on_click(move |_, window, cx| {
+                                            dup_app.update(cx, |app, cx| {
+                                                let entries = app
+                                                    .tree
+                                                    .selected_files
+                                                    .iter()
+                                                    .cloned()
+                                                    .map(TreeClipboardEntry::File)
+                                                    .collect();
+                                                app.duplicate_entries(entries, window, cx);
+                                            });
+                                        }),
                                 )
                                 .separator()
-                            })
-                            .item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
-                                    .icon(IconName::FolderOpen)
-                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                            )
-                            .item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FULL_PATH.get())
-                                    .icon(IconName::Copy)
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                                    }),
-                            )
-                            .when(file.kind == files::FileKind::Image, |menu| {
-                                menu.item(crate::image::clipboard::CopyImage::File(full.clone()).menu_item())
-                            })
-                            .when(file.kind.is_text(), |menu| {
-                                menu.item(copy_file_contents_item(app.clone(), full.clone()))
-                            })
-                            .item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
-                                    .icon(IconName::Image)
-                                    .on_click(move |_, window, cx| {
-                                        paste_app.update(cx, |app, cx| {
-                                            app.paste_into_folder(&paste_folder, false, window, cx)
-                                        })
-                                    }),
-                            )
-                            .item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_EDIT_FILE_TAGS.get())
-                                    .icon(IconName::Tag)
-                                    .on_click(move |_, window, cx| {
-                                        tags_app.update(cx, |app, cx| app.edit_file_tags(vec![tag_path.clone()], window, cx));
-                                    }),
-                            )
-                            .when(
-                                files::is_relevant(Path::new(&split.path)),
-                                |menu| {
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_TAGS.get())
+                                        .icon(IconName::Tag)
+                                        .shortcut("Alt+T")
+                                        .on_click(move |_, window, cx| {
+                                            batch_tags_app.update(cx, |app, cx| {
+                                                let paths = app
+                                                    .tree
+                                                    .selected_files
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect();
+                                                app.edit_file_tags(paths, window, cx);
+                                            });
+                                        }),
+                                )
+                                .when(has_selected_tex, |menu| {
                                     menu.item(
-                                        FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())
-                                            .icon(IconName::Columns2)
-                                            .on_click(move |_, window, cx| {
-                                                split_app.update(cx, |app, cx| {
-                                                    app.open_reading_pane(&split, window, cx);
-                                                })
-                                            }),
+                                        FolioMenuItem::new(
+                                            crate::i18n::workspace::MENU_BATCH_COMPILE.get(),
+                                        )
+                                        .icon(IconName::Play)
+                                        .disabled(build_busy)
+                                        .on_click(move |_, window, cx| {
+                                            batch_compile_app.update(cx, |app, cx| {
+                                                app.compile_selected(window, cx);
+                                            });
+                                        }),
                                     )
-                                },
+                                })
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_ALL_PATHS.get())
+                                        .icon(IconName::Copy)
+                                        .shortcut("Shift+Alt+C")
+                                        .on_click(move |_, window, cx| {
+                                            batch_paths_app.update(cx, |app, cx| {
+                                                app.copy_file_path(
+                                                    &crate::workspace::CopyFilePath,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .separator()
+                                .item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::workspace::MENU_CLEAR_SELECTION.get(),
+                                    )
+                                    .icon(IconName::Close)
+                                    .on_click(move |_, _, cx| {
+                                        batch_clear_app.update(cx, |app, cx| {
+                                            app.tree.selected_files.clear();
+                                            cx.notify();
+                                        });
+                                    }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::menu_delete_items(
+                                        selected_count,
+                                    ))
+                                    .icon(IconName::Trash)
+                                    .shortcut("Delete")
+                                    .danger()
+                                    .disabled(build_running)
+                                    .on_click(move |_, window, cx| {
+                                        batch_delete_app.update(cx, |app, cx| {
+                                            app.delete_selected(window, cx);
+                                        });
+                                    }),
+                                );
+                        }
+
+                        let split = split.clone();
+                        let split_app = app.clone();
+                        let open_ext_app = app.clone();
+                        let open_ext_path = reveal.clone();
+                        let main_app = app.clone();
+                        let main = rename.clone();
+                        let cut_app = app.clone();
+                        let cut_path = rename.clone();
+                        let copy_app = app.clone();
+                        let copy_path = rename.clone();
+                        let dup_app = app.clone();
+                        let dup_path = rename.clone();
+                        let paste_app = app.clone();
+                        let paste_folder = Self::file_parent_relative(&rename);
+                        let tags_app = app.clone();
+                        let tag_path = rename.clone();
+                        let copy_sub_app = app.clone();
+                        let rename_app = app.clone();
+                        let delete_app = app.clone();
+                        let rel_path = rename.clone();
+                        let display_name = name.to_string();
+                        menu.min_w(px(216.))
+                            .when(files::is_relevant(Path::new(&split.path)), |menu| {
+                                menu.item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())
+                                        .icon(IconName::Columns2)
+                                        .on_click(move |_, window, cx| {
+                                            split_app.update(cx, |app, cx| {
+                                                app.open_reading_pane(&split, window, cx);
+                                            })
+                                        }),
+                                )
+                            })
+                            .item(
+                                FolioMenuItem::new(
+                                    crate::i18n::workspace::MENU_OPEN_WITH_DEFAULT_APP.get(),
+                                )
+                                .icon(IconName::ExternalLink)
+                                .on_click(move |_, _, cx| {
+                                    open_ext_app.update(cx, |app, cx| {
+                                        app.open_local_externally(&open_ext_path, None, cx);
+                                    });
+                                }),
                             )
                             .when(user_project && files::is_tex(Path::new(&main)), |menu| {
                                 menu.item(
@@ -935,8 +1027,77 @@ impl Workspace {
                             })
                             .separator()
                             .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_CUT.get())
+                                    .icon(IconName::Scissors)
+                                    .shortcut("Ctrl+X")
+                                    .on_click(move |_, _, cx| {
+                                        cut_app.update(cx, |app, cx| {
+                                            app.set_tree_clipboard(
+                                                TreeClipboardMode::Cut,
+                                                vec![TreeClipboardEntry::File(cut_path.clone())],
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::common::COPY.get())
+                                    .icon(IconName::Copy)
+                                    .shortcut("Ctrl+C")
+                                    .on_click(move |_, _, cx| {
+                                        copy_app.update(cx, |app, cx| {
+                                            app.set_tree_clipboard(
+                                                TreeClipboardMode::Copy,
+                                                vec![TreeClipboardEntry::File(copy_path.clone())],
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_DUPLICATE.get())
+                                    .icon(IconName::Files)
+                                    .shortcut("Ctrl+D")
+                                    .on_click(move |_, window, cx| {
+                                        dup_app.update(cx, |app, cx| {
+                                            app.duplicate_entries(
+                                                vec![TreeClipboardEntry::File(dup_path.clone())],
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(Self::paste_menu_item(paste_app, paste_folder, cx))
+                            .separator()
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_EDIT_TAGS.get())
+                                    .icon(IconName::Tag)
+                                    .shortcut("Alt+T")
+                                    .on_click(move |_, window, cx| {
+                                        tags_app.update(cx, |app, cx| {
+                                            app.edit_file_tags(vec![tag_path.clone()], window, cx)
+                                        });
+                                    }),
+                            )
+                            .separator()
+                            .item(Self::copy_path_submenu(
+                                copy_sub_app,
+                                reveal.clone(),
+                                rel_path,
+                                display_name,
+                                Some(file.kind),
+                            ))
+                            .item(
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
+                                    .icon(IconName::FolderOpen)
+                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                            )
+                            .separator()
+                            .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_RENAME.get())
                                     .icon(IconName::PencilLine)
+                                    .shortcut("F2")
                                     .on_click(move |_, window, cx| {
                                         rename_app.update(cx, |app, cx| {
                                             app.start_name(
@@ -951,7 +1112,9 @@ impl Workspace {
                             .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_DELETE.get())
                                     .icon(IconName::Trash)
+                                    .shortcut("Delete")
                                     .danger()
+                                    .disabled(build_running)
                                     .on_click(move |_, window, cx| {
                                         delete_app.update(cx, |app, cx| app.delete_file(&delete, window, cx))
                                     }),
@@ -1627,6 +1790,10 @@ impl Workspace {
                     .flex().flex_col().w_full().flex_grow(1.).flex_shrink_0()
                     .key_context("FolioFileTree")
                     .track_focus(&self.tree.file_tree_focus)
+                    .on_action(cx.listener(Self::copy_file_tree_item))
+                    .on_action(cx.listener(Self::cut_file_tree_item))
+                    .on_action(cx.listener(Self::duplicate_file_tree_item))
+                    .on_action(cx.listener(Self::rename_file_tree_item))
                     .on_action(cx.listener(Self::copy_file_path))
                     .on_action(cx.listener(Self::paste_to_file_tree))
                     .on_action(cx.listener(Self::edit_tags_from_tree))
@@ -1751,29 +1918,40 @@ impl Workspace {
                                 cx.stop_propagation();
                                 app.tree.file_tree_focus.focus(window, cx);
                             }))
-                            .folio_context_menu(move |menu, _, _| {
+                            .folio_context_menu(move |menu, _, cx| {
                                 let paste_app = root_menu_app.clone();
                                 let db_app = root_menu_app.clone();
-                                Self::populate_new_menu(menu, root_menu_app.clone(), None, true)
-                                    .separator()
-                                    .item(
-                                        FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_PROJECT_DATABASE.get())
-                                            .icon(IconName::Table2)
-                                            .on_click(move |_, window, cx| {
-                                                db_app.update(cx, |app, cx| {
-                                                    app.open_instant_folder_database(None, window, cx);
-                                                });
-                                            }),
+                                let reveal_root = root_menu_app
+                                    .read(cx)
+                                    .projects
+                                    .directory()
+                                    .map(|project| project.root_path().components().collect::<PathBuf>());
+                                Self::populate_new_menu_grouped(
+                                    menu.min_w(px(216.)),
+                                    root_menu_app.clone(),
+                                    None,
+                                )
+                                .separator()
+                                .item(Self::paste_menu_item(paste_app, String::new(), cx))
+                                .separator()
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_PROJECT_DATABASE.get())
+                                        .icon(IconName::Table2)
+                                        .on_click(move |_, window, cx| {
+                                            db_app.update(cx, |app, cx| {
+                                                app.open_instant_folder_database(None, window, cx);
+                                            });
+                                        }),
+                                )
+                                .when_some(reveal_root, |menu, reveal| {
+                                    menu.item(
+                                        FolioMenuItem::new(
+                                            crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get(),
+                                        )
+                                        .icon(IconName::FolderOpen)
+                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                                     )
-                                    .item(
-                                        FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
-                                            .icon(IconName::Image)
-                                            .on_click(move |_, window, cx| {
-                                                paste_app.update(cx, |app, cx| {
-                                                    app.paste_into_folder("", false, window, cx)
-                                                })
-                                            }),
-                                    )
+                                })
                             }))
                     })
                     .when(self.projects.directory().is_none(), |tree| tree.child(div().h(px(48.)).flex_shrink_0())))

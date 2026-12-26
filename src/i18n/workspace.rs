@@ -341,31 +341,15 @@ pub const MENU_COPY_FILE_CONTENTS: BiText = BiText::new("复制文件内容", "C
 pub const MENU_EDIT_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…");
 pub const MENU_RENAME: BiText = BiText::new("重命名…", "Rename…");
 pub const MENU_NEW_MARKDOWN: BiText = BiText::new("新建 .md", "New .md");
-pub const MENU_NEW_CANVAS: BiText = BiText::new("新建 .canvas", "New .canvas");
-pub const MENU_NEW_BASE: BiText = BiText::new("新建数据库视图 (.base)", "New Database (.base)");
 pub const MENU_OPEN_FOLDER_DATABASE: BiText = BiText::new("以数据库视图浏览", "Open as Database View");
 pub const MENU_OPEN_PROJECT_DATABASE: BiText = BiText::new("以数据库视图浏览项目", "Browse Project as Database");
-pub const MENU_NEW_TEX: BiText = BiText::new("新建 .tex", "New .tex");
-pub const MENU_NEW_DRAWIO: BiText = BiText::new("新建 .drawio", "New .drawio");
-pub const MENU_NEW_BIB: BiText = BiText::new("新建 .bib", "New .bib");
-pub const MENU_NEW_TXT: BiText = BiText::new("新建 .txt", "New .txt");
 pub const MENU_NEW_WINDOW: BiText = BiText::new("新建窗口", "New Window");
 pub const MENU_NEW_FOLDER: BiText = BiText::new("新建文件夹…", "New Folder…");
 pub const TOOLTIP_NEW_FILE_MENU: BiText = BiText::new("新建", "New");
 pub const MENU_BATCH_COMPILE: BiText = BiText::new("批量编译", "Batch Compile");
-pub const MENU_BATCH_DELETE: BiText = BiText::new("批量删除…", "Batch Delete…");
 pub const MENU_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear Selection");
-pub const MENU_BATCH_FOLDER_TAGS: BiText = BiText::new("批量编辑文件夹标签…", "Batch Edit Folder Tags…");
 pub const MENU_DELETE_FOLDER: BiText = BiText::new("删除文件夹…", "Delete Folder…");
 pub const MENU_BATCH_TAGS: BiText = BiText::new("批量编辑标签…", "Batch Edit Tags…");
-
-pub fn menu_batch_actions(count: usize) -> String {
-    match locale() {
-        Locale::ZhCn => format!("批量操作 ({count})"),
-        Locale::En => format!("Batch Actions ({count})"),
-    }
-}
-pub const MENU_EDIT_FILE_TAGS: BiText = BiText::new("编辑此文件的标签…", "Edit File Tags…");
 pub const MENU_OPEN_IN_SPLIT: BiText = BiText::new("在分屏中打开", "Open in Split Pane");
 pub const MENU_SET_MAIN_FILE: BiText = BiText::new("设为编译主文件", "Set as Main File");
 pub const MENU_DELETE: BiText = BiText::new("删除…", "Delete…");
@@ -550,3 +534,102 @@ pub const TOOLTIP_BACKLINKS_ALL: BiText = BiText::new(
     "Documents and canvases referencing this file",
 );
 pub const MARKDOWN_BACKLINKS_MENU_HEADER: BiText = BiText::new("文档反向引用", "Document Backlinks");
+
+// File tree context menu & clipboard operations
+pub const MENU_NEW_NOTE: BiText = BiText::new("新建笔记 (.md)", "New Note (.md)");
+pub const MENU_NEW_OTHER: BiText = BiText::new("新建其他", "New Other");
+pub const MENU_NEW_SUB_CANVAS: BiText = BiText::new("画布 (.canvas)", "Canvas (.canvas)");
+pub const MENU_NEW_SUB_BASE: BiText = BiText::new("数据库视图 (.base)", "Database View (.base)");
+pub const MENU_NEW_SUB_TEX: BiText = BiText::new("LaTeX (.tex)", "LaTeX (.tex)");
+pub const MENU_NEW_SUB_DRAWIO: BiText = BiText::new("Draw.io (.drawio)", "Draw.io (.drawio)");
+pub const MENU_NEW_SUB_BIB: BiText = BiText::new("BibTeX (.bib)", "BibTeX (.bib)");
+pub const MENU_NEW_SUB_TXT: BiText = BiText::new("纯文本 (.txt)", "Plain Text (.txt)");
+pub const MENU_OPEN_WITH_DEFAULT_APP: BiText = BiText::new("用默认应用打开", "Open with Default App");
+pub const MENU_DUPLICATE: BiText = BiText::new("创建副本", "Duplicate");
+pub const MENU_COPY_PATH_SUBMENU: BiText = BiText::new("复制路径", "Copy Path");
+pub const MENU_COPY_CONTENT_AND_PATH: BiText = BiText::new("复制内容与路径", "Copy Path & Content");
+pub const MENU_COPY_NAME: BiText = BiText::new("复制名称", "Copy Name");
+pub const MENU_COPY_ALL_PATHS: BiText = BiText::new("复制所有路径", "Copy All Paths");
+pub const COPY_NAME_SUFFIX: BiText = BiText::new("副本", "Copy");
+
+pub fn menu_selected_count(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已选 {count} 项"),
+        Locale::En => format!("{count} Selected"),
+    }
+}
+
+pub fn menu_cut_items(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("剪切 {count} 项"),
+        Locale::En => format!("Cut {count} Items"),
+    }
+}
+
+pub fn menu_copy_items(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("复制 {count} 项"),
+        Locale::En => format!("Copy {count} Items"),
+    }
+}
+
+pub fn menu_delete_items(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("删除 {count} 项…"),
+        Locale::En => format!("Delete {count} Items…"),
+    }
+}
+
+pub const REPORT_NOTHING_TO_PASTE: BiText = BiText::new(
+    "剪贴板中没有可粘贴的文件或图像。",
+    "Nothing to paste from clipboard.",
+);
+pub const ERR_COPY_FOLDER_INTO_SELF: BiText = BiText::new(
+    "不能将文件夹复制到自身或其子文件夹中。",
+    "Cannot copy a folder into itself or a subfolder.",
+);
+
+pub fn report_copied_tree_items(count: usize, single_name: Option<&str>) -> String {
+    match (locale(), count, single_name) {
+        (Locale::ZhCn, 1, Some(name)) => format!("已复制：{name}"),
+        (Locale::ZhCn, _, _) => format!("已复制 {count} 项"),
+        (Locale::En, 1, Some(name)) => format!("Copied: {name}"),
+        (Locale::En, _, _) => format!("Copied {count} items"),
+    }
+}
+
+pub fn report_cut_tree_items(count: usize, single_name: Option<&str>) -> String {
+    match (locale(), count, single_name) {
+        (Locale::ZhCn, 1, Some(name)) => format!("已剪切：{name}"),
+        (Locale::ZhCn, _, _) => format!("已剪切 {count} 项"),
+        (Locale::En, 1, Some(name)) => format!("Cut: {name}"),
+        (Locale::En, _, _) => format!("Cut {count} items"),
+    }
+}
+
+pub fn report_pasted_tree_items(count: usize, single_name: Option<&str>) -> String {
+    match (locale(), count, single_name) {
+        (Locale::ZhCn, 1, Some(name)) => format!("已粘贴：{name}"),
+        (Locale::ZhCn, _, _) => format!("已粘贴 {count} 项"),
+        (Locale::En, 1, Some(name)) => format!("Pasted: {name}"),
+        (Locale::En, _, _) => format!("Pasted {count} items"),
+    }
+}
+
+pub fn report_moved_tree_items(count: usize, single_name: Option<&str>) -> String {
+    match (locale(), count, single_name) {
+        (Locale::ZhCn, 1, Some(name)) => format!("已移动：{name}"),
+        (Locale::ZhCn, _, _) => format!("已移动 {count} 项"),
+        (Locale::En, 1, Some(name)) => format!("Moved: {name}"),
+        (Locale::En, _, _) => format!("Moved {count} items"),
+    }
+}
+
+pub fn report_duplicated_tree_items(count: usize, single_name: Option<&str>) -> String {
+    match (locale(), count, single_name) {
+        (Locale::ZhCn, 1, Some(name)) => format!("已创建副本：{name}"),
+        (Locale::ZhCn, _, _) => format!("已创建 {count} 个副本"),
+        (Locale::En, 1, Some(name)) => format!("Duplicated: {name}"),
+        (Locale::En, _, _) => format!("Duplicated {count} items"),
+    }
+}

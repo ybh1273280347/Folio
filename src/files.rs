@@ -842,6 +842,194 @@ pub fn rename_folder(root: &Path, relative: &str, name: &str) -> io::Result<Stri
     Ok(renamed)
 }
 
+fn split_copy_file_name(file_name: &str) -> (&str, &str) {
+    if is_drawio_svg(Path::new(file_name)) {
+        let ext_len = ".drawio.svg".len();
+        if file_name.len() > ext_len {
+            return (&file_name[..file_name.len() - ext_len], &file_name[file_name.len() - ext_len..]);
+        }
+    }
+    if let Some(dot) = file_name.rfind('.')
+        && dot > 0
+    {
+        return (&file_name[..dot], &file_name[dot..]);
+    }
+    (file_name, "")
+}
+
+fn path_occupied(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn unique_copy_file_target(
+    dest_dir: &Path,
+    file_name: &str,
+    force_suffix: bool,
+    suffix_word: &str,
+) -> io::Result<PathBuf> {
+    if !force_suffix {
+        let direct = dest_dir.join(file_name);
+        if !path_occupied(&direct)? {
+            return Ok(direct);
+        }
+    }
+    let (stem, ext) = split_copy_file_name(file_name);
+    for index in 1usize.. {
+        let candidate_name = if index == 1 {
+            format!("{stem} {suffix_word}{ext}")
+        } else {
+            format!("{stem} {suffix_word} {index}{ext}")
+        };
+        let candidate = dest_dir.join(candidate_name);
+        if !path_occupied(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("unbounded range always produces a unique copy target")
+}
+
+fn unique_copy_folder_target(
+    dest_dir: &Path,
+    folder_name: &str,
+    force_suffix: bool,
+    suffix_word: &str,
+) -> io::Result<PathBuf> {
+    if !force_suffix {
+        let direct = dest_dir.join(folder_name);
+        if !path_occupied(&direct)? {
+            return Ok(direct);
+        }
+    }
+    for index in 1usize.. {
+        let candidate_name = if index == 1 {
+            format!("{folder_name} {suffix_word}")
+        } else {
+            format!("{folder_name} {suffix_word} {index}")
+        };
+        let candidate = dest_dir.join(candidate_name);
+        if !path_occupied(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("unbounded range always produces a unique folder copy target")
+}
+
+/// Copy one project file into `folder` (empty for project root) without overwriting existing files.
+pub fn copy_project_file(
+    root: &Path,
+    relative: &str,
+    folder: &str,
+    force_suffix: bool,
+    suffix_word: &str,
+) -> io::Result<String> {
+    let canonical_root = dunce::canonicalize(root)?;
+    let source = project_path(&canonical_root, relative)?;
+    let name = source
+        .file_name()
+        .filter(|_| source.is_file())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get(),
+            )
+        })?
+        .to_string_lossy()
+        .into_owned();
+    let destination = project_path(&canonical_root, if folder.is_empty() { "." } else { folder })?;
+    if !destination.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
+        ));
+    }
+    let same_dir = source.parent() == Some(destination.as_path());
+    let target = unique_copy_file_target(&destination, &name, force_suffix || same_dir, suffix_word)?;
+    let mut staged = tempfile::NamedTempFile::new_in(&destination)?;
+    io::copy(&mut fs::File::open(&source)?, staged.as_file_mut())?;
+    staged.persist_noclobber(&target).map_err(|error| error.error)?;
+    Ok(target
+        .strip_prefix(&canonical_root)
+        .expect("validated project destination")
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+fn copy_dir_contents_recursive(source: &Path, target: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if file_type.is_dir() {
+            if name
+                .to_str()
+                .is_some_and(|part| EXCLUDED_DIRECTORIES.contains(&part))
+            {
+                continue;
+            }
+            let child_target = target.join(&name);
+            fs::create_dir(&child_target)?;
+            copy_dir_contents_recursive(&entry.path(), &child_target)?;
+        } else if file_type.is_file() {
+            let child_target = target.join(&name);
+            let mut staged = tempfile::NamedTempFile::new_in(target)?;
+            io::copy(&mut fs::File::open(entry.path())?, staged.as_file_mut())?;
+            staged
+                .persist_noclobber(&child_target)
+                .map_err(|error| error.error)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy one project folder into `folder` (empty for project root), skipping excluded directories and symlinks.
+pub fn copy_project_folder(
+    root: &Path,
+    relative: &str,
+    folder: &str,
+    force_suffix: bool,
+    suffix_word: &str,
+) -> io::Result<String> {
+    let canonical_root = dunce::canonicalize(root)?;
+    let source = project_path(&canonical_root, relative)?;
+    let destination = project_path(&canonical_root, if folder.is_empty() { "." } else { folder })?;
+    if source == canonical_root || !source.is_dir() || !destination.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
+        ));
+    }
+    if destination.starts_with(&source) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::i18n::workspace::ERR_COPY_FOLDER_INTO_SELF.get(),
+        ));
+    }
+    let name = source
+        .file_name()
+        .expect("non-root folder has a name")
+        .to_string_lossy()
+        .into_owned();
+    let same_dir = source.parent() == Some(destination.as_path());
+    let target = unique_copy_folder_target(&destination, &name, force_suffix || same_dir, suffix_word)?;
+    fs::create_dir(&target)?;
+    if let Err(error) = copy_dir_contents_recursive(&source, &target) {
+        let _ = fs::remove_dir_all(&target);
+        return Err(error);
+    }
+    Ok(target
+        .strip_prefix(&canonical_root)
+        .expect("validated project destination")
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1121,5 +1309,51 @@ mod tests {
             read_document_at(&huge).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn copy_project_file_generates_unique_names_and_preserves_drawio_svg_ext() {
+        let temp = tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("notes")).unwrap();
+        fs::create_dir_all(temp.path().join("archive")).unwrap();
+        fs::write(temp.path().join("notes/heap.md"), "# Heap").unwrap();
+        fs::write(temp.path().join("notes/flow.drawio.svg"), "<svg/>").unwrap();
+
+        let dup1 = copy_project_file(temp.path(), "notes/heap.md", "notes", true, "Copy").unwrap();
+        assert_eq!(dup1, "notes/heap Copy.md");
+        let dup2 = copy_project_file(temp.path(), "notes/heap.md", "notes", false, "Copy").unwrap();
+        assert_eq!(dup2, "notes/heap Copy 2.md");
+
+        let moved_copy = copy_project_file(temp.path(), "notes/heap.md", "archive", false, "Copy").unwrap();
+        assert_eq!(moved_copy, "archive/heap.md");
+        assert_eq!(fs::read_to_string(temp.path().join("archive/heap.md")).unwrap(), "# Heap");
+
+        let drawio_dup = copy_project_file(temp.path(), "notes/flow.drawio.svg", "notes", true, "Copy").unwrap();
+        assert_eq!(drawio_dup, "notes/flow Copy.drawio.svg");
+    }
+
+    #[test]
+    fn copy_project_folder_copies_recursively_skips_excluded_and_blocks_self_descendant() {
+        let temp = tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("src_dir/sub")).unwrap();
+        fs::create_dir_all(temp.path().join("src_dir/.folio")).unwrap();
+        fs::write(temp.path().join("src_dir/a.md"), "A").unwrap();
+        fs::write(temp.path().join("src_dir/sub/b.md"), "B").unwrap();
+        fs::write(temp.path().join("src_dir/.folio/annotations.json"), "{}").unwrap();
+        fs::create_dir_all(temp.path().join("dest")).unwrap();
+
+        let copied = copy_project_folder(temp.path(), "src_dir", "dest", false, "Copy").unwrap();
+        assert_eq!(copied, "dest/src_dir");
+        assert_eq!(fs::read_to_string(temp.path().join("dest/src_dir/a.md")).unwrap(), "A");
+        assert_eq!(fs::read_to_string(temp.path().join("dest/src_dir/sub/b.md")).unwrap(), "B");
+        assert!(!temp.path().join("dest/src_dir/.folio").exists());
+
+        let dup = copy_project_folder(temp.path(), "src_dir", "", true, "Copy").unwrap();
+        assert_eq!(dup, "src_dir Copy");
+
+        let into_self = copy_project_folder(temp.path(), "src_dir", "src_dir", false, "Copy");
+        assert_eq!(into_self.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let into_child = copy_project_folder(temp.path(), "src_dir", "src_dir/sub", false, "Copy");
+        assert_eq!(into_child.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 }
