@@ -1,0 +1,77 @@
+# Folio LaTeX 演进计划与进度文档
+
+> 本文件作为跨会话的唯一进度追踪与架构契约。每次完成子阶段、提交代码或准备测试版验收后，在此同步更新状态、提交哈希与下一步入口。
+
+- **工作分支**：`feat/folio-latex`（从 `main` 切出，验收通过后合入 `main`）
+- **方案路线**：**方案 A** —— 从 `lattice-writer/lattice` 的 **Apache-2.0** 后端 `src-tauri/lattice-core` 裁剪抽离纯 Rust LaTeX 内核，构建独立无头库 `crates/folio-latex-core`（零 GPL-3.0、零 WebView2、零 PDFium、零 AI 工具耦合），上层交互与视图沿用 Folio 自有的 `gpui-kit` / `folio-ui` / `folio-pdf-viewer` / `latex-rust` 原生渲染体系。
+- **目标画像**：面向计算机专业（CS）科研写作与论文排版（顶会/顶刊严苛页数控制、多文件工程 + Git、密集实验表格与架构图、arXiv 预印本转正式会议引用、代码/伪代码 `minted`、arXiv 打包与 `latexdiff` 返修）。
+- **明确不纳入**：`chemnum`、600 dpi TIFF 期刊单图、`.tex` Visual 富文本岛、Overleaf 实时同步、`rtex`（仅 macOS）、独立 Papers 全文库/Tantivy、专属 LaTeX Pi AI 工具（终端 Codex/Claude Code + 报错卡一键复制诊断上下文即可）。
+
+---
+
+## 架构边界与 Crate 归属
+
+```mermaid
+flowchart LR
+    Core["crates/folio-latex-core (Apache-2.0, 无窗口)"]
+    PdfViewer["crates/folio-pdf-viewer (SyncTeX 高亮与反查坐标)"]
+    Build["src/build/ (Folio 编译适配)"]
+    PdfPane["src/pdf/pane.rs (PDF 窗格与 SyncTeX 事件)"]
+    Workspace["src/workspace/ (构建面板、诊断卡片、SyncTeX 调度)"]
+    LatexPane["crates/folio-latex (Phase 1B+: 源码编辑增强、大纲、原生公式预览)"]
+
+    Workspace --> Build
+    Workspace --> PdfPane
+    Workspace --> LatexPane
+    Build --> Core
+    LatexPane --> Core
+    PdfPane --> PdfViewer
+```
+
+- `crates/folio-latex-core`：**无 GPUI / 无 `Workspace` 依赖**，只做纯 Rust 领域能力（编译执行、日志结构化解析、SyncTeX、项目语义索引、TexLab LSP、BibTeX 审计、arXiv 打包、`latexdiff`、TeX Doctor），通过显式参数与结果类型向 Folio 暴露契约，满足 [tests/architecture_boundaries.rs](../tests/architecture_boundaries.rs)。
+- **协议合规**：源自 `lattice-writer/lattice`（Apache-2.0）改编的模块，在 `crates/folio-latex-core/LICENSE-APACHE`、`crates/folio-latex-core/NOTICE` 与 `resources/licenses/` 保留完整归属与修改说明。
+
+---
+
+## 阶段总览与实时进度
+
+### Phase 1A：核心编译引擎 + 结构化诊断 + 双向 SyncTeX + 项目索引（首个可体验闭环）
+
+| 序号 | 任务 | 状态 | 说明 / 提交 |
+| --- | --- | --- | --- |
+| 1A.1 | 建立分支 `feat/folio-latex`、归档 Apache-2.0 声明与本进度文档 | 已完成 | `docs/FOLIO_LATEX_PLAN.md`、`resources/licenses/LATTICE-*` |
+| 1A.2 | `crates/folio-latex-core` 基础骨架：编译引擎、根文档探测、`-shell-escape` 按项目可控、隐藏 aux 目录、卡死检测、进程树清理、TeX 工具探测 | 已完成 | `crates/folio-latex-core/src/{build,root,stall,tex_env}.rs` |
+| 1A.3 | `crates/folio-latex-core` 结构化日志诊断引擎：解析 TeX / BibTeX / Biber 日志，人话解释、引擎错配（`xeCJK`/`fontspec`）自动纠偏、CJK 丢字与缺包提示、一键复制诊断上下文文本 | 已完成 | `crates/folio-latex-core/src/diagnostics.rs`（单测通过） |
+| 1A.4 | `crates/folio-latex-core` 双向 SyncTeX（含 `.bbl -> .bib`、`minted` 源码重定向、段落空行落点修正）与纯 Rust 项目语义索引（`\label` / `.bib` / `\input` / `\graphicspath` / 自定义宏 / `.aux` 编译编号与页码） | 已完成 | `crates/folio-latex-core/src/{synctex,synctex_records,index}.rs`（单测通过） |
+| 1A.5 | Folio 编译面板与模型接入：`Project` 增加按项目 `shell_escape` / 按主文件记忆引擎；构建日志区升级为「诊断卡片 + 原始日志」双视图（点击跳源码行、一键复制诊断上下文、引擎错配一键切换重试） | 进行中 | 严格遵循 `FrontExperience.md` 与 `folio-ui` 令牌 |
+| 1A.6 | `folio-pdf-viewer` + `PdfPane` + `Workspace` 双向 SyncTeX 闭环：源码 `Ctrl+Shift+J` / 快捷按钮正向跳 PDF 高亮脉冲；PDF 双击反向跳源码并高亮定位行 | 待开始 | 支持构建预览与分屏 PDF |
+| 1A.7 | Phase 1A 回归验证 + 快速构建测试版 + 准备 CS 样例工程与验收说明 | 待开始 | 邀请用户体验 |
+
+### Phase 1B：专业 LaTeX 源码编辑体验 + TexLab LSP + 原生公式预览
+
+| 序号 | 任务 | 状态 | 说明 / 提交 |
+| --- | --- | --- | --- |
+| 1B.1 | `crates/folio-latex-core` 接入 `TexLab` LSP 进程池（诊断、补全、悬停、跳转） | 待开始 | 可选外部二进制，无 TexLab 时降级为原生索引 |
+| 1B.2 | 评估并扩展 `gpui-kit` `EditorState` 通用编辑钩子（波浪线诊断、折叠、补全弹层、悬停命中、行号点击） | 待开始 | 反哺 Markdown 源码模式 |
+| 1B.3 | 独立 `crates/folio-latex` 窗格：上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏）、F12/`Ctrl+单击` 跳转定义、F2 跨文件重命名、Shift+F12 查找引用 | 待开始 | 无 GPL 依赖 |
+| 1B.4 | LaTeX 快捷编辑（`$…$` / `\begin{…}` 自动配对、`\item` 续行、`\textbf`/`\emph`/环境包裹与重命名）与穿透 `\input` 的左侧大纲导航栏 | 待开始 | 遵循 `FrontExperience.md` 左侧统一导航规范 |
+| 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标/悬停原生公式实时预览（自动展开项目自定义数学宏）与 `\ref`/`\includegraphics`/`\cite` 悬停富卡片 | 待开始 | 零 WebView2 |
+| 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 待开始 | |
+
+### Phase 2：CS 学术效率倍增器（表格、Draw.io 联动、引用核验、arXiv 打包、`latexdiff`）
+
+| 序号 | 任务 | 状态 | 说明 / 提交 |
+| --- | --- | --- | --- |
+| 2.1 | 实验数据（CSV/TSV）→ `booktabs` 受管 LaTeX 表格生成器（支持小数位/对齐/再次编辑） | 待开始 | 面向 CS 消融/对比实验表 |
+| 2.2 | 离线 Draw.io → LaTeX 一键插图（拖入 `.drawio` 导出伴生 PDF + 插 `figure`）与剪贴板图片落盘插图 | 待开始 | 联动 Folio 现有 Draw.io |
+| 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 待开始 | 零 LLM 依赖 |
+| 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 待开始 | 面向顶会与 arXiv 提交 |
+| 2.5 | `latexdiff` 版本对比 PDF（对比 Git 提交/历史版本输出红蓝修订 PDF） | 待开始 | 面向 Rebuttal / Camera-ready |
+| 2.6 | Floats（浮动体）侧栏大纲 + Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 待开始 | |
+| 2.7 | 最终验收与合入 `main` | 待开始 | |
+
+---
+
+## 会话交接日志
+
+- **2026-12-26**：确认方案 A 与 CS 专业导向裁剪清单，切出分支 `feat/folio-latex`，启动 Phase 1A。

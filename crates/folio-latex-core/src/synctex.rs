@@ -1,0 +1,593 @@
+//! Bidirectional SyncTeX lookups (source ↔ PDF) with `.bbl` → `.bib` redirection,
+//! `minted` cache fallback, scaled-box measurement correction, and paragraph
+//! blank-line snapping.
+//!
+//! Adapted from Lattice (`src-tauri/lattice-core/src/latex/synctex.rs`, Apache-2.0).
+
+use crate::synctex_records as records;
+use crate::tex_env;
+use crate::{PdfSyncTarget, SyncTexTarget};
+use regex::Regex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::LazyLock;
+
+const POINT_MARKER_WIDTH: f64 = 24.0;
+const POINT_MARKER_HEIGHT: f64 = 12.0;
+
+/// Context describing where the compiled PDF and its `.synctex(.gz)` map live.
+#[derive(Clone, Debug)]
+pub struct SyncTexContext {
+    /// Project root directory (or standalone `.tex` parent directory).
+    pub project_root: PathBuf,
+    /// Path to the compiled PDF that corresponds to the `.synctex(.gz)` map.
+    pub pdf_path: PathBuf,
+    /// Path to the `.synctex.gz` or `.synctex` file.
+    pub synctex_map: PathBuf,
+}
+
+impl SyncTexContext {
+    pub fn has_map(&self) -> bool {
+        self.synctex_map.is_file()
+    }
+}
+
+/// Forward search: map `(source_rel_path, 1-based line, 1-based column)` to a PDF box.
+pub fn forward_search(
+    ctx: &SyncTexContext,
+    source_rel_path: &str,
+    line: u32,
+    column: u32,
+) -> Result<Option<PdfSyncTarget>, String> {
+    if line == 0 {
+        return Err("Source line must be >= 1.".to_string());
+    }
+    if !ctx.has_map() {
+        return Err("No SyncTeX data found. Compile the LaTeX document first.".to_string());
+    }
+    let synctex_data = records::read_synctex_file(&ctx.synctex_map);
+    let canonical_root = canonicalize_soft(&ctx.project_root);
+    let rel_norm = source_rel_path.trim().replace('\\', "/");
+    let source_full = canonicalize_soft(&ctx.project_root.join(&rel_norm));
+    if !source_full.starts_with(&canonical_root) {
+        return Err("Source path is outside the project root.".to_string());
+    }
+
+    // If searching from a `.bib` file, redirect to the corresponding entry in `<stem>.bbl`.
+    let (lookup_full, lookup_line, lookup_col) = if Path::new(&rel_norm)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+    {
+        let bbl = ctx.synctex_map.with_extension("").with_extension("bbl");
+        let bbl = if bbl.is_file() {
+            bbl
+        } else {
+            ctx.pdf_path.with_extension("bbl")
+        };
+        let key = bib_key_at_line(&source_full, line).ok_or_else(|| {
+            "No BibTeX entry found at the cursor line.".to_string()
+        })?;
+        let bbl_line = find_key_in_bbl(&bbl, &key).ok_or_else(|| {
+            format!("Citation `{key}` is not present in the compiled bibliography.")
+        })?;
+        (bbl, bbl_line, 0)
+    } else {
+        (source_full, line, column.saturating_sub(1))
+    };
+
+    let lookup_name = synctex_data
+        .as_deref()
+        .and_then(|data| recorded_name(data, &ctx.project_root, &lookup_full))
+        .unwrap_or_else(|| {
+            lookup_full
+                .strip_prefix(&canonical_root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| lookup_full.to_string_lossy().into_owned())
+        });
+
+    // Prefer `synctex view` CLI when installed; fall back to pure-Rust parser if absent.
+    if let Ok(output) = run_synctex_cli(
+        ctx,
+        &[
+            "view".into(),
+            "-i".into(),
+            format!("{lookup_line}:{lookup_col}:{lookup_name}"),
+            "-o".into(),
+            ctx.pdf_path.display().to_string(),
+        ],
+    ) {
+        return first_synctex_view_target(&output, |page| {
+            synctex_data
+                .as_deref()
+                .map(|data| records::corrections(data, page))
+                .unwrap_or_default()
+        });
+    }
+
+    let Some(data) = synctex_data.as_deref() else {
+        return Err("SyncTeX CLI unavailable and `.synctex` map could not be read.".to_string());
+    };
+    let inputs = Inputs::new(Some(data), &ctx.project_root, &ctx.pdf_path);
+    Ok(records::forward_at(data, lookup_line, |name| {
+        canonicalize_soft(&inputs.path(name)) == lookup_full
+    }))
+}
+
+/// Inverse search: map `(1-based page, x_bp, y_bp)` (PDF points from top-left) to a source line.
+pub fn inverse_search(
+    ctx: &SyncTexContext,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<SyncTexTarget, String> {
+    if page == 0 || !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+        return Err("Invalid PDF coordinates for inverse SyncTeX search.".to_string());
+    }
+    if !ctx.has_map() {
+        return Err("No SyncTeX data found. Compile the LaTeX document first.".to_string());
+    }
+    let synctex_data = records::read_synctex_file(&ctx.synctex_map);
+    let cli_hit = run_synctex_cli(
+        ctx,
+        &[
+            "edit".into(),
+            "-o".into(),
+            format!("{page}:{x:.3}:{y:.3}:{}", ctx.pdf_path.display()),
+        ],
+    )
+    .ok()
+    .and_then(|out| parse_synctex_edit(&out));
+
+    let (raw_input, mut line) = cli_hit
+        .or_else(|| {
+            synctex_data
+                .as_deref()
+                .and_then(|data| records::source_at(data, page, (x, y), |_| true))
+                .map(|(input, line, _)| (input, line))
+        })
+        .ok_or_else(|| "No LaTeX source location found for this PDF position.".to_string())?;
+
+    let canonical_root = canonicalize_soft(&ctx.project_root);
+    let inputs = Inputs::new(synctex_data.as_deref(), &ctx.project_root, &ctx.pdf_path);
+    let mut resolved = canonicalize_soft(&inputs.path(&raw_input));
+
+    // Redirect package cache files (e.g. `_minted/` or `svg-inkscape/`) back to the nearest
+    // project `.tex` source record on the same page.
+    if is_package_cache_file(&canonical_root, &resolved) {
+        if let Some((fallback_name, fallback_line, _)) = synctex_data.as_deref().and_then(|data| {
+            records::source_at(data, page, (x, y), |name| {
+                let p = canonicalize_soft(&inputs.path(name));
+                p.starts_with(&canonical_root) && !is_package_cache_file(&canonical_root, &p)
+            })
+        }) {
+            resolved = canonicalize_soft(&inputs.path(&fallback_name));
+            line = fallback_line;
+        }
+    }
+
+    // Redirect generated `.bbl` clicks back to the editable `.bib` entry inside the project.
+    if resolved
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bbl"))
+    {
+        if let Some(bib_target) = bib_target_for_bbl(&canonical_root, &resolved, line) {
+            return Ok(bib_target);
+        }
+    }
+
+    let relative = resolved
+        .strip_prefix(&canonical_root)
+        .map_err(|_| "SyncTeX resolved to a file outside this project.".to_string())?;
+
+    let snapped_line = fs::read_to_string(&resolved)
+        .map_or(line, |source| paragraph_line(&source, line));
+
+    Ok(SyncTexTarget {
+        path: relative.to_string_lossy().replace('\\', "/"),
+        line: snapped_line,
+    })
+}
+
+/// Resolve PDF pages for a list of `(project_rel_path, 1-based line)` headings in one pass.
+pub fn resolve_heading_pages(
+    ctx: &SyncTexContext,
+    headings: &[(String, u32)],
+) -> Vec<Option<u32>> {
+    let Some(data) = records::read_synctex_file(&ctx.synctex_map) else {
+        return vec![None; headings.len()];
+    };
+    let inputs = Inputs::new(Some(&data), &ctx.project_root, &ctx.pdf_path);
+    let targets: Vec<(PathBuf, usize, u32)> = headings
+        .iter()
+        .enumerate()
+        .map(|(idx, (rel, line))| (canonicalize_soft(&ctx.project_root.join(rel)), idx, *line))
+        .collect();
+    records::heading_pages(&data, headings.len(), |input| {
+        let candidate = canonicalize_soft(&inputs.path(input));
+        targets
+            .iter()
+            .filter(|(p, _, _)| *p == candidate)
+            .map(|(_, idx, line)| (*idx, *line))
+            .collect()
+    })
+}
+
+/// Snap a blank line returned by TeX at the end of a paragraph up to the nearest non-blank line.
+pub fn paragraph_line(source: &str, line: u32) -> u32 {
+    let lines: Vec<&str> = source.lines().collect();
+    let blank = |n: u32| {
+        lines
+            .get(n as usize - 1)
+            .is_none_or(|text| text.trim().is_empty())
+    };
+    if line == 0 || line as usize > lines.len() || !blank(line) {
+        return line;
+    }
+    (1..line)
+        .rev()
+        .find(|n| !blank(*n))
+        .or_else(|| (line + 1..=lines.len() as u32).find(|n| !blank(*n)))
+        .unwrap_or(line)
+}
+
+fn run_synctex_cli(ctx: &SyncTexContext, args: &[String]) -> Result<String, String> {
+    let mut cmd = tex_env::command("synctex");
+    cmd.current_dir(&ctx.project_root).args(args);
+    let pdf_dir = ctx.pdf_path.parent();
+    if let Some(map_dir) = ctx.synctex_map.parent() {
+        if Some(map_dir) != pdf_dir {
+            cmd.arg("-d").arg(map_dir);
+        }
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| format!("Failed to start `synctex`: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("No SyncTeX available") {
+            return Err("No SyncTeX data available for this PDF.".to_string());
+        }
+        return Err(stderr
+            .lines()
+            .take_while(|l| !l.trim_start().starts_with("usage:"))
+            .collect::<Vec<_>>()
+            .join(" "));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn parse_synctex_edit(output: &str) -> Option<(String, u32)> {
+    let input = output
+        .lines()
+        .find_map(|l| l.strip_prefix("Input:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let line = field::<u32>(output, "Line:").filter(|v| *v > 0)?;
+    Some((input.to_string(), line))
+}
+
+fn first_synctex_view_target(
+    output: &str,
+    corrections: impl FnOnce(u32) -> Vec<records::Correction>,
+) -> Result<Option<PdfSyncTarget>, String> {
+    let mut results = Vec::new();
+    for block in output.split("SyncTeX result begin").skip(1) {
+        let body = block.split("SyncTeX result end").next().unwrap_or(block);
+        for record in body
+            .split("\nOutput:")
+            .filter(|record| !record.trim().is_empty())
+        {
+            results.push(view_result(record)?);
+        }
+    }
+    let Some(page) = results
+        .iter()
+        .map(|r| r.target.page)
+        .find(|p| *p != 0)
+    else {
+        return Ok(None);
+    };
+    results.retain(|r| r.target.page == page);
+    let corrections = corrections(page);
+    for result in results.iter_mut().filter(|r| r.boxed) {
+        if let Some(corr) = corrections
+            .iter()
+            .find(|c| c.reported.same_box(&result.target))
+        {
+            result.target = corr.laid_out.clone();
+        }
+        result.target.y = result.target.y.max(0.0);
+    }
+    let first = &results[0];
+    let boxes: Vec<_> = results
+        .iter()
+        .filter(|r| r.boxed)
+        .map(|r| r.target.clone())
+        .collect();
+    let best = boxes
+        .iter()
+        .filter(|b| b.contains(first.point.0, first.point.1))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or(&first.target)
+        .clone();
+    Ok(Some(best))
+}
+
+struct ViewResult {
+    target: PdfSyncTarget,
+    point: (f64, f64),
+    boxed: bool,
+}
+
+fn view_result(record: &str) -> Result<ViewResult, String> {
+    let missing = |prefix: &str| format!("SyncTeX output is missing {prefix}");
+    let page: u32 = field(record, "Page:").ok_or_else(|| missing("Page:"))?;
+    let (h, v) = (coordinate(record, "h:"), coordinate(record, "v:"));
+    let x = coordinate(record, "x:").or(h).ok_or_else(|| missing("x:"))?;
+    let y = coordinate(record, "y:").or(v).ok_or_else(|| missing("y:"))?;
+    let extent = |prefix: &str| coordinate(record, prefix).filter(|value| *value > 0.0);
+    let (target, boxed) = match (h, v, extent("W:"), extent("H:")) {
+        (Some(left), Some(baseline), Some(width), Some(height)) => (
+            PdfSyncTarget {
+                page,
+                x: left,
+                y: baseline - height,
+                width,
+                height,
+            },
+            true,
+        ),
+        _ => (
+            PdfSyncTarget {
+                page,
+                x,
+                y: (y - POINT_MARKER_HEIGHT).max(0.0),
+                width: POINT_MARKER_WIDTH,
+                height: POINT_MARKER_HEIGHT,
+            },
+            false,
+        ),
+    };
+    Ok(ViewResult {
+        target,
+        point: (x, y),
+        boxed,
+    })
+}
+
+struct Inputs {
+    project_root: PathBuf,
+    recorded_root: Option<PathBuf>,
+}
+
+impl Inputs {
+    fn new(synctex: Option<&str>, project_root: &Path, pdf: &Path) -> Self {
+        let recorded_root = synctex.and_then(|data| {
+            input_names(data)
+                .map(|n| Path::new(n).components().collect::<PathBuf>())
+                .find(|p| p.has_root() && p.file_stem() == pdf.file_stem())
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        });
+        Self {
+            project_root: project_root.to_path_buf(),
+            recorded_root,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        let path = Path::new(name);
+        if let Some(recorded) = self.recorded_root.as_deref() {
+            if let Ok(inside) = path.strip_prefix(recorded) {
+                return self.project_root.join(inside);
+            }
+        }
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.project_root.join(path)
+        }
+    }
+}
+
+fn input_names(synctex: &str) -> impl Iterator<Item = &str> {
+    synctex
+        .lines()
+        .filter_map(|line| line.strip_prefix("Input:")?.split_once(':').map(|(_, p)| p))
+}
+
+fn recorded_name(synctex: &str, project_root: &Path, source_canonical: &Path) -> Option<String> {
+    let inputs = Inputs::new(Some(synctex), project_root, source_canonical);
+    input_names(synctex)
+        .filter(|name| Path::new(name).file_name() == source_canonical.file_name())
+        .find(|name| canonicalize_soft(&inputs.path(name)) == source_canonical)
+        .map(str::to_string)
+}
+
+fn is_package_cache_file(canonical_root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(canonical_root) else {
+        return false;
+    };
+    let norm = rel.to_string_lossy().replace('\\', "/");
+    norm.split('/').any(|seg| {
+        seg == "_minted"
+            || seg.starts_with("_minted-")
+            || seg == "svg-inkscape"
+            || seg == ".folio"
+    })
+}
+
+fn bib_key_at_line(bib_path: &Path, line: u32) -> Option<String> {
+    static ENTRY_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*@[a-z]+\s*\{\s*([^,\s]+)\s*,").unwrap());
+    let text = fs::read_to_string(bib_path).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let idx = (line as usize).saturating_sub(1).min(lines.len().saturating_sub(1));
+    for i in (0..=idx).rev() {
+        if let Some(cap) = ENTRY_RE.captures(lines[i]) {
+            return Some(cap[1].trim().to_string());
+        }
+    }
+    None
+}
+
+fn find_key_in_bbl(bbl_path: &Path, key: &str) -> Option<u32> {
+    let text = fs::read_to_string(bbl_path).ok()?;
+    let bibitem_needle = format!("{{{key}}}");
+    let entry_needle = format!("\\entry{{{key}}}");
+    for (idx, line) in text.lines().enumerate() {
+        if (line.contains("\\bibitem") && line.contains(&bibitem_needle))
+            || line.contains(&entry_needle)
+        {
+            return Some(idx as u32 + 1);
+        }
+    }
+    None
+}
+
+fn bib_target_for_bbl(
+    canonical_root: &Path,
+    bbl_path: &Path,
+    bbl_line: u32,
+) -> Option<SyncTexTarget> {
+    static BIBITEM_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:bibitem(?:\[[^\]]*\])?|entry)\{([^}]+)\}").unwrap()
+    });
+    let bbl_text = fs::read_to_string(bbl_path).ok()?;
+    let lines: Vec<&str> = bbl_text.lines().collect();
+    let start = (bbl_line as usize)
+        .saturating_sub(1)
+        .min(lines.len().saturating_sub(1));
+    let key = (0..=start)
+        .rev()
+        .find_map(|i| BIBITEM_RE.captures(lines[i]).map(|c| c[1].trim().to_string()))?;
+
+    // Search `.bib` files inside the project for `@type{<key>,`.
+    find_key_in_project_bibs(canonical_root, canonical_root, &key)
+}
+
+fn find_key_in_project_bibs(
+    canonical_root: &Path,
+    dir: &Path,
+    key: &str,
+) -> Option<SyncTexTarget> {
+    static ENTRY_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*@[a-z]+\s*\{\s*([^,\s]+)\s*,").unwrap());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if matches!(name.as_str(), ".git" | ".folio" | "node_modules" | "target") {
+                continue;
+            }
+            if let Some(found) = find_key_in_project_bibs(canonical_root, &path, key) {
+                return Some(found);
+            }
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+        {
+            if let Ok(text) = fs::read_to_string(&path) {
+                for (idx, line) in text.lines().enumerate() {
+                    if let Some(cap) = ENTRY_RE.captures(line) {
+                        if cap[1].trim() == key {
+                            let rel = canonicalize_soft(&path)
+                                .strip_prefix(canonical_root)
+                                .ok()?
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            return Some(SyncTexTarget {
+                                path: rel,
+                                line: idx as u32 + 1,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn canonicalize_soft(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn field<T: FromStr>(block: &str, prefix: &str) -> Option<T> {
+    block
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn coordinate(block: &str, prefix: &str) -> Option<f64> {
+    field(block, prefix).filter(|v: &f64| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snaps_blank_line_up_to_preceding_paragraph() {
+        let src = "First line.\nSecond line.\n\nNext paragraph.\n";
+        assert_eq!(paragraph_line(src, 3), 2);
+        assert_eq!(paragraph_line(src, 2), 2);
+        assert_eq!(paragraph_line(src, 4), 4);
+    }
+
+    #[test]
+    fn parses_synctex_view_output_and_picks_tightest_box() {
+        let output = "This is SyncTeX command line utility\n\
+            SyncTeX result begin\n\
+            Output:main.pdf\n\
+            Page:2\n\
+            x:120.0\n\
+            y:300.0\n\
+            h:72.0\n\
+            v:310.0\n\
+            W:450.0\n\
+            H:200.0\n\
+            before:\n\
+            Output:main.pdf\n\
+            Page:2\n\
+            x:120.0\n\
+            y:300.0\n\
+            h:100.0\n\
+            v:305.0\n\
+            W:180.0\n\
+            H:14.0\n\
+            SyncTeX result end\n";
+        let target = first_synctex_view_target(output, |_| Vec::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.page, 2);
+        assert!((target.width - 180.0).abs() < 0.01);
+        assert!((target.height - 14.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn redirects_bbl_line_to_project_bib_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonicalize_soft(tmp.path());
+        fs::write(
+            root.join("refs.bib"),
+            "@inproceedings{vaswani2017,\n  title={Attention Is All You Need},\n  year={2017}\n}\n",
+        )
+        .unwrap();
+        let bbl = root.join("main.bbl");
+        fs::write(
+            &bbl,
+            "\\begin{thebibliography}{1}\n\\bibitem{vaswani2017}\nA. Vaswani et al.\n\\end{thebibliography}\n",
+        )
+        .unwrap();
+        let hit = bib_target_for_bbl(&root, &bbl, 3).unwrap();
+        assert_eq!(hit.path, "refs.bib");
+        assert_eq!(hit.line, 1);
+    }
+}

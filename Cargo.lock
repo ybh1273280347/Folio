@@ -2612,6 +2612,7 @@ dependencies = [
  "dunce",
  "flate2",
  "folio-canvas",
+ "folio-latex-core",
  "folio-markdown-editor",
  "folio-pdf",
  "folio-pdf-viewer",
@@ -2650,6 +2651,15 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "folio-latex-core"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "regex",
+ "serde",
 ]
 
 [[package]]
