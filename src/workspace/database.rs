@@ -479,7 +479,7 @@ impl Workspace {
             DatabaseEvent::SaveInstantAsBase {
                 suggested_name,
                 folder,
-                json,
+                json: Ok(json),
             } => {
                 if let Err(error) =
                     self.save_instant_database_as_file(suggested_name, folder.as_deref(), json, window, cx)
@@ -487,6 +487,7 @@ impl Workspace {
                     self.report(error, cx);
                 }
             }
+            DatabaseEvent::SaveInstantAsBase { json: Err(error), .. } => self.report(error, cx),
             DatabaseEvent::SetProperty { path, key, value } => {
                 if let Err(error) = self.apply_database_property_changes(path, &[(key, value.clone())], cx) {
                     self.report(error, cx);
@@ -814,19 +815,19 @@ impl Workspace {
         } else {
             clean_title
         };
-        let file = files::create_untitled_in(&root, normalized_folder.as_deref(), |n| match n {
+        let folder = normalized_folder.as_deref();
+        let make_name = |n| match n {
             None => format!("{stem}.{clean_ext}"),
             Some(num) => format!("{stem} {num}.{clean_ext}"),
-        })?;
-        let display_title = title_from_rel_path(&file.path);
-        let content = match clean_ext.as_str() {
-            "md" => Some(build_new_markdown_with_frontmatter(&display_title, properties)),
-            "canvas" => Some("{\n  \"nodes\": [],\n  \"edges\": []\n}\n".to_owned()),
-            "base" => Some(BaseDocument::default_for_folder(normalized_folder.as_deref())
-                .to_json().map_err(io::Error::other)?),
-            _ => None,
         };
-        if let Some(content) = content {
+        let file = match clean_ext.as_str() {
+            "canvas" => super::documents::create_canvas_in(&root, folder, make_name)?,
+            "base" => super::documents::create_base_in(&root, folder, make_name)?,
+            _ => files::create_untitled_in(&root, folder, make_name)?,
+        };
+        if clean_ext == "md" {
+            let display_title = title_from_rel_path(&file.path);
+            let content = build_new_markdown_with_frontmatter(&display_title, properties);
             fs::write(files::project_path(&root, &file.path)?, content)?;
         }
         self.tree.reload_files(&root)?;

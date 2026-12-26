@@ -730,8 +730,12 @@ impl Workspace {
                 }
                 file
             }
-            "canvas" => files::create_canvas_in(&root, folder)?,
-            "base" => files::create_base_in(&root, folder)?,
+            "canvas" => crate::workspace::documents::create_canvas_in(
+                &root, folder, crate::i18n::workspace::untitled_canvas,
+            )?,
+            "base" => crate::workspace::documents::create_base_in(
+                &root, folder, crate::i18n::workspace::untitled_base,
+            )?,
             "drawio" => files::create_drawio_in(&root, folder)?,
             _ => files::create_untitled_in(&root, folder, |n| {
                 crate::i18n::workspace::untitled_ext(ext, n)
