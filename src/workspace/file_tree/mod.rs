@@ -70,6 +70,34 @@ enum SidebarTarget {
     File(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TreeClipboardMode {
+    Copy,
+    Cut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TreeClipboardEntry {
+    File(String),
+    Folder(String),
+}
+
+impl TreeClipboardEntry {
+    pub(super) fn path(&self) -> &str {
+        match self {
+            Self::File(path) | Self::Folder(path) => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TreeClipboard {
+    pub(super) project_id: String,
+    pub(super) mode: TreeClipboardMode,
+    pub(super) entries: Vec<TreeClipboardEntry>,
+    pub(super) os_fingerprint: Option<u64>,
+}
+
 /// The file listing comes from disk. Search, selection, drag and trash visibility
 /// are view state, while collapsed folders are captured in the workspace session.
 pub(super) struct FileTree {
@@ -87,6 +115,7 @@ pub(super) struct FileTree {
     focused_folder: Option<String>,
     focused_file: Option<String>,
     selected_files: BTreeSet<String>,
+    clipboard: Option<TreeClipboard>,
     pending_selection: Option<Rc<SidebarTarget>>,
     space_selection: SharedSelectionIndicator<SidebarSpaceKind>,
     folder_selection: SharedSelectionIndicator<String>,
@@ -139,6 +168,7 @@ impl FileTree {
             focused_folder: None,
             focused_file: None,
             selected_files: BTreeSet::new(),
+            clipboard: None,
             pending_selection: None,
             space_selection: SharedSelectionIndicator::default(),
             folder_selection: SharedSelectionIndicator::default(),
@@ -210,6 +240,72 @@ impl FileTree {
     pub(super) fn dismiss_overlays(&mut self) {
         self.name_dialog_active = false;
         self.searching = false;
+        if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|clip| clip.mode == TreeClipboardMode::Cut)
+        {
+            self.clipboard = None;
+        }
+    }
+
+    pub(super) fn is_cut_folder(&self, project_id: &str, folder: &str) -> bool {
+        let Some(clip) = self
+            .clipboard
+            .as_ref()
+            .filter(|clip| clip.mode == TreeClipboardMode::Cut && clip.project_id == project_id)
+        else {
+            return false;
+        };
+        clip.entries.iter().any(|entry| match entry {
+            TreeClipboardEntry::Folder(cut_folder) => {
+                folder == cut_folder
+                    || folder
+                        .strip_prefix(cut_folder.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }
+            TreeClipboardEntry::File(_) => false,
+        })
+    }
+
+    pub(super) fn is_cut_file(&self, project_id: &str, file: &str) -> bool {
+        let Some(clip) = self
+            .clipboard
+            .as_ref()
+            .filter(|clip| clip.mode == TreeClipboardMode::Cut && clip.project_id == project_id)
+        else {
+            return false;
+        };
+        clip.entries.iter().any(|entry| match entry {
+            TreeClipboardEntry::File(cut_file) => cut_file == file,
+            TreeClipboardEntry::Folder(cut_folder) => file
+                .strip_prefix(cut_folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/')),
+        })
+    }
+
+    pub(super) fn prune_clipboard_path(&mut self, path: &str) {
+        if let Some(clip) = &mut self.clipboard {
+            clip.entries.retain(|entry| entry.path() != path);
+            if clip.entries.is_empty() {
+                self.clipboard = None;
+            }
+        }
+    }
+
+    pub(super) fn prune_clipboard_folder(&mut self, folder: &str) {
+        if let Some(clip) = &mut self.clipboard {
+            clip.entries.retain(|entry| {
+                let path = entry.path();
+                path != folder
+                    && !path
+                        .strip_prefix(folder)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            });
+            if clip.entries.is_empty() {
+                self.clipboard = None;
+            }
+        }
     }
 
     pub(super) fn sync_drag_state(&self, has_active_drag: bool) {
@@ -264,6 +360,7 @@ impl FileTree {
         if self.focused_file.as_deref() == Some(path) {
             self.focused_file = None;
         }
+        self.prune_clipboard_path(path);
     }
 
     pub(super) fn reload_files(&mut self, root: &Path) -> io::Result<()> {
@@ -297,6 +394,7 @@ impl FileTree {
         self.tag_collapsed_folders.clear();
         self.folder_folds.clear();
         self.folder_landing = None;
+        self.clipboard = None;
         self.reset_selection();
     }
 
@@ -313,6 +411,15 @@ impl FileTree {
         }
         if self.selected_files.remove(old) {
             self.selected_files.insert(new.to_owned());
+        }
+        if let Some(clip) = &mut self.clipboard {
+            for entry in &mut clip.entries {
+                if let TreeClipboardEntry::File(path) = entry
+                    && path == old
+                {
+                    *path = new.to_owned();
+                }
+            }
         }
     }
 }

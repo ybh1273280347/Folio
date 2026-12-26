@@ -111,8 +111,12 @@ impl Render for BuildLogResizeDrag {
 pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
     let mut bindings = vec![
         KeyBinding::new("ctrl-c", gpui_kit::component::input::Copy, Some("FolioPdf")),
-        KeyBinding::new("ctrl-c", CopyFilePath, Some("FolioFileTree")),
+        KeyBinding::new("ctrl-c", CopyFileTreeItem, Some("FolioFileTree")),
+        KeyBinding::new("ctrl-x", CutFileTreeItem, Some("FolioFileTree")),
         KeyBinding::new("ctrl-v", PasteToFileTree, Some("FolioFileTree")),
+        KeyBinding::new("ctrl-d", DuplicateFileTreeItem, Some("FolioFileTree")),
+        KeyBinding::new("shift-alt-c", CopyFilePath, Some("FolioFileTree")),
+        KeyBinding::new("f2", RenameFileTreeItem, Some("FolioFileTree")),
         KeyBinding::new("alt-t", EditTags, Some("FolioFileTree")),
         KeyBinding::new("delete", DeleteFileTreeItem, Some("FolioFileTree")),
         KeyBinding::new("ctrl-z", UndoFileDelete, Some("FolioFileTree")),
