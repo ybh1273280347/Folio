@@ -57,6 +57,7 @@ flowchart LR
 | 1B.4 | LaTeX 快捷编辑（`\begin{…}` 回车自动补 `\end{…}`、`\item` 续行与退出、`Ctrl+B` `\textbf`、`Ctrl+I` `\emph`、`Ctrl+Shift+M` `$…$`）与左侧统一导航面板（穿透 `\input` 大纲含 SyncTeX 页码 + 图表 Floats 一键插 `\ref{}`） | 已完成 | 严格遵循 `FrontExperience.md` 左侧 `26×26` 大纲槽位 |
 | 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
 | 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
+| 1B.7 | Phase 1A + 1B 体验打磨：标题栏状态移入 Tooltip、日志抽屉 36px 顶栏对齐 + 单复制图标 + 滑块指示器、SyncTeX 纯图标 + 多行/选区高亮修复、左侧导航抽屉对齐 PDF 动效与可折叠树、公式悬浮预览（Folio popover 规范）+ 双击进入 Markdown 同款编辑 Modal、补全 0ms 同步 + `Ctrl+Space` + 去斜体 + 全量中文化 | 已完成 | 验收包：`runtime/folio-latex-phase1b-r2-acceptance/` |
 
 ### Phase 2：CS 学术效率倍增器（表格、Draw.io 联动、引用核验、arXiv 打包、`latexdiff`）
 
@@ -82,4 +83,7 @@ flowchart LR
 - **2026-12-26（Phase 1B 闭环完成）**：
   - 提交 `72885c5b`：`crates/folio-latex-core` 新增 `texlab.rs`（可选 TexLab LSP 进程池）、`completion.rs`（上下文补全引擎）、`navigation.rs`（F12 跳转、悬停卡片、Shift+F12 引用搜索、F2 跨文件安全重命名）、`editing.rs`（代码折叠、光标公式提取、自定义数学宏展开、智能回车与格式切换），16 项单测全过。
   - 提交 `9cca3307`：新增独立 `src/latex/` 模块（通过 `architecture_boundaries` 边界守护），直接复用 `gpui-kit` 原生 `EditorState` LSP/折叠/行内诊断能力，落地左侧「大纲 / 图表 Floats」统一导航面板、基于 `latex-rust` 的宏展开原生公式实时预览、Shift+F12 底部引用抽屉、F2 跨文件重命名浮条与快捷编辑。
-  - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1b-acceptance/`（附含自定义宏/图/表的 CS 论文样例与 `ACCEPTANCE.txt`）。待用户集中体验 Phase 1A + 1B 并反馈 UI 细节与问题后，统一修整再推进 **Phase 2**（CSV→`booktabs` 表格、Draw.io 拖入插图、纯 Rust 引用核验 `citation_audit`、arXiv 体检打包、`latexdiff`、Windows TeX Doctor）。
+  - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1b-acceptance/`（附含自定义宏/图/表的 CS 论文样例与 `ACCEPTANCE.txt`）。
+- **2026-12-26（Phase 1A + 1B 体验打磨 R2 完成）**：
+  - 按用户逐项验收反馈完成全面 UI/交互打磨与 Bug 修复：标题栏成功态不再常驻文字（详情进 Tooltip）、日志抽屉严格 36px 对齐 + 单复制图标（带对勾反馈）+ 滑块指示器、SyncTeX 纯图标 + 修复多行折行与多行选区高亮、左侧 LaTeX 导航抽屉完整对齐 PDF 左侧栏动效/拖拽调宽/共享滑块/可折叠大纲树、公式交互重构为「正常滑动光标零打扰 + 鼠标悬浮 Folio 规范预览 + 双击进入 Markdown 同款公式编辑 Modal」、补全缓存 `TexlabPool::available()` 消除丢包 + 绑定 `Ctrl+Space` + 保存刷新索引 + 全量中文化并彻底去除补全与悬停中的斜体。
+  - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r2-acceptance/`，待用户复验通过后推进 **Phase 2**。

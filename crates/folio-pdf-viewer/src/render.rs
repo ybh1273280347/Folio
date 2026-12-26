@@ -738,24 +738,26 @@ impl Render for PdfView {
                         slot = slot.child(b);
                     }
                 }
-                // SyncTeX forward-search highlight pulse.
-                if let Some((sync_page, r)) = self.synctex_highlight
-                    && sync_page == i
+                // SyncTeX forward-search highlight pulse (supports multi-line wrapped boxes).
+                if let Some((sync_page, rects)) = self.synctex_highlight.as_ref()
+                    && *sync_page == i
                 {
-                    let sync_fill = Hsla { a: 0.24, ..style.accent };
-                    let sync_border = Hsla { a: 0.85, ..style.accent };
-                    slot = slot.child(
-                        div()
-                            .absolute()
-                            .left(px((r.x * page_width - 3.0).max(0.0)))
-                            .top(px((r.y * disp_h - 2.0).max(0.0)))
-                            .w(px((r.w * page_width + 6.0).min(page_width)))
-                            .h(px((r.h * disp_h + 4.0).min(disp_h)))
-                            .rounded(px(3.0))
-                            .bg(sync_fill)
-                            .border_1()
-                            .border_color(sync_border),
-                    );
+                    let sync_fill = Hsla { a: 0.22, ..style.accent };
+                    let sync_border = Hsla { a: 0.78, ..style.accent };
+                    for r in rects {
+                        slot = slot.child(
+                            div()
+                                .absolute()
+                                .left(px((r.x * page_width - 3.0).max(0.0)))
+                                .top(px((r.y * disp_h - 1.5).max(0.0)))
+                                .w(px((r.w * page_width + 6.0).min(page_width)))
+                                .h(px((r.h * disp_h + 3.0).min(disp_h)))
+                                .rounded(px(3.0))
+                                .bg(sync_fill)
+                                .border_1()
+                                .border_color(sync_border),
+                        );
+                    }
                 }
                 slot
             };

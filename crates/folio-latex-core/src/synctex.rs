@@ -33,13 +33,26 @@ impl SyncTexContext {
     }
 }
 
-/// Forward search: map `(source_rel_path, 1-based line, 1-based column)` to a PDF box.
+/// Forward search: map `(source_rel_path, 1-based line, 1-based column)` to a primary PDF box.
 pub fn forward_search(
     ctx: &SyncTexContext,
     source_rel_path: &str,
     line: u32,
     column: u32,
 ) -> Result<Option<PdfSyncTarget>, String> {
+    Ok(forward_search_rects(ctx, source_rel_path, line, column)?
+        .into_iter()
+        .next())
+}
+
+/// Forward search returning all PDF rectangles corresponding to a single source line
+/// (for instance, all wrapped visual lines of a paragraph line on the target page).
+pub fn forward_search_rects(
+    ctx: &SyncTexContext,
+    source_rel_path: &str,
+    line: u32,
+    column: u32,
+) -> Result<Vec<PdfSyncTarget>, String> {
     if line == 0 {
         return Err("Source line must be >= 1.".to_string());
     }
@@ -97,7 +110,7 @@ pub fn forward_search(
             ctx.pdf_path.display().to_string(),
         ],
     ) {
-        return first_synctex_view_target(&output, |page| {
+        return all_synctex_view_targets(&output, |page| {
             synctex_data
                 .as_deref()
                 .map(|data| records::corrections(data, page))
@@ -109,9 +122,40 @@ pub fn forward_search(
         return Err("SyncTeX CLI unavailable and `.synctex` map could not be read.".to_string());
     };
     let inputs = Inputs::new(Some(data), &ctx.project_root, &ctx.pdf_path);
-    Ok(records::forward_at(data, lookup_line, |name| {
+    let raw = records::forward_all_at(data, lookup_line, |name| {
         canonicalize_soft(&inputs.path(name)) == lookup_full
-    }))
+    });
+    Ok(merge_line_rects(raw))
+}
+
+/// Forward search across a 1-based inclusive line range (e.g. an editor selection),
+/// collecting and merging all visual line boxes on the primary matched page.
+pub fn forward_search_lines(
+    ctx: &SyncTexContext,
+    source_rel_path: &str,
+    start_line: u32,
+    end_line: u32,
+    column: u32,
+) -> Result<Vec<PdfSyncTarget>, String> {
+    let lo = start_line.min(end_line).max(1);
+    let hi = start_line.max(end_line).min(lo.saturating_add(40));
+    if lo == hi {
+        return forward_search_rects(ctx, source_rel_path, lo, column);
+    }
+    let mut primary_page: Option<u32> = None;
+    let mut collected = Vec::new();
+    for line in lo..=hi {
+        let col = if line == lo { column } else { 1 };
+        if let Ok(rects) = forward_search_rects(ctx, source_rel_path, line, col) {
+            for r in rects {
+                let page = *primary_page.get_or_insert(r.page);
+                if r.page == page {
+                    collected.push(r);
+                }
+            }
+        }
+    }
+    Ok(merge_line_rects(collected))
 }
 
 /// Inverse search: map `(1-based page, x_bp, y_bp)` (PDF points from top-left) to a source line.
@@ -267,10 +311,10 @@ fn parse_synctex_edit(output: &str) -> Option<(String, u32)> {
     Some((input.to_string(), line))
 }
 
-fn first_synctex_view_target(
+fn all_synctex_view_targets(
     output: &str,
     corrections: impl FnOnce(u32) -> Vec<records::Correction>,
-) -> Result<Option<PdfSyncTarget>, String> {
+) -> Result<Vec<PdfSyncTarget>, String> {
     let mut results = Vec::new();
     for block in output.split("SyncTeX result begin").skip(1) {
         let body = block.split("SyncTeX result end").next().unwrap_or(block);
@@ -286,7 +330,7 @@ fn first_synctex_view_target(
         .map(|r| r.target.page)
         .find(|p| *p != 0)
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     results.retain(|r| r.target.page == page);
     let corrections = corrections(page);
@@ -299,24 +343,77 @@ fn first_synctex_view_target(
         }
         result.target.y = result.target.y.max(0.0);
     }
-    let first = &results[0];
-    let boxes: Vec<_> = results
+    let boxed: Vec<PdfSyncTarget> = results
         .iter()
         .filter(|r| r.boxed)
         .map(|r| r.target.clone())
         .collect();
-    let best = boxes
-        .iter()
-        .filter(|b| b.contains(first.point.0, first.point.1))
-        .min_by(|a, b| a.area().total_cmp(&b.area()))
-        .unwrap_or(&first.target)
-        .clone();
-    Ok(Some(best))
+    if boxed.is_empty() {
+        return Ok(vec![results[0].target.clone()]);
+    }
+    Ok(merge_line_rects(boxed))
+}
+
+/// Merge boxes that belong to the same visual line while preserving distinct wrapped lines,
+/// and discard huge container boxes that swallow multiple already-present line boxes.
+fn merge_line_rects(mut rects: Vec<PdfSyncTarget>) -> Vec<PdfSyncTarget> {
+    if rects.is_empty() {
+        return rects;
+    }
+    // Drop outer container boxes (e.g. whole paragraph vbox) if smaller line boxes exist inside.
+    if rects.len() > 1 {
+        let copy = rects.clone();
+        let filtered: Vec<PdfSyncTarget> = rects
+            .iter()
+            .filter(|outer| {
+                let enclosed = copy
+                    .iter()
+                    .filter(|inner| {
+                        !std::ptr::eq(*outer, *inner)
+                            && inner.area() < outer.area() * 0.75
+                            && inner.x >= outer.x - 2.0
+                            && inner.y >= outer.y - 2.0
+                            && inner.x + inner.width <= outer.x + outer.width + 2.0
+                            && inner.y + inner.height <= outer.y + outer.height + 2.0
+                    })
+                    .count();
+                enclosed < 2
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            rects = filtered;
+        }
+    }
+
+    rects.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+
+    let mut merged: Vec<PdfSyncTarget> = Vec::new();
+    for rect in rects {
+        if let Some(last) = merged.last_mut() {
+            let y_top = last.y.max(rect.y);
+            let y_bot = (last.y + last.height).min(rect.y + rect.height);
+            let overlap = (y_bot - y_top).max(0.0);
+            let min_h = last.height.min(rect.height).max(1.0);
+            if last.page == rect.page && overlap >= min_h * 0.45 {
+                let x0 = last.x.min(rect.x);
+                let y0 = last.y.min(rect.y);
+                let x1 = (last.x + last.width).max(rect.x + rect.width);
+                let y1 = (last.y + last.height).max(rect.y + rect.height);
+                last.x = x0;
+                last.y = y0;
+                last.width = x1 - x0;
+                last.height = y1 - y0;
+                continue;
+            }
+        }
+        merged.push(rect);
+    }
+    merged
 }
 
 struct ViewResult {
     target: PdfSyncTarget,
-    point: (f64, f64),
     boxed: bool,
 }
 
@@ -349,11 +446,7 @@ fn view_result(record: &str) -> Result<ViewResult, String> {
             false,
         ),
     };
-    Ok(ViewResult {
-        target,
-        point: (x, y),
-        boxed,
-    })
+    Ok(ViewResult { target, boxed })
 }
 
 struct Inputs {
@@ -542,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_synctex_view_output_and_picks_tightest_box() {
+    fn parses_synctex_view_output_and_keeps_all_wrapped_lines() {
         let output = "This is SyncTeX command line utility\n\
             SyncTeX result begin\n\
             Output:main.pdf\n\
@@ -550,9 +643,9 @@ mod tests {
             x:120.0\n\
             y:300.0\n\
             h:72.0\n\
-            v:310.0\n\
+            v:350.0\n\
             W:450.0\n\
-            H:200.0\n\
+            H:80.0\n\
             before:\n\
             Output:main.pdf\n\
             Page:2\n\
@@ -560,15 +653,32 @@ mod tests {
             y:300.0\n\
             h:100.0\n\
             v:305.0\n\
+            W:320.0\n\
+            H:12.0\n\
+            before:\n\
+            Output:main.pdf\n\
+            Page:2\n\
+            x:120.0\n\
+            y:318.0\n\
+            h:100.0\n\
+            v:320.0\n\
+            W:320.0\n\
+            H:12.0\n\
+            before:\n\
+            Output:main.pdf\n\
+            Page:2\n\
+            x:120.0\n\
+            y:334.0\n\
+            h:100.0\n\
+            v:335.0\n\
             W:180.0\n\
-            H:14.0\n\
+            H:12.0\n\
             SyncTeX result end\n";
-        let target = first_synctex_view_target(output, |_| Vec::new())
-            .unwrap()
-            .unwrap();
-        assert_eq!(target.page, 2);
-        assert!((target.width - 180.0).abs() < 0.01);
-        assert!((target.height - 14.0).abs() < 0.01);
+        let targets = all_synctex_view_targets(output, |_| Vec::new()).unwrap();
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].page, 2);
+        assert!((targets[0].width - 320.0).abs() < 0.01);
+        assert!((targets[2].width - 180.0).abs() < 0.01);
     }
 
     #[test]

@@ -3,10 +3,11 @@
 //! powered by `folio-latex-core` + optional `TexLab`.
 
 use folio_latex_core::completion::{self, CompletionKind};
+use folio_latex_core::diagnostics::localize_diagnostic_message;
 use folio_latex_core::index::ProjectIndex;
 use folio_latex_core::navigation;
 use folio_latex_core::texlab::TexlabPool;
-use folio_latex_core::{Diagnostic as CoreDiagnostic, DiagnosticLevel};
+use folio_latex_core::{Diagnostic as CoreDiagnostic, DiagnosticLevel, UiLang};
 use gpui_kit::{
     App, Context, Task, Window,
     component::{
@@ -33,6 +34,13 @@ pub(crate) struct LatexLspProvider {
     pub(crate) texlab: Arc<Mutex<TexlabPool>>,
 }
 
+fn current_ui_lang() -> UiLang {
+    match crate::i18n::locale() {
+        crate::i18n::Locale::ZhCn => UiLang::Zh,
+        crate::i18n::Locale::En => UiLang::En,
+    }
+}
+
 /// Attach LaTeX completion, hover, definition, and cross-file jump handlers to an `EditorState`.
 pub(crate) fn attach_latex_lsp(
     editor: &mut EditorState,
@@ -42,7 +50,7 @@ pub(crate) fn attach_latex_lsp(
     let provider_rc = Rc::new(provider);
     let lsp = editor.lsp_mut();
     lsp.completion_menu = CompletionMenuOptions {
-        max_width: px(420.),
+        max_width: px(380.),
     };
     lsp.completion_provider = Some(provider_rc.clone());
     lsp.hover_provider = Some(provider_rc.clone());
@@ -77,6 +85,7 @@ pub(crate) fn sync_editor_diagnostics(
     };
     set.reset(&rope);
 
+    let lang = current_ui_lang();
     let all = build_diagnostics.iter().chain(texlab_diagnostics.iter());
     for diag in all {
         let matches_file = diag
@@ -100,12 +109,59 @@ pub(crate) fn sync_editor_diagnostics(
             DiagnosticLevel::Warning => DiagnosticSeverity::Warning,
             DiagnosticLevel::Info => DiagnosticSeverity::Info,
         };
-        let mut kit_diag = KitDiagnostic::new(start..end, diag.message.clone());
+        let msg = localize_diagnostic_message(diag, lang);
+        let mut kit_diag = KitDiagnostic::new(start..end, msg);
         kit_diag.severity = severity;
         kit_diag.source = Some("LaTeX".into());
         set.push(kit_diag);
     }
     cx.notify();
+}
+
+fn build_native_completion_items(
+    source: &str,
+    rope: &Rope,
+    offset: usize,
+    idx: &ProjectIndex,
+    proj_files: &[String],
+    lang: UiLang,
+) -> Vec<lsp_types::CompletionItem> {
+    let native = completion::complete_at_localized(source, offset, idx, proj_files, lang);
+    native
+        .into_iter()
+        .map(|item| {
+            let start = rope.offset_to_position(item.replace_range.start);
+            let end = rope.offset_to_position(item.replace_range.end);
+            let kind = match item.kind {
+                CompletionKind::Citation => lsp_types::CompletionItemKind::REFERENCE,
+                CompletionKind::Reference => lsp_types::CompletionItemKind::VALUE,
+                CompletionKind::File => lsp_types::CompletionItemKind::FILE,
+                CompletionKind::Environment => lsp_types::CompletionItemKind::MODULE,
+                CompletionKind::Macro => lsp_types::CompletionItemKind::FUNCTION,
+                CompletionKind::Command => lsp_types::CompletionItemKind::KEYWORD,
+            };
+            // Keep `detail: None` because `gpui-kit`'s `CompletionMenuItem` renders `detail`
+            // in italic; surface the localized upright description via `documentation` instead.
+            let doc_md = item.documentation.or(item.detail);
+            lsp_types::CompletionItem {
+                label: item.label.clone(),
+                kind: Some(kind),
+                detail: None,
+                documentation: doc_md.map(|md| {
+                    lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
+                        kind: lsp_types::MarkupKind::Markdown,
+                        value: md,
+                    })
+                }),
+                sort_text: Some(format!("{}_{}", item.sort_rank, item.label)),
+                text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
+                    range: lsp_types::Range::new(start, end),
+                    new_text: item.insert_text,
+                })),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 impl CompletionProvider for LatexLspProvider {
@@ -118,73 +174,53 @@ impl CompletionProvider for LatexLspProvider {
         cx: &mut App,
     ) -> Task<gpui_kit::Result<lsp_types::CompletionResponse>> {
         let source = text.to_string();
-        let rope_copy = text.clone();
-        let index = self.index.clone();
-        let files = self.project_files.clone();
+        let lang = current_ui_lang();
+        let idx = self.index.read().map(|g| g.clone()).unwrap_or_default();
+        let proj_files = self
+            .project_files
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let mut out = build_native_completion_items(&source, text, offset, &idx, &proj_files, lang);
+
+        // When `texlab` is not installed (cached via `OnceLock`), return synchronously at 0ms
+        // so fast typing never loses completion responses to `document_revision` mismatches.
+        if !TexlabPool::available() {
+            return Task::ready(Ok(lsp_types::CompletionResponse::Array(out)));
+        }
+
         let root_lock = self.project_root.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
         let pos = text.offset_to_position(offset);
 
         cx.background_executor().spawn(async move {
-            let idx = index.read().map(|g| g.clone()).unwrap_or_default();
-            let proj_files = files.read().map(|g| g.clone()).unwrap_or_default();
-            let native = completion::complete_at(&source, offset, &idx, &proj_files);
-
-            let mut out: Vec<lsp_types::CompletionItem> = native
-                .into_iter()
-                .map(|item| {
-                    let start = rope_copy.offset_to_position(item.replace_range.start);
-                    let end = rope_copy.offset_to_position(item.replace_range.end);
-                    let kind = match item.kind {
-                        CompletionKind::Citation => lsp_types::CompletionItemKind::REFERENCE,
-                        CompletionKind::Reference => lsp_types::CompletionItemKind::VALUE,
-                        CompletionKind::File => lsp_types::CompletionItemKind::FILE,
-                        CompletionKind::Environment => lsp_types::CompletionItemKind::MODULE,
-                        CompletionKind::Macro => lsp_types::CompletionItemKind::FUNCTION,
-                        CompletionKind::Command => lsp_types::CompletionItemKind::KEYWORD,
-                    };
-                    lsp_types::CompletionItem {
-                        label: item.label.clone(),
-                        kind: Some(kind),
-                        detail: item.detail,
-                        documentation: item.documentation.map(|md| {
-                            lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
-                                kind: lsp_types::MarkupKind::Markdown,
-                                value: md,
-                            })
-                        }),
-                        sort_text: Some(format!("{}_{}", item.sort_rank, item.label)),
-                        text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
-                            range: lsp_types::Range::new(start, end),
-                            new_text: item.insert_text,
-                        })),
-                        ..Default::default()
-                    }
-                })
-                .collect();
-
-            // Merge TexLab completions if `texlab` is installed and available.
-            if TexlabPool::available() {
-                let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
-                if root.is_dir() {
-                    if let Ok(mut pool) = texlab.lock() {
-                        if let Ok(extra) =
-                            pool.completion(&root, &rel_path, &source, pos.line, pos.character)
-                        {
-                            for item in extra.into_iter().take(30) {
-                                if out.iter().any(|existing| existing.label == item.label) {
-                                    continue;
-                                }
-                                out.push(lsp_types::CompletionItem {
-                                    label: item.label.clone(),
-                                    detail: item.detail,
-                                    insert_text: item.insert_text,
-                                    sort_text: Some(format!("9_{}", item.label)),
-                                    kind: Some(lsp_types::CompletionItemKind::TEXT),
-                                    ..Default::default()
-                                });
+            let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
+            if root.is_dir() {
+                if let Ok(mut pool) = texlab.lock() {
+                    if let Ok(extra) =
+                        pool.completion(&root, &rel_path, &source, pos.line, pos.character)
+                    {
+                        for item in extra.into_iter().take(30) {
+                            if out.iter().any(|existing| existing.label == item.label) {
+                                continue;
                             }
+                            out.push(lsp_types::CompletionItem {
+                                label: item.label.clone(),
+                                detail: None,
+                                documentation: item.detail.map(|d| {
+                                    lsp_types::Documentation::MarkupContent(
+                                        lsp_types::MarkupContent {
+                                            kind: lsp_types::MarkupKind::Markdown,
+                                            value: d,
+                                        },
+                                    )
+                                }),
+                                insert_text: item.insert_text,
+                                sort_text: Some(format!("9_{}", item.label)),
+                                kind: Some(lsp_types::CompletionItemKind::TEXT),
+                                ..Default::default()
+                            });
                         }
                     }
                 }
@@ -209,16 +245,18 @@ impl HoverProvider for LatexLspProvider {
     ) -> Task<gpui_kit::Result<Option<lsp_types::Hover>>> {
         let source = text.to_string();
         let rope_copy = text.clone();
-        let index = self.index.clone();
         let root_lock = self.project_root.clone();
+        let index = self.index.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
         let pos = text.offset_to_position(offset);
+        let lang = current_ui_lang();
 
         cx.background_executor().spawn(async move {
             let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
             let idx = index.read().map(|g| g.clone()).unwrap_or_default();
-            if let Some(info) = navigation::hover_info(&root, &source, offset, &idx) {
+            if let Some(info) = navigation::hover_info_localized(&root, &source, offset, &idx, lang)
+            {
                 let start = rope_copy.offset_to_position(info.range.start);
                 let end = rope_copy.offset_to_position(info.range.end);
                 return Ok(Some(lsp_types::Hover {
@@ -245,6 +283,7 @@ impl HoverProvider for LatexLspProvider {
                     }
                 }
             }
+
             Ok(None)
         })
     }
@@ -260,8 +299,8 @@ impl DefinitionProvider for LatexLspProvider {
     ) -> Task<gpui_kit::Result<Vec<lsp_types::LocationLink>>> {
         let source = text.to_string();
         let rope_copy = text.clone();
-        let index = self.index.clone();
         let root_lock = self.project_root.clone();
+        let index = self.index.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
         let pos = text.offset_to_position(offset);
@@ -269,25 +308,16 @@ impl DefinitionProvider for LatexLspProvider {
         cx.background_executor().spawn(async move {
             let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
             let idx = index.read().map(|g| g.clone()).unwrap_or_default();
-            if let Some(def) =
+
+            if let Some(target) =
                 navigation::resolve_definition(&root, &rel_path, &source, offset, &idx)
             {
                 let origin = lsp_types::Range::new(
-                    rope_copy.offset_to_position(def.origin_range.start),
-                    rope_copy.offset_to_position(def.origin_range.end),
+                    rope_copy.offset_to_position(target.origin_range.start),
+                    rope_copy.offset_to_position(target.origin_range.end),
                 );
-                if let Ok(uri) = format!("folio-latex:///{}", def.path).parse::<lsp_types::Uri>() {
-                    let target_line = def.line.saturating_sub(1);
-                    let target_range = lsp_types::Range::new(
-                        Position::new(target_line, 0),
-                        Position::new(target_line, 0),
-                    );
-                    return Ok(vec![lsp_types::LocationLink {
-                        origin_selection_range: Some(origin),
-                        target_uri: uri,
-                        target_range,
-                        target_selection_range: target_range,
-                    }]);
+                if let Some(link) = make_location_link(&target.path, target.line, Some(origin)) {
+                    return Ok(vec![link]);
                 }
             }
 
@@ -296,20 +326,8 @@ impl DefinitionProvider for LatexLspProvider {
                     if let Ok(Some(loc)) =
                         pool.definition(&root, &rel_path, &source, pos.line, pos.character)
                     {
-                        if let Ok(uri) =
-                            format!("folio-latex:///{}", loc.path).parse::<lsp_types::Uri>()
-                        {
-                            let target_line = loc.line.saturating_sub(1);
-                            let target_range = lsp_types::Range::new(
-                                Position::new(target_line, 0),
-                                Position::new(target_line, 0),
-                            );
-                            return Ok(vec![lsp_types::LocationLink {
-                                origin_selection_range: None,
-                                target_uri: uri,
-                                target_range,
-                                target_selection_range: target_range,
-                            }]);
+                        if let Some(link) = make_location_link(&loc.path, loc.line, None) {
+                            return Ok(vec![link]);
                         }
                     }
                 }
@@ -318,4 +336,21 @@ impl DefinitionProvider for LatexLspProvider {
             Ok(Vec::new())
         })
     }
+}
+
+fn make_location_link(
+    rel_path: &str,
+    line_1based: u32,
+    origin: Option<lsp_types::Range>,
+) -> Option<lsp_types::LocationLink> {
+    let clean = rel_path.replace('\\', "/");
+    let uri: lsp_types::Uri = format!("folio-latex:///{clean}").parse().ok()?;
+    let line_0 = line_1based.saturating_sub(1);
+    let target_range = lsp_types::Range::new(Position::new(line_0, 0), Position::new(line_0, 0));
+    Some(lsp_types::LocationLink {
+        origin_selection_range: origin,
+        target_uri: uri,
+        target_range,
+        target_selection_range: target_range,
+    })
 }

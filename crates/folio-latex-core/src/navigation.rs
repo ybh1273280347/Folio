@@ -1,6 +1,7 @@
 //! Pure-Rust LaTeX symbol navigation: Go to Definition (F12 / Ctrl+Click),
 //! Hover cards, Find All References (Shift+F12), and Cross-File Safe Rename (F2).
 
+use crate::UiLang;
 use crate::index::{LabelKind, ProjectIndex};
 use crate::root::strip_tex_comment;
 use regex::Regex;
@@ -245,10 +246,28 @@ pub fn hover_info(
     offset: usize,
     index: &ProjectIndex,
 ) -> Option<HoverInfo> {
+    hover_info_localized(project_root, text, offset, index, UiLang::En)
+}
+
+/// Localized Markdown hover card info without italic styling.
+pub fn hover_info_localized(
+    project_root: &Path,
+    text: &str,
+    offset: usize,
+    index: &ProjectIndex,
+    lang: UiLang,
+) -> Option<HoverInfo> {
     match symbol_at_offset(text, offset)? {
         SymbolAtCursor::Citation { key, range } => {
             let cite = index.citations.iter().find(|c| c.key == key)?;
-            let mut md = format!("**{}**\n\n", if cite.title.is_empty() { &cite.key } else { &cite.title });
+            let mut md = format!(
+                "**{}**\n\n",
+                if cite.title.is_empty() {
+                    &cite.key
+                } else {
+                    &cite.title
+                }
+            );
             if !cite.authors.is_empty() {
                 md.push_str(&format!("{}\n\n", cite.authors));
             }
@@ -266,7 +285,7 @@ pub fn hover_info(
                 meta.push(format!("DOI:{doi}"));
             }
             if !meta.is_empty() {
-                md.push_str(&format!("_{}_\n\n", meta.join(" · ")));
+                md.push_str(&format!("{}\n\n", meta.join(" · ")));
             }
             md.push_str(&format!("`{}` ({}:{})", cite.key, cite.path, cite.line));
             Some(HoverInfo { range, markdown: md })
@@ -274,15 +293,18 @@ pub fn hover_info(
         SymbolAtCursor::LabelRef { label, range } | SymbolAtCursor::LabelDef { label, range } => {
             let def = index.labels.iter().find(|l| l.label == label)?;
             let kind = match def.kind {
-                LabelKind::Figure => "Figure",
-                LabelKind::Table => "Table",
-                LabelKind::Equation => "Equation",
-                LabelKind::Algorithm => "Algorithm",
-                LabelKind::Section => "Section",
-                LabelKind::Reference => "Label",
+                LabelKind::Figure => lang.pick("图", "Figure"),
+                LabelKind::Table => lang.pick("表", "Table"),
+                LabelKind::Equation => lang.pick("公式", "Equation"),
+                LabelKind::Algorithm => lang.pick("算法", "Algorithm"),
+                LabelKind::Section => lang.pick("章节", "Section"),
+                LabelKind::Reference => lang.pick("标签", "Label"),
             };
             let number = match (&def.compiled_number, &def.compiled_page) {
-                (Some(n), Some(p)) => format!(" **{n}** · p.{p}"),
+                (Some(n), Some(p)) => match lang {
+                    UiLang::Zh => format!(" **{n}** · 第 {p} 页"),
+                    UiLang::En => format!(" **{n}** · p.{p}"),
+                },
                 (Some(n), None) => format!(" **{n}**"),
                 _ => String::new(),
             };
@@ -291,7 +313,7 @@ pub fn hover_info(
                 md.push_str(&format!("{}\n\n", def.title));
             }
             if let Some(img) = &def.image_path {
-                md.push_str(&format!("Image: `{img}`\n\n"));
+                md.push_str(&format!("{}`{img}`\n\n", lang.pick("图片：", "Image: ")));
             }
             md.push_str(&format!("`{}:{}`", def.path, def.line));
             Some(HoverInfo { range, markdown: md })
@@ -299,16 +321,23 @@ pub fn hover_info(
         SymbolAtCursor::GraphicsFile { target, range } => {
             let resolved = resolve_graphics_target(project_root, &target, &index.graphics_paths);
             let md = match resolved {
-                Some(path) => format!("Figure file: `{path}`\n\n*Ctrl+Click or F12 to open*"),
-                None => format!("Figure `{target}` not found in project."),
+                Some(path) => match lang {
+                    UiLang::Zh => format!("插图文件：`{path}`\n\n按 F12 或 Ctrl+点击打开"),
+                    UiLang::En => format!("Figure file: `{path}`\n\nPress F12 or Ctrl+Click to open"),
+                },
+                None => match lang {
+                    UiLang::Zh => format!("未在项目中找到图片 `{target}`。"),
+                    UiLang::En => format!("Figure `{target}` not found in project."),
+                },
             };
             Some(HoverInfo { range, markdown: md })
         }
         SymbolAtCursor::InputFile { target, range } => {
-            Some(HoverInfo {
-                range,
-                markdown: format!("Included TeX source: `{target}`\n\n*Ctrl+Click or F12 to open*"),
-            })
+            let md = match lang {
+                UiLang::Zh => format!("引入的 TeX 源文件：`{target}`\n\n按 F12 或 Ctrl+点击跳转"),
+                UiLang::En => format!("Included TeX source: `{target}`\n\nPress F12 or Ctrl+Click to open"),
+            };
+            Some(HoverInfo { range, markdown: md })
         }
         SymbolAtCursor::MacroUse { name, range } => {
             let mac = index.macros.iter().find(|m| m.name == name)?;
@@ -317,8 +346,9 @@ pub fn hover_info(
             } else {
                 String::new()
             };
+            let label = lang.pick("自定义宏", "Macro");
             let md = format!(
-                "Macro `{}{args}`\n\n```latex\n{}\n```\n\n`{}:{}`",
+                "{label} `{}{args}`\n\n```latex\n{}\n```\n\n`{}:{}`",
                 mac.name, mac.body, mac.path, mac.line
             );
             Some(HoverInfo { range, markdown: md })

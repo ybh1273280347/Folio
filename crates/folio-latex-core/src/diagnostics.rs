@@ -5,7 +5,7 @@
 //! `rc_failure.rs`, Apache-2.0).
 
 use crate::tex_env::TexDistribution;
-use crate::{Diagnostic, DiagnosticLevel, LatexEngine};
+use crate::{Diagnostic, DiagnosticLevel, LatexEngine, UiLang};
 use regex::{Captures, Regex};
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -832,6 +832,127 @@ fn read_source_context(
         let _ = writeln!(out, "   {marker} {lineno:>4} | {content}");
     }
     Some(out)
+}
+
+/// Format a user-facing diagnostic message in the requested UI language.
+/// Preserves exact TeX commands, filenames, and citations while localizing explanations.
+pub fn localize_diagnostic_message(diag: &Diagnostic, lang: UiLang) -> String {
+    if lang == UiLang::En {
+        return diag.message.clone();
+    }
+    if let Some(code) = diag.code.as_deref() {
+        let param = |k: &str| diag.params.get(k).map(String::as_str).unwrap_or("");
+        match code {
+            CODE_TOOL_MISSING => {
+                let tool = param("tool");
+                if !tool.is_empty() {
+                    return format!("未找到 TeX 工具 `{tool}`，请检查 TeX Live / MiKTeX 安装及环境变量 PATH。");
+                }
+            }
+            CODE_CONFERENCE_STYLE_MISSING => {
+                let file = param("file");
+                let venue = param("venue");
+                return format!("缺少会议模板样式文件 `{file}`（{venue}），请将其放到项目目录中。");
+            }
+            CODE_DEPENDENCY_MISSING => {
+                let file = param("file");
+                if !file.is_empty() {
+                    return format!("缺少宏包或样式文件 `{file}`，请通过 TeX 包管理器安装或放入项目目录。");
+                }
+            }
+            CODE_PDFTEX_ONLY => {
+                let cmd = param("command");
+                let engine = diag
+                    .suggested_engine
+                    .map(LatexEngine::display_name)
+                    .unwrap_or("pdfLaTeX");
+                return format!("命令 `{cmd}` 仅支持 pdfTeX 引擎，建议切换至 {engine} 重新编译。");
+            }
+            CODE_NEEDS_UNICODE_ENGINE => {
+                let engine = diag
+                    .suggested_engine
+                    .map(LatexEngine::display_name)
+                    .unwrap_or("XeLaTeX");
+                return format!("当前文档包含中文或 Unicode 字体包，pdfLaTeX 无法直接编译，建议切换至 {engine}。");
+            }
+            CODE_CJK_GLYPHS_MISSING => {
+                let sample = param("sample");
+                if !sample.is_empty() {
+                    return format!("当前字体缺少中文/CJK 字形（例如 {sample}），建议引入 ctex 或使用 xeCJK 指定中文字体。");
+                }
+                return "当前字体缺少中文/CJK 字形，建议引入 ctex 或使用 xeCJK 指定中文字体。".into();
+            }
+            CODE_SHELL_ESCAPE_REQUIRED => {
+                return "需要启用 `-shell-escape`（如 minted / TikZ 外部化），点击下方按钮即可为本项目开启并重编。".into();
+            }
+            CODE_RC_FAILED => {
+                let file = param("file");
+                return format!("latexmk 配置文件 `{file}` 执行出错，请检查配置语法。");
+            }
+            CODE_STALE_BUILD => {
+                return "上次编译残留错误导致 latexmk 未重新执行，请尝试「清理缓存并重新编译」。".into();
+            }
+            CODE_BUILD_STALLED => {
+                return "编译疑似卡死（宏死循环或等待交互输入），已自动终止。".into();
+            }
+            CODE_DIAGNOSTICS_CAPPED => {
+                return "错误或警告过多，已截断显示；完整详情请切换至「原始日志」。".into();
+            }
+            _ => {}
+        }
+    }
+
+    // Translate common raw TeX / BibTeX diagnostic patterns into readable Chinese.
+    let msg = diag.message.trim();
+    if msg == "Undefined control sequence." {
+        return "未定义的控制序列（命令拼写错误或缺少对应宏包）。".into();
+    }
+    if msg.starts_with("Undefined control sequence") {
+        return msg.replacen("Undefined control sequence", "未定义的控制序列", 1);
+    }
+    if msg == "Missing $ inserted." {
+        return "缺少数学模式定界符 `$`（在正文中使用了数学符号或下划线 `_`）。".into();
+    }
+    if msg == "Emergency stop." {
+        return "编译因致命错误提前中止（Emergency stop）。".into();
+    }
+    if let Some(rest) = msg.strip_prefix("LaTeX Error: ") {
+        if rest.contains("not found.") {
+            return format!("LaTeX 错误：找不到文件 — {rest}");
+        }
+        if rest.starts_with("Environment ") && rest.ends_with(" undefined.") {
+            let env = rest
+                .trim_start_matches("Environment ")
+                .trim_end_matches(" undefined.");
+            return format!("未定义的环境 `{env}`（请检查拼写或是否缺少宏包）。");
+        }
+        if rest.starts_with("\\begin{") && rest.contains("ended by \\end{") {
+            return format!("环境闭合不匹配：{rest}");
+        }
+        return format!("LaTeX 错误：{rest}");
+    }
+    if msg.contains("Citation ") && msg.contains(" undefined") {
+        return format!("未定义的文献引用：{msg}");
+    }
+    if msg.contains("Reference ") && msg.contains(" undefined") {
+        return format!("未定义的交叉引用标签：{msg}");
+    }
+    if msg.contains("Multiply-defined labels") || msg.contains("multiply defined") {
+        return format!("存在重复定义的 \\label 标签：{msg}");
+    }
+    if msg.starts_with("Overfull \\hbox") {
+        return format!("水平排版溢出（可能超出栏宽）：{msg}");
+    }
+    if msg.starts_with("Underfull \\hbox") {
+        return format!("水平排版过松：{msg}");
+    }
+    if msg.starts_with("I was expecting") {
+        return format!("BibTeX 语法错误（缺少逗号或括号）：{msg}");
+    }
+    if msg.starts_with("Warning--") {
+        return format!("BibTeX 警告：{}", msg.trim_start_matches("Warning--"));
+    }
+    msg.to_string()
 }
 
 #[cfg(test)]

@@ -15,12 +15,18 @@ pub struct TexFoldRange {
     pub end_line: usize,
 }
 
-/// Math expression found around the cursor for live preview.
+/// Math expression found around the cursor for live preview and modal editing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MathAtCursor {
+    /// Cleaned math string ready for `latex-rust` rendering.
     pub latex: String,
+    /// Exact editable inner source text (between delimiters).
+    pub raw_content: String,
     pub display: bool,
+    /// Full byte range including delimiters (`$...$`, `\[...\]`, `\begin{...}...\end{...}`).
     pub range: Range<usize>,
+    /// Inner byte range inside delimiters that should be replaced on edit apply.
+    pub content_range: Range<usize>,
 }
 
 /// Matching `\begin{name}...\end{name}` environment enclosing a cursor position.
@@ -204,8 +210,11 @@ pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
     if let Some(env_math) = math_env_at(slice, local_cursor) {
         return Some(MathAtCursor {
             latex: env_math.latex,
+            raw_content: env_math.raw_content,
             display: true,
             range: (env_math.range.start + win_start)..(env_math.range.end + win_start),
+            content_range: (env_math.content_range.start + win_start)
+                ..(env_math.content_range.end + win_start),
         });
     }
 
@@ -231,12 +240,16 @@ pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
                     let content_end = content_start + rel_end;
                     let full_end = content_end + 2;
                     if local_cursor >= i && local_cursor <= full_end {
-                        let inner = slice[content_start..content_end].trim();
+                        let raw_inner = &slice[content_start..content_end];
+                        let inner = raw_inner.trim();
                         if !inner.is_empty() {
                             return Some(MathAtCursor {
                                 latex: inner.to_string(),
+                                raw_content: raw_inner.to_string(),
                                 display,
                                 range: (i + win_start)..(full_end + win_start),
+                                content_range: (content_start + win_start)
+                                    ..(content_end + win_start),
                             });
                         }
                     }
@@ -261,12 +274,15 @@ pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
                 let content_end = content_start + rel_end;
                 let full_end = content_end + close.len();
                 if local_cursor >= i && local_cursor <= full_end {
-                    let inner = slice[content_start..content_end].trim();
+                    let raw_inner = &slice[content_start..content_end];
+                    let inner = raw_inner.trim();
                     if !inner.is_empty() {
                         return Some(MathAtCursor {
                             latex: inner.to_string(),
+                            raw_content: raw_inner.to_string(),
                             display,
                             range: (i + win_start)..(full_end + win_start),
+                            content_range: (content_start + win_start)..(content_end + win_start),
                         });
                     }
                 }
@@ -313,14 +329,16 @@ fn math_env_at(slice: &str, cursor: usize) -> Option<MathAtCursor> {
         };
         let full_end = after_begin + rel_end + end_pat.len();
         if cursor >= whole.start() && cursor <= full_end {
-            // Strip `\label{...}` and `\tag{...}` lines if needed? Actually `latex-rust`
-            // supports `align`/`equation` natively! Keep the full environment or inner body.
+            let content_start = after_begin;
+            let content_end = after_begin + rel_end;
             let raw_block = &slice[whole.start()..full_end];
             let cleaned = strip_math_comments_and_labels(raw_block);
             best = Some(MathAtCursor {
                 latex: cleaned,
+                raw_content: slice[content_start..content_end].trim().to_string(),
                 display: true,
                 range: whole.start()..full_end,
+                content_range: content_start..content_end,
             });
         }
     }

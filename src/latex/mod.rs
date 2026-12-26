@@ -1,5 +1,5 @@
-//! Folio LaTeX editing intelligence, navigation panel, native `latex-rust` live
-//! math preview, and cross-file references/rename UI.
+//! Folio LaTeX editing intelligence, navigation drawer, native `latex-rust`
+//! hover math preview & modal formula editor, and cross-file references/rename UI.
 //!
 //! Pure-Rust logic lives in `folio-latex-core`. This module owns GPUI state and
 //! views and never depends on `crate::workspace`.
@@ -10,15 +10,18 @@ pub(crate) mod nav_panel;
 pub(crate) mod references;
 
 use crate::math_layout::MathLayout;
+use crate::ui::SharedSelectionIndicator;
 use folio_latex_core::editing::SmartEdit;
 use folio_latex_core::index::ProjectIndex;
 use folio_latex_core::navigation::ReferenceSearchResult;
 use folio_latex_core::texlab::TexlabPool;
 use gpui_kit::{
-    Context, Entity, Window,
+    Context, Entity, Pixels, Point, Window,
     component::input::{EditorState, FoldRange, InputState, RopeExt as _},
 };
 use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
@@ -30,6 +33,26 @@ pub(crate) enum LatexNavTab {
     Floats,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct MathHoverState {
+    pub(crate) file_path: String,
+    pub(crate) range: Range<usize>,
+    pub(crate) latex: String,
+    pub(crate) display: bool,
+    /// Anchor position in window coordinates.
+    pub(crate) anchor: Point<Pixels>,
+    /// Monotonic counter so `popover_enter` plays once per distinct hovered formula.
+    pub(crate) seq: usize,
+}
+
+pub(crate) struct LatexFormulaEditorState {
+    pub(crate) file_path: String,
+    pub(crate) content_range: Range<usize>,
+    pub(crate) display: bool,
+    pub(crate) editor: Entity<EditorState>,
+    pub(crate) last_good: Rc<RefCell<Option<Arc<MathLayout>>>>,
+}
+
 /// Shared per-project LaTeX intelligence state held by `Workspace` and shared
 /// read-only with `gpui-kit` LSP providers on open `.tex` editors.
 pub(crate) struct LatexSession {
@@ -37,11 +60,20 @@ pub(crate) struct LatexSession {
     pub(crate) index: Arc<RwLock<ProjectIndex>>,
     pub(crate) project_files: Arc<RwLock<Vec<String>>>,
     pub(crate) texlab: Arc<Mutex<TexlabPool>>,
-    /// Whether the left navigation panel (Outline / Floats) is open for `.tex` tabs.
+    /// Whether the left navigation drawer (Outline / Floats) is open for `.tex` tabs.
     pub(crate) nav_open: bool,
     pub(crate) nav_tab: LatexNavTab,
-    /// Last-good `MathLayout` cache for flicker-free live math preview.
+    pub(crate) nav_width: f32,
+    pub(crate) nav_drag: Option<(f32, f32)>,
+    pub(crate) nav_tab_selection: SharedSelectionIndicator<LatexNavTab>,
+    pub(crate) collapsed_outline: BTreeSet<usize>,
+    /// Active mouse-hover math preview popover (does not trigger on keyboard cursor motion).
+    pub(crate) math_hover: Option<MathHoverState>,
+    pub(crate) math_hover_seq: usize,
+    /// Last-good `MathLayout` cache for flicker-free hover math preview.
     pub(crate) math_last_good: Rc<RefCell<Option<Arc<MathLayout>>>>,
+    /// Active Markdown-style modal formula editor opened by double-clicking a formula.
+    pub(crate) math_editor: Option<LatexFormulaEditorState>,
     /// Active Find All References (Shift+F12) drawer payload.
     pub(crate) references: Option<ReferenceSearchResult>,
     /// Active Cross-File Rename (F2) inline dialog state.
@@ -66,7 +98,14 @@ impl Default for LatexSession {
             texlab: Arc::new(Mutex::new(TexlabPool::default())),
             nav_open: false,
             nav_tab: LatexNavTab::Outline,
+            nav_width: nav_panel::NAV_PANEL_DEFAULT_WIDTH,
+            nav_drag: None,
+            nav_tab_selection: SharedSelectionIndicator::default(),
+            collapsed_outline: BTreeSet::new(),
+            math_hover: None,
+            math_hover_seq: 0,
             math_last_good: Rc::new(RefCell::new(None)),
+            math_editor: None,
             references: None,
             rename: None,
         }
@@ -87,6 +126,9 @@ impl LatexSession {
         if let Ok(mut pool) = self.texlab.lock() {
             pool.shutdown();
         }
+        self.collapsed_outline.clear();
+        self.math_hover = None;
+        self.math_editor = None;
         self.references = None;
         self.rename = None;
     }
@@ -109,6 +151,10 @@ impl LatexSession {
 
     pub(crate) fn toggle_nav(&mut self) {
         self.nav_open = !self.nav_open;
+    }
+
+    pub(crate) fn dismiss_math_hover(&mut self) -> bool {
+        self.math_hover.take().is_some()
     }
 }
 

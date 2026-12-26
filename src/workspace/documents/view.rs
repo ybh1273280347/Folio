@@ -1867,16 +1867,52 @@ impl Workspace {
                 }
                 content = content.child(slot);
             } else if files::is_tex(Path::new(&self.documents.active)) {
-                let editor_surface = self.render_code_editor_surface(
-                    SharedString::from("code-editor-surface"),
-                    &document.editor,
-                    document,
-                    Some("editor-zoom-hud"),
-                    cx,
-                );
-                let live_math = self.render_latex_live_math(&document.editor, window, cx);
+                let active_path = self.documents.active.clone();
+                let hover_path = active_path.clone();
+                let hover_editor = document.editor.clone();
+                let dbl_path = active_path.clone();
+                let dbl_editor = document.editor.clone();
+                let editor_surface = div()
+                    .id("latex-editor-surface-host")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _, cx| {
+                        app.latex_handle_editor_mouse_move(&hover_path, &hover_editor, ev.position, cx);
+                    }))
+                    .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                        if !*hovered && app.latex.dismiss_math_hover() {
+                            cx.notify();
+                        }
+                    }))
+                    .capture_any_mouse_down(cx.listener(
+                        move |app, ev: &MouseDownEvent, window, cx| {
+                            if ev.button == MouseButton::Left && ev.click_count == 2
+                                && app.latex_try_open_formula_modal_at(
+                                    &dbl_path,
+                                    &dbl_editor,
+                                    ev.position,
+                                    window,
+                                    cx,
+                                )
+                            {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .child(self.render_code_editor_surface(
+                        SharedString::from("code-editor-surface"),
+                        &document.editor,
+                        document,
+                        Some("editor-zoom-hud"),
+                        cx,
+                    ));
+                let math_hover = self.render_latex_math_hover(window, cx);
                 let rename_bar = self.render_latex_rename_bar(cx);
                 let refs_drawer = self.render_latex_references_drawer(window, cx);
+                let (nav_drawer, nav_resize) = self.render_latex_nav_drawer(window, cx);
                 let main_col = div()
                     .relative()
                     .flex_1()
@@ -1893,21 +1929,43 @@ impl Workspace {
                             .min_h_0()
                             .flex()
                             .child(editor_surface)
-                            .when_some(live_math, |el, card| el.child(card))
+                            .when_some(math_hover, |el, popover| el.child(popover))
                             .when_some(rename_bar, |el, bar| el.child(bar)),
                     )
                     .when_some(refs_drawer, |col, drawer| col.child(drawer));
                 content = content.child(
                     div()
+                        .id("latex-editor-split-host")
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
                         .flex()
                         .flex_row()
                         .overflow_hidden()
-                        .when(self.latex.nav_open, |row| {
-                            row.child(self.render_latex_nav_panel(window, cx))
-                        })
+                        .on_drag_move(cx.listener(
+                            |app, ev: &DragMoveEvent<crate::latex::nav_panel::LatexNavResizeDrag>, _, cx| {
+                                if let Some((start_x, start_w)) = app.latex.nav_drag {
+                                    let delta = f32::from(ev.event.position.x) - start_x;
+                                    let next = (start_w + delta).clamp(
+                                        crate::latex::nav_panel::NAV_PANEL_MIN_WIDTH,
+                                        crate::latex::nav_panel::NAV_PANEL_MAX_WIDTH,
+                                    );
+                                    if (app.latex.nav_width - next).abs() >= 1.0 {
+                                        app.latex.nav_width = next;
+                                        app.latex.nav_tab_selection.reset();
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, _| {
+                                app.latex.nav_drag = None;
+                            }),
+                        )
+                        .when_some(nav_drawer, |row, drawer| row.child(drawer))
+                        .when_some(nav_resize, |row, handle| row.child(handle))
                         .child(main_col),
                 );
             } else {

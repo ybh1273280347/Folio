@@ -1,23 +1,28 @@
 //! Workspace coordination for LaTeX indexing, LSP attachment, inline diagnostics,
-//! Find All References, Cross-File Safe Rename, and formatting/editing shortcuts.
+//! Find All References, Cross-File Safe Rename, animated Nav Drawer,
+//! Hover Math Preview Popover, and Double-Click Formula Editor Modal.
 
 use super::{
-    LatexBold, LatexEmph, LatexFindReferences, LatexInlineMath, LatexRenameSymbol, Workspace,
+    Compile, Dismiss, LatexBold, LatexEmph, LatexFindReferences, LatexInlineMath,
+    LatexRenameSymbol, Workspace,
 };
 use crate::files;
 use crate::latex::{
-    LatexNavTab, RenameDialogState,
+    LatexFormulaEditorState, LatexNavTab, MathHoverState, RenameDialogState,
     lsp::{LatexLspProvider, attach_latex_lsp, sync_editor_diagnostics},
-    math_preview::render_live_math_card,
-    nav_panel::{self, NavPanelCallbacks},
+    math_preview,
+    nav_panel::{self, NavDrawerParams, NavPanelCallbacks},
     references,
 };
 use crate::storage;
 use folio_latex_core::navigation::{RenameableKind, SymbolAtCursor};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, Window,
-    component::input::{EditorState, InputEvent, InputState},
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, Point, Styled as _, Window,
+    component::input::{EditorState, InputEvent, InputHitArea, InputState},
+    div,
 };
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -158,6 +163,162 @@ impl Workspace {
         self.documents.open_buffers_snapshot()
     }
 
+    /// Hovering the mouse over a math expression in `.tex` opens Folio's native hover preview
+    /// popover; normal keyboard cursor movement never triggers it.
+    pub(super) fn latex_handle_editor_mouse_move(
+        &mut self,
+        path: &str,
+        editor: &Entity<EditorState>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.latex.math_editor.is_some() || self.latex.rename.is_some() {
+            if self.latex.dismiss_math_hover() {
+                cx.notify();
+            }
+            return;
+        }
+        let found = {
+            let ed = editor.read(cx);
+            let Some(hit) = ed.hit_test(position) else {
+                if self.latex.dismiss_math_hover() {
+                    cx.notify();
+                }
+                return;
+            };
+            let InputHitArea::Text { offset, .. } = hit.area else {
+                if self.latex.dismiss_math_hover() {
+                    cx.notify();
+                }
+                return;
+            };
+            let text = ed.value().to_string();
+            folio_latex_core::editing::math_at_cursor(&text, offset)
+        };
+
+        if let Some(math) = found {
+            let same_formula = self.latex.math_hover.as_ref().is_some_and(|cur| {
+                cur.file_path == path && cur.range == math.range && cur.latex == math.latex
+            });
+            if !same_formula {
+                self.latex.math_hover_seq = self.latex.math_hover_seq.wrapping_add(1);
+                self.latex.math_hover = Some(MathHoverState {
+                    file_path: path.to_owned(),
+                    range: math.range,
+                    latex: math.latex,
+                    display: math.display,
+                    anchor: position,
+                    seq: self.latex.math_hover_seq,
+                });
+                cx.notify();
+            }
+        } else if self.latex.dismiss_math_hover() {
+            cx.notify();
+        }
+    }
+
+    /// Double-clicking inside a `.tex` math expression opens the Markdown-style Formula Editor Modal.
+    pub(super) fn latex_try_open_formula_modal_at(
+        &mut self,
+        path: &str,
+        editor: &Entity<EditorState>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = {
+            let ed = editor.read(cx);
+            let Some(hit) = ed.hit_test(position) else {
+                return false;
+            };
+            let InputHitArea::Text { offset, .. } = hit.area else {
+                return false;
+            };
+            let text = ed.value().to_string();
+            folio_latex_core::editing::math_at_cursor(&text, offset)
+        };
+        let Some(math) = found else {
+            return false;
+        };
+
+        self.latex.math_hover = None;
+        let modal_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("latex")
+                .line_number(false)
+                .default_value(math.raw_content)
+        });
+        modal_editor.update(cx, |ed, cx| ed.focus(window, cx));
+        self.latex.math_editor = Some(LatexFormulaEditorState {
+            file_path: path.to_owned(),
+            content_range: math.content_range,
+            display: math.display,
+            editor: modal_editor,
+            last_good: Rc::new(RefCell::new(None)),
+        });
+        cx.notify();
+        true
+    }
+
+    pub(super) fn latex_apply_formula_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.latex.math_editor.take() else {
+            return;
+        };
+        let new_inner = session.editor.read(cx).value().to_string();
+        if let Some(editor) = self.documents.open_editor(&session.file_path).cloned() {
+            let current = editor.read(cx).value().to_string();
+            if session.content_range.end <= current.len()
+                && current.is_char_boundary(session.content_range.start)
+                && current.is_char_boundary(session.content_range.end)
+            {
+                // Preserve leading/trailing newlines inside display math environments cleanly.
+                let original_slice = &current[session.content_range.clone()];
+                let replacement = if original_slice.starts_with('\n') && original_slice.ends_with('\n')
+                {
+                    let trimmed = new_inner.trim();
+                    format!("\n{trimmed}\n")
+                } else {
+                    new_inner
+                };
+                let mut updated = String::with_capacity(current.len() + replacement.len());
+                updated.push_str(&current[..session.content_range.start]);
+                updated.push_str(&replacement);
+                updated.push_str(&current[session.content_range.end..]);
+
+                editor.update(cx, |ed, cx| {
+                    ed.set_value(&updated, window, cx);
+                    crate::latex::sync_editor_folds(ed, cx);
+                    ed.focus(window, cx);
+                });
+                self.edit_document(&session.file_path, updated.clone(), cx);
+                if let Some(reading_ed) = self.documents.reading_editor(&session.file_path).cloned()
+                {
+                    reading_ed.update(cx, |ed, cx| ed.set_value(&updated, window, cx));
+                }
+            } else {
+                editor.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn latex_cancel_formula_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.latex.math_editor.take() {
+            if let Some(editor) = self.documents.open_editor(&session.file_path).cloned() {
+                editor.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn latex_find_references(
         &mut self,
         _: &LatexFindReferences,
@@ -211,15 +372,18 @@ impl Workspace {
         };
         let (original, kind_label) = match folio_latex_core::navigation::symbol_at_offset(&text, offset) {
             Some(SymbolAtCursor::LabelDef { label, .. } | SymbolAtCursor::LabelRef { label, .. }) => {
-                (label, "Label")
+                (label, crate::i18n::media::LATEX_KIND_LABEL.get())
             }
-            Some(SymbolAtCursor::Citation { key, .. }) => (key, "Citation"),
+            Some(SymbolAtCursor::Citation { key, .. }) => {
+                (key, crate::i18n::media::LATEX_KIND_CITATION.get())
+            }
             _ => {
                 self.report(crate::i18n::media::LATEX_FIND_REFS_NONE.get(), cx);
                 return;
             }
         };
 
+        self.latex.math_hover = None;
         let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
         cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -393,11 +557,11 @@ impl Workspace {
         true
     }
 
-    pub(super) fn render_latex_nav_panel(
+    pub(super) fn render_latex_nav_drawer(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
         let index = self.latex.snapshot_index();
         let active_file = self.documents.active().to_owned();
         let active_line = self
@@ -406,18 +570,36 @@ impl Workspace {
             .unwrap_or(1);
 
         let app_tab = cx.entity();
+        let app_fold = cx.entity();
         let app_jump = cx.entity();
         let app_ref = cx.entity();
+        let app_drag = cx.entity();
 
-        nav_panel::render(
-            &index,
-            &active_file,
-            active_line,
-            self.latex.nav_tab,
+        nav_panel::render_drawer(
+            NavDrawerParams {
+                open: self.latex.nav_open,
+                width: self.latex.nav_width,
+                index: &index,
+                active_file: &active_file,
+                active_line,
+                tab: self.latex.nav_tab,
+                tab_selection: self.latex.nav_tab_selection.clone(),
+                collapsed: &self.latex.collapsed_outline,
+            },
             NavPanelCallbacks {
                 on_select_tab: Rc::new(move |tab: LatexNavTab, _, cx| {
                     app_tab.update(cx, |app, cx| {
-                        app.latex.nav_tab = tab;
+                        if app.latex.nav_tab != tab {
+                            app.latex.nav_tab = tab;
+                            cx.notify();
+                        }
+                    });
+                }),
+                on_toggle_fold: Rc::new(move |idx: usize, _, cx| {
+                    app_fold.update(cx, |app, cx| {
+                        if !app.latex.collapsed_outline.remove(&idx) {
+                            app.latex.collapsed_outline.insert(idx);
+                        }
                         cx.notify();
                     });
                 }),
@@ -431,26 +613,67 @@ impl Workspace {
                         app.latex_insert_ref(&label, window, cx);
                     });
                 }),
+                on_start_drag: Rc::new(move |start_x: f32, _, cx| {
+                    app_drag.update(cx, |app, _| {
+                        app.latex.nav_drag = Some((start_x, app.latex.nav_width));
+                    });
+                }),
             },
             window,
             cx,
         )
     }
 
-    pub(super) fn render_latex_live_math(
+    pub(super) fn render_latex_math_hover(
         &self,
-        editor: &Entity<EditorState>,
-        window: &Window,
-        cx: &gpui_kit::App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let hover = self.latex.math_hover.as_ref()?;
+        if hover.file_path != self.documents.active() || self.latex.math_editor.is_some() {
+            return None;
+        }
         let index = self.latex.snapshot_index();
-        render_live_math_card(
-            editor,
+        math_preview::render_hover_math_popover(
+            hover,
             &self.math,
             &index.macros,
             &self.latex.math_last_good,
             window,
             cx,
+        )
+    }
+
+    pub(super) fn render_latex_formula_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.latex.math_editor.as_ref()?;
+        let index = self.latex.snapshot_index();
+        let app_apply = cx.entity();
+        let app_cancel = cx.entity();
+        let modal = math_preview::render_formula_editor_modal(
+            session,
+            &self.math,
+            &index.macros,
+            Rc::new(move |window, cx| {
+                app_apply.update(cx, |app, cx| app.latex_apply_formula_editor(window, cx));
+            }),
+            Rc::new(move |window, cx| {
+                app_cancel.update(cx, |app, cx| app.latex_cancel_formula_editor(window, cx));
+            }),
+            cx,
+        );
+        Some(
+            div()
+                .size_full()
+                .capture_action(cx.listener(|app, _: &Compile, window, cx| {
+                    app.latex_apply_formula_editor(window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|app, _: &Dismiss, window, cx| {
+                    app.latex_cancel_formula_editor(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(modal)
+                .into_any_element(),
         )
     }
 

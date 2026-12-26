@@ -3,7 +3,7 @@
 mod log;
 
 use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, model::Engine, pdf::PdfPane};
-use crate::ui::{FolioTooltipExt as _, RADIUS, SPACING, with_folio_tooltip};
+use crate::ui::{RADIUS, SPACING, SharedSelectionIndicator, with_folio_tooltip};
 use folio_latex_core::Diagnostic;
 use folio_latex_core::synctex::SyncTexContext;
 use gpui_kit::{
@@ -65,6 +65,9 @@ pub(super) struct Build {
     last_engine: Option<Engine>,
     last_main_file: Option<String>,
     show_raw_log: bool,
+    log_copied_gen: u64,
+    log_copied: bool,
+    log_tab_selection: SharedSelectionIndicator<bool>,
     source_version: u64,
     // A failed or cancelled job leaves the last successful artifact visible.
     preview: Option<Entity<PdfPane>>,
@@ -87,6 +90,9 @@ impl Default for Build {
             last_engine: None,
             last_main_file: None,
             show_raw_log: false,
+            log_copied_gen: 0,
+            log_copied: false,
+            log_tab_selection: SharedSelectionIndicator::default(),
             source_version: 0,
             preview: None,
             panels: BuildPanelVisibility::default(),
@@ -282,7 +288,7 @@ impl Build {
         &self.target
     }
 
-    pub(super) fn status_label(&self, source_version: u64) -> String {
+    pub(super) fn status_label(&self, _source_version: u64) -> String {
         let seconds = self.duration.as_secs_f32();
         if self.is_running() {
             let status = if self.is_cancelling() {
@@ -293,20 +299,6 @@ impl Build {
             return format!("{status} · {seconds:.1}s");
         }
         match self.status {
-            BuildStatus::Idle => String::new(),
-            BuildStatus::Success => {
-                let mut parts = format!("✓ {seconds:.1}s");
-                if let Some(pages) = self.pages_written {
-                    parts.push_str(&format!(" · {pages}p"));
-                }
-                if let Some(venue) = &self.conference_template {
-                    parts.push_str(&format!(" · {venue}"));
-                }
-                if source_version != self.source_version {
-                    parts.push_str(crate::i18n::workspace::STATUS_NEEDS_REBUILD.get());
-                }
-                parts
-            }
             BuildStatus::Failed => {
                 let errors = self
                     .diagnostics
@@ -314,16 +306,52 @@ impl Build {
                     .filter(|d| d.level == folio_latex_core::DiagnosticLevel::Error)
                     .count();
                 if errors > 0 {
-                    format!(
-                        "{} · {errors}E",
-                        crate::i18n::workspace::status_failed_secs(seconds)
-                    )
+                    match crate::i18n::locale() {
+                        crate::i18n::Locale::ZhCn => format!("{errors} 个错误"),
+                        crate::i18n::Locale::En => format!("{errors}E"),
+                    }
                 } else {
                     crate::i18n::workspace::status_failed_secs(seconds)
                 }
             }
-            BuildStatus::Cancelled => crate::i18n::workspace::status_cancelled_secs(seconds),
+            BuildStatus::Idle | BuildStatus::Success | BuildStatus::Cancelled => String::new(),
         }
+    }
+
+    pub(super) fn compile_tooltip(&self, target: &str, source_version: u64) -> String {
+        let base = crate::i18n::workspace::tooltip_compile_target(target);
+        if self.status == BuildStatus::Cancelled {
+            return format!(
+                "{base} ({})",
+                crate::i18n::workspace::status_cancelled_secs(self.duration.as_secs_f32())
+            );
+        }
+        if self.status != BuildStatus::Success {
+            return base;
+        }
+        let seconds = self.duration.as_secs_f32();
+        let mut details = vec![format!("✓ {seconds:.1}s")];
+        if let Some(pages) = self.pages_written {
+            details.push(match crate::i18n::locale() {
+                crate::i18n::Locale::ZhCn => format!("{pages} 页"),
+                crate::i18n::Locale::En => format!("{pages}p"),
+            });
+        }
+        if let Some(venue) = &self.conference_template {
+            details.push(venue.clone());
+        }
+        if let Some(engine) = self.last_engine {
+            details.push(engine.display_name().to_string());
+        }
+        if source_version != self.source_version {
+            details.push(
+                crate::i18n::workspace::STATUS_NEEDS_REBUILD
+                    .get()
+                    .trim_start_matches(" · ")
+                    .to_string(),
+            );
+        }
+        format!("{base} ({})", details.join(" · "))
     }
 
     pub(super) fn reset_workspace(&mut self, window: &mut Window, cx: &mut App) {
@@ -453,19 +481,15 @@ impl Workspace {
                         .child(preview_tab(crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()))
                         .child(div().flex_1())
                         .when(self.build.synctex().is_some(), |bar| {
-                            bar.child(
-                                button(
-                                    "synctex-forward-btn",
-                                    "SyncTeX",
-                                )
-                                .folio_tooltip(
-                                    "build-preview-bar",
-                                    crate::i18n::workspace::ACTION_SYNCTEX_FORWARD.get(),
-                                )
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.synctex_forward(&SyncTexForward, window, cx)
-                                })),
-                            )
+                            bar.child(with_folio_tooltip(
+                                "synctex-forward-tip",
+                                "build-preview-bar",
+                                crate::i18n::workspace::ACTION_SYNCTEX_FORWARD.get(),
+                                crate::ui::control("synctex-forward-btn", IconName::CircleDot)
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.synctex_forward(&SyncTexForward, window, cx)
+                                    })),
+                            ))
                         })
                         .child(
                             button(
@@ -558,6 +582,7 @@ impl Workspace {
         let app_open = app.clone();
         let app_engine = app.clone();
         let app_escape = app.clone();
+        let app_copy = app.clone();
 
         log::panel(
             log::LogPanelData {
@@ -565,6 +590,8 @@ impl Workspace {
                 diagnostics: self.build.diagnostics.clone(),
                 clipboard_context,
                 show_raw_log: self.build.show_raw_log,
+                copied_recently: self.build.log_copied,
+                tab_selection: self.build.log_tab_selection.clone(),
             },
             log::LogPanelCallbacks {
                 on_close: Rc::new(move |_, _, cx| {
@@ -576,6 +603,27 @@ impl Workspace {
                 on_select_raw: Rc::new(move |raw, _, cx| {
                     app_raw.update(cx, |app, cx| {
                         app.build.show_raw_log = raw;
+                        cx.notify();
+                    });
+                }),
+                on_copy: Rc::new(move |payload, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(payload));
+                    app_copy.update(cx, |app, cx| {
+                        app.build.log_copied = true;
+                        app.build.log_copied_gen = app.build.log_copied_gen.wrapping_add(1);
+                        let token = app.build.log_copied_gen;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(1200))
+                                .await;
+                            let _ = this.update(cx, |app, cx| {
+                                if app.build.log_copied_gen == token {
+                                    app.build.log_copied = false;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
                         cx.notify();
                     });
                 }),
@@ -635,7 +683,7 @@ impl Workspace {
             self.report(crate::i18n::workspace::ERR_SYNCTEX_NOT_READY.get(), cx);
             return;
         };
-        let Some((active_path, line, col)) = self.active_text_cursor(cx) else {
+        let Some((active_path, start_line, end_line, col)) = self.active_text_line_range(cx) else {
             return;
         };
         let rel_path = if self.projects.directory().is_some() {
@@ -646,24 +694,29 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or(active_path)
         };
-        match folio_latex_core::synctex::forward_search(&ctx, &rel_path, line, col) {
-            Ok(Some(target)) => {
+        match folio_latex_core::synctex::forward_search_lines(
+            &ctx,
+            &rel_path,
+            start_line,
+            end_line,
+            col,
+        ) {
+            Ok(targets) if !targets.is_empty() => {
+                let page = targets[0].page as usize;
+                let rects: Vec<(f64, f64, f64, f64)> = targets
+                    .into_iter()
+                    .filter(|t| t.page as usize == page)
+                    .map(|t| (t.x, t.y, t.width, t.height))
+                    .collect();
                 self.build.panels.preview = true;
                 if let Some(preview) = &self.build.preview {
                     preview.update(cx, |pane, cx| {
-                        pane.flash_synctex(
-                            target.page as usize,
-                            target.x,
-                            target.y,
-                            target.width,
-                            target.height,
-                            cx,
-                        );
+                        pane.flash_synctex_rects(page, rects, cx);
                     });
                 }
                 cx.notify();
             }
-            Ok(None) => self.report(crate::i18n::workspace::ERR_SYNCTEX_NO_MATCH.get(), cx),
+            Ok(_) => self.report(crate::i18n::workspace::ERR_SYNCTEX_NO_MATCH.get(), cx),
             Err(err) => self.report(err, cx),
         }
     }

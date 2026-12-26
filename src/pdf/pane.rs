@@ -68,7 +68,7 @@ pub struct PdfPane {
     annotations_drawer_width: f32,
     annotations_drawer_drag: Option<(f32, f32)>,
     pending_jump_page: Option<usize>,
-    pending_synctex: Option<(usize, f64, f64, f64, f64)>,
+    pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
     _math: Entity<MathRenderer>,
     md_extensions: MarkdownExtensions,
@@ -204,19 +204,16 @@ impl PdfPane {
         }
     }
 
-    pub fn flash_synctex(
+    pub fn flash_synctex_rects(
         &mut self,
         page_1based: usize,
-        x_pt: f64,
-        y_pt: f64,
-        w_pt: f64,
-        h_pt: f64,
+        rects_pt: Vec<(f64, f64, f64, f64)>,
         cx: &mut Context<Self>,
     ) {
         if let Some(view) = &self.view {
-            view.update(cx, |v, cx| v.flash_synctex_rect(page_1based, x_pt, y_pt, w_pt, h_pt, cx));
+            view.update(cx, |v, cx| v.flash_synctex_rects(page_1based, rects_pt, cx));
         } else {
-            self.pending_synctex = Some((page_1based, x_pt, y_pt, w_pt, h_pt));
+            self.pending_synctex = Some((page_1based, rects_pt));
         }
     }
 
@@ -447,8 +444,8 @@ impl PdfPane {
             if let Some(page) = pending_jump {
                 v.flash_to_page(page, cx);
             }
-            if let Some((page, x, y, w, h)) = pending_synctex {
-                v.flash_synctex_rect(page, x, y, w, h, cx);
+            if let Some((page, rects)) = pending_synctex {
+                v.flash_synctex_rects(page, rects, cx);
             }
         });
         self.view_subscription = Some(cx.subscribe_in(

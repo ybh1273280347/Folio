@@ -19,8 +19,8 @@ pub(crate) fn render_references_drawer(
         .read(cx)
         .clone();
     let kind_label = match result.kind {
-        RenameableKind::Label => "Label",
-        RenameableKind::CitationKey => "Citation",
+        RenameableKind::Label => crate::i18n::media::LATEX_KIND_LABEL.get(),
+        RenameableKind::CitationKey => crate::i18n::media::LATEX_KIND_CITATION.get(),
     };
 
     let mut rows = div().flex().flex_col().gap(px(2.));
@@ -57,7 +57,11 @@ pub(crate) fn render_references_drawer(
                         } else {
                             gpui_kit::rgb(palette.surface).into()
                         })
-                        .child(if occ.is_definition { "DEF" } else { "REF" }),
+                        .child(if occ.is_definition {
+                            crate::i18n::media::LATEX_REF_DEF.get()
+                        } else {
+                            crate::i18n::media::LATEX_REF_USE.get()
+                        }),
                 )
                 .child(
                     div()
@@ -91,11 +95,12 @@ pub(crate) fn render_references_drawer(
         .border_color(gpui_kit::rgb(palette.divider))
         .child(
             div()
+                .h(px(crate::ui::PANE_HEADER_HEIGHT))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .px(SPACING.inset)
-                .py(SPACING.stack_tight)
                 .border_b_1()
                 .border_color(gpui_kit::rgb(palette.divider))
                 .child(

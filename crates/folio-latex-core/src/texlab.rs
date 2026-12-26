@@ -9,11 +9,12 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(1200);
+static TEXLAB_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct TexlabCompletion {
@@ -36,7 +37,7 @@ pub struct TexlabPool {
 
 impl TexlabPool {
     pub fn available() -> bool {
-        tex_env::available("texlab")
+        *TEXLAB_AVAILABLE.get_or_init(|| tex_env::available("texlab"))
     }
 
     pub fn shutdown(&mut self) {

@@ -176,6 +176,12 @@ pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
     push_key(&mut bindings, "ctrl-i".into(), LatexEmph, Some("Input"));
     push_key(
         &mut bindings,
+        "ctrl-space".into(),
+        gpui_kit::component::input::ShowCompletions,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
         settings.key_for("toggle_sidebar"),
         ToggleSidebar,
         None,

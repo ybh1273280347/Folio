@@ -1,14 +1,17 @@
 //! Foreground build diagnostics & raw log panel in Folio's native visual style.
 
 use crate::model::Engine;
-use crate::ui::{RADIUS, SPACING};
-use folio_latex_core::{Diagnostic, DiagnosticLevel};
-use gpui_kit::{assets::IconName, base::StyledExt, component::text::TextView, prelude::FluentBuilder, *};
+use crate::ui::{RADIUS, SPACING, SharedSelectionIndicator, with_folio_tooltip};
+use folio_latex_core::{Diagnostic, DiagnosticLevel, UiLang};
+use gpui_kit::{
+    assets::IconName, base::StyledExt, component::text::TextView, prelude::FluentBuilder, *,
+};
 use std::rc::Rc;
 
 pub(super) struct LogPanelCallbacks {
     pub on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
     pub on_select_raw: Rc<dyn Fn(bool, &mut Window, &mut App)>,
+    pub on_copy: Rc<dyn Fn(String, &mut Window, &mut App)>,
     pub on_open_location: Rc<dyn Fn(String, u32, &mut Window, &mut App)>,
     pub on_switch_engine: Rc<dyn Fn(Engine, &mut Window, &mut App)>,
     pub on_enable_shell_escape: Rc<dyn Fn(&mut Window, &mut App)>,
@@ -19,6 +22,15 @@ pub(super) struct LogPanelData {
     pub diagnostics: Vec<Diagnostic>,
     pub clipboard_context: String,
     pub show_raw_log: bool,
+    pub copied_recently: bool,
+    pub tab_selection: SharedSelectionIndicator<bool>,
+}
+
+fn current_ui_lang() -> UiLang {
+    match crate::i18n::locale() {
+        crate::i18n::Locale::ZhCn => UiLang::Zh,
+        crate::i18n::Locale::En => UiLang::En,
+    }
 }
 
 pub(super) fn panel(
@@ -40,11 +52,7 @@ pub(super) fn panel(
         .filter(|d| d.level == DiagnosticLevel::Error)
         .count();
     let show_raw = data.show_raw_log;
-    let active_tab_bg = if palette.is_dark() {
-        gpui_kit::rgb(palette.selection)
-    } else {
-        gpui_kit::rgb(palette.hover)
-    };
+    let lang = current_ui_lang();
 
     let diag_label = if diag_count > 0 {
         format!("{} ({diag_count})", crate::i18n::media::BUILD_DIAG_TAB.get())
@@ -54,9 +62,41 @@ pub(super) fn panel(
 
     let select_diag = cb.on_select_raw.clone();
     let select_raw = cb.on_select_raw.clone();
-    let copied_ctx = data.clipboard_context.clone();
-    let copied_log = data.logs.clone();
+    let on_copy = cb.on_copy.clone();
     let on_close = cb.on_close.clone();
+
+    let copy_payload = if show_raw {
+        data.logs.clone()
+    } else if !data.clipboard_context.is_empty() {
+        data.clipboard_context.clone()
+    } else {
+        data.logs.clone()
+    };
+    let copy_tooltip = if data.copied_recently {
+        crate::i18n::media::BUILD_DIAG_COPIED.get()
+    } else if show_raw {
+        crate::i18n::media::BUILD_LOG_COPY_ALL.get()
+    } else {
+        crate::i18n::media::BUILD_DIAG_COPY_CTX.get()
+    };
+    let copy_icon = if data.copied_recently {
+        IconName::Check
+    } else {
+        IconName::Copy
+    };
+
+    let tab_selection = data.tab_selection.clone();
+    let indicator_layer = tab_selection
+        .layer(show_raw, gpui_kit::Hsla::from(gpui_kit::rgb(palette.accent)))
+        .radius(px(1.5))
+        .map_bounds(|raw, row| {
+            let bar_w = (f32::from(raw.size.width) * 0.65).clamp(20.0, 56.0);
+            let bar_h = 2.0_f32;
+            let local_x =
+                f32::from(raw.origin.x) + (f32::from(raw.size.width) - bar_w) * 0.5;
+            let local_y = (f32::from(row.size.height) - bar_h).max(0.0);
+            Bounds::new(point(px(local_x), px(local_y)), size(px(bar_w), px(bar_h)))
+        });
 
     let body: AnyElement = if show_raw {
         TextView::markdown("build-log-text", format!("````text\n{}\n````", data.logs))
@@ -75,7 +115,7 @@ pub(super) fn panel(
     } else {
         let mut list = div().flex().flex_col().gap(SPACING.stack_tight);
         for (idx, diag) in data.diagnostics.iter().enumerate() {
-            list = list.child(render_diagnostic_card(idx, diag, &cb));
+            list = list.child(render_diagnostic_card(idx, diag, lang, &cb));
         }
         list.into_any_element()
     };
@@ -91,85 +131,95 @@ pub(super) fn panel(
         .border_color(gpui_kit::rgb(palette.divider))
         .overflow_hidden()
         .child(
+            // Exact `PANE_HEADER_HEIGHT` (36px) + `palette.surface` aligns horizontally
+            // with the editor tab bar and PDF preview header.
             div()
+                .h(px(crate::ui::PANE_HEADER_HEIGHT))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .gap(SPACING.inline)
-                .px(SPACING.inset)
-                .py(SPACING.stack_tight)
+                .px(SPACING.inset_compact)
+                .bg(gpui_kit::rgb(palette.surface))
                 .border_b_1()
                 .border_color(gpui_kit::rgb(palette.divider))
                 .child(
                     div()
+                        .relative()
+                        .h_full()
                         .flex()
                         .items_center()
-                        .gap(SPACING.inline_tight)
+                        .gap(SPACING.inline)
                         .child(
                             div()
                                 .id("build-tab-diag")
-                                .px(SPACING.inset_compact)
-                                .py(px(3.))
-                                .rounded(RADIUS.chip)
+                                .relative()
+                                .h_full()
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
                                 .cursor_pointer()
                                 .text_xs()
-                                .when(!show_raw, |d| d.bg(active_tab_bg).font_medium())
-                                .text_color(if error_count > 0 && !show_raw {
-                                    gpui_kit::rgb(if palette.is_dark() { 0xf87171 } else { 0xc53030 })
-                                } else {
-                                    gpui_kit::rgb(palette.text)
+                                .when(!show_raw, |d| {
+                                    d.font_medium().child(tab_selection.marker())
                                 })
+                                .text_color(if error_count > 0 && !show_raw {
+                                    gpui_kit::rgb(if palette.is_dark() {
+                                        0xf87171
+                                    } else {
+                                        0xc53030
+                                    })
+                                } else if !show_raw {
+                                    gpui_kit::rgb(palette.text)
+                                } else {
+                                    gpui_kit::rgb(palette.muted)
+                                })
+                                .hover(move |s| s.text_color(gpui_kit::rgb(palette.text)))
                                 .on_click(move |_, window, cx| select_diag(false, window, cx))
                                 .child(diag_label),
                         )
                         .child(
                             div()
                                 .id("build-tab-raw")
-                                .px(SPACING.inset_compact)
-                                .py(px(3.))
-                                .rounded(RADIUS.chip)
+                                .relative()
+                                .h_full()
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
                                 .cursor_pointer()
                                 .text_xs()
-                                .when(show_raw, |d| d.bg(active_tab_bg).font_medium())
+                                .when(show_raw, |d| {
+                                    d.font_medium().child(tab_selection.marker())
+                                })
                                 .text_color(gpui_kit::rgb(if show_raw {
                                     palette.text
                                 } else {
                                     palette.muted
                                 }))
+                                .hover(move |s| s.text_color(gpui_kit::rgb(palette.text)))
                                 .on_click(move |_, window, cx| select_raw(true, window, cx))
                                 .child(crate::i18n::media::BUILD_RAW_TAB.get()),
-                        ),
+                        )
+                        .child(indicator_layer),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(SPACING.inline_tight)
-                        .when(!copied_ctx.is_empty(), |row| {
-                            row.child(
-                                crate::ui::button_secondary(
-                                    "copy-build-diag",
-                                    crate::i18n::media::BUILD_DIAG_COPY_CTX.get(),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copied_ctx.clone(),
-                                    ));
+                        .child(with_folio_tooltip(
+                            "copy-build-panel-tip",
+                            "build-log-header",
+                            copy_tooltip,
+                            crate::ui::control("copy-build-panel", copy_icon)
+                                .when(data.copied_recently, |c| {
+                                    c.text_color(gpui_kit::rgb(palette.accent))
+                                })
+                                .on_click(move |_, window, cx| {
+                                    on_copy(copy_payload.clone(), window, cx);
                                 }),
-                            )
-                        })
-                        .child(
-                            crate::ui::button_secondary(
-                                "copy-build-log",
-                                crate::i18n::media::BUILD_LOG_COPY_ALL.get(),
-                            )
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copied_log.clone(),
-                                ));
-                            }),
-                        )
+                        ))
                         .child(
                             crate::ui::control("close-logs", IconName::Close)
                                 .on_click(move |e, window, cx| on_close(e, window, cx)),
@@ -206,19 +256,23 @@ pub(super) fn panel(
 fn render_diagnostic_card(
     idx: usize,
     diag: &Diagnostic,
+    lang: UiLang,
     cb: &LogPanelCallbacks,
 ) -> AnyElement {
     let palette = crate::theme::palette();
     let (badge_label, badge_color) = match diag.level {
         DiagnosticLevel::Error => (
-            "ERR",
+            crate::i18n::media::BUILD_DIAG_BADGE_ERR.get(),
             if palette.is_dark() { 0xf87171 } else { 0xc53030 },
         ),
         DiagnosticLevel::Warning => (
-            "WARN",
+            crate::i18n::media::BUILD_DIAG_BADGE_WARN.get(),
             if palette.is_dark() { 0xfbbf24 } else { 0xb7791f },
         ),
-        DiagnosticLevel::Info => ("INFO", palette.accent),
+        DiagnosticLevel::Info => (
+            crate::i18n::media::BUILD_DIAG_BADGE_INFO.get(),
+            palette.accent,
+        ),
     };
 
     let loc_label = match (&diag.file, diag.line) {
@@ -278,10 +332,11 @@ fn render_diagnostic_card(
             )
         });
 
+    let localized_msg = folio_latex_core::diagnostics::localize_diagnostic_message(diag, lang);
     let message = div()
         .text_size(px(12.))
         .text_color(gpui_kit::rgb(palette.text))
-        .child(diag.message.clone());
+        .child(localized_msg);
 
     let mut actions = div().flex().flex_wrap().gap(SPACING.inline_tight);
     let mut has_actions = false;
@@ -289,25 +344,43 @@ fn render_diagnostic_card(
         has_actions = true;
         let label = crate::i18n::media::build_diag_switch_engine(engine.display_name());
         actions = actions.child(
-            crate::ui::button_secondary(("diag-switch-engine", idx), label).on_click(
-                move |_, window, cx| {
+            div()
+                .id(("diag-switch-engine", idx))
+                .px(SPACING.inset_compact)
+                .py(px(3.))
+                .rounded(RADIUS.chip)
+                .bg(palette.accent_alpha(0.12))
+                .text_xs()
+                .font_medium()
+                .text_color(gpui_kit::rgb(palette.accent))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.accent_alpha(0.20)))
+                .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     on_switch(engine, window, cx);
-                },
-            ),
+                })
+                .child(label),
         );
     }
     if needs_escape {
         has_actions = true;
         actions = actions.child(
-            crate::ui::button_secondary(
-                ("diag-enable-escape", idx),
-                crate::i18n::media::BUILD_DIAG_ENABLE_SHELL_ESCAPE.get(),
-            )
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_escape(window, cx);
-            }),
+            div()
+                .id(("diag-enable-escape", idx))
+                .px(SPACING.inset_compact)
+                .py(px(3.))
+                .rounded(RADIUS.chip)
+                .bg(palette.accent_alpha(0.12))
+                .text_xs()
+                .font_medium()
+                .text_color(gpui_kit::rgb(palette.accent))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.accent_alpha(0.20)))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_escape(window, cx);
+                })
+                .child(crate::i18n::media::BUILD_DIAG_ENABLE_SHELL_ESCAPE.get()),
         );
     }
 

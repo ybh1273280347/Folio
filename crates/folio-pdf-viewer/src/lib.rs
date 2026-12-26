@@ -639,10 +639,10 @@ pub struct PdfView {
     flash_gen: u64,
     /// A reveal requested before the document finished loading; applied once it does.
     pending_reveal: Option<usize>,
-    /// Temporary SyncTeX forward-search highlight `(0-based page, normalized rect)`.
-    synctex_highlight: Option<(usize, NormRect)>,
+    /// Temporary SyncTeX forward-search highlights `(0-based page, normalized rects)`.
+    synctex_highlight: Option<(usize, Vec<NormRect>)>,
     synctex_gen: u64,
-    pending_synctex: Option<(usize, f64, f64, f64, f64)>,
+    pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     /// Whether the find-in-PDF bar is open.
     search_open: bool,
     /// The current search query (edited in the find bar).
@@ -853,8 +853,8 @@ impl PdfView {
         if let Some(p) = self.pending_reveal.take() {
             self.flash_to_page(p, cx);
         }
-        if let Some((page, x, y, w, h)) = self.pending_synctex.take() {
-            self.flash_synctex_rect(page, x, y, w, h, cx);
+        if let Some((page, rects)) = self.pending_synctex.take() {
+            self.flash_synctex_rects(page, rects, cx);
         }
     }
 
@@ -1085,6 +1085,7 @@ impl PdfView {
 
     /// Highlight a SyncTeX target rectangle (PDF points from top-left, 1-based `page_1based`)
     /// and scroll it into view.
+    #[allow(dead_code)]
     pub fn flash_synctex_rect(
         &mut self,
         page_1based: usize,
@@ -1094,30 +1095,56 @@ impl PdfView {
         h_pt: f64,
         cx: &mut Context<Self>,
     ) {
+        self.flash_synctex_rects(page_1based, vec![(x_pt, y_pt, w_pt, h_pt)], cx);
+    }
+
+    /// Highlight one or more SyncTeX target rectangles on `page_1based` (e.g., all wrapped
+    /// visual lines of a source line or a multi-line selection) and scroll the topmost rect
+    /// into view.
+    pub fn flash_synctex_rects(
+        &mut self,
+        page_1based: usize,
+        rects_pt: Vec<(f64, f64, f64, f64)>,
+        cx: &mut Context<Self>,
+    ) {
+        if rects_pt.is_empty() {
+            return;
+        }
         if self.dims.is_empty() {
-            self.pending_synctex = Some((page_1based, x_pt, y_pt, w_pt, h_pt));
+            self.pending_synctex = Some((page_1based, rects_pt));
             return;
         }
         let idx = page_1based.saturating_sub(1).min(self.dims.len() - 1);
         let (pw, ph) = self.dims[idx];
         let pw = (pw as f64).max(1.0);
         let ph = (ph as f64).max(1.0);
-        let x = (x_pt / pw).clamp(0.0, 1.0) as f32;
-        let y = (y_pt / ph).clamp(0.0, 1.0) as f32;
-        let w = (w_pt / pw).clamp(0.02, 1.0 - x as f64) as f32;
-        let h = (h_pt / ph).clamp(0.012, 1.0 - y as f64) as f32;
+        let rects: Vec<NormRect> = rects_pt
+            .into_iter()
+            .map(|(x_pt, y_pt, w_pt, h_pt)| {
+                let x = (x_pt / pw).clamp(0.0, 1.0) as f32;
+                let y = (y_pt / ph).clamp(0.0, 1.0) as f32;
+                let w = (w_pt / pw).clamp(0.02, (1.0 - x as f64).max(0.02)) as f32;
+                let h = (h_pt / ph).clamp(0.012, (1.0 - y as f64).max(0.012)) as f32;
+                NormRect { x, y, w, h }
+            })
+            .collect();
+        let top_y = rects
+            .iter()
+            .map(|r| r.y)
+            .fold(f32::INFINITY, f32::min)
+            .clamp(0.0, 1.0);
 
         self.scroll.scroll_to_top_of_item(idx);
         let disp_h = display_height(self.dims[idx], self.page_width());
         let vp_h = f32::from(self.scroll.bounds().size.height);
-        let target_in_page = y * disp_h;
+        let target_in_page = top_y * disp_h;
         if vp_h > 0.0 && target_in_page > vp_h * 0.3 {
             let mut offset = self.scroll.offset();
             offset.y = px(f32::from(offset.y) - (target_in_page - vp_h * 0.3));
             self.scroll.set_offset(offset);
         }
 
-        self.synctex_highlight = Some((idx, NormRect { x, y, w, h }));
+        self.synctex_highlight = Some((idx, rects));
         self.synctex_gen = self.synctex_gen.wrapping_add(1);
         let token = self.synctex_gen;
         cx.spawn(async move |this, cx| {

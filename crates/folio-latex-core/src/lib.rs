@@ -21,6 +21,23 @@ mod synctex_records;
 pub mod tex_env;
 pub mod texlab;
 
+/// User-facing UI language for localized diagnostics, completions, and hover copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiLang {
+    #[default]
+    Zh,
+    En,
+}
+
+impl UiLang {
+    pub const fn pick<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Self::Zh => zh,
+            Self::En => en,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum LatexEngine {

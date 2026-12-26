@@ -532,6 +532,7 @@ impl Workspace {
                     if text == app.documents.open[&path].buffer.text() {
                         return;
                     }
+                    app.latex.dismiss_math_hover();
                     app.edit_document(&path, text.to_string(), cx);
                     if files::is_tex(Path::new(&path)) {
                         state.update(cx, |ed, cx| crate::latex::sync_editor_folds(ed, cx));
@@ -771,6 +772,34 @@ impl Workspace {
         let offset = ed.selected_range().start;
         let pt = ed.text().offset_to_point(offset);
         Some((active.to_owned(), pt.row as u32 + 1, pt.column as u32 + 1))
+    }
+
+    /// Return `(active_tab_path, start_line, end_line, start_col)` (all 1-based inclusive)
+    /// for the active text editor selection, enabling multi-line SyncTeX forward highlight.
+    pub(in crate::workspace) fn active_text_line_range(
+        &self,
+        cx: &App,
+    ) -> Option<(String, u32, u32, u32)> {
+        let active = self.documents.active();
+        if active.is_empty() {
+            return None;
+        }
+        let doc = self.documents.open.get(active)?;
+        let ed = doc.editor.read(cx);
+        let range = ed.selected_range();
+        let start_pt = ed.text().offset_to_point(range.start);
+        let end_offset = if range.end > range.start {
+            range.end.saturating_sub(1)
+        } else {
+            range.end
+        };
+        let end_pt = ed.text().offset_to_point(end_offset);
+        Some((
+            active.to_owned(),
+            start_pt.row as u32 + 1,
+            end_pt.row as u32 + 1,
+            start_pt.column as u32 + 1,
+        ))
     }
 
     pub(super) fn jump_to_document_hit(

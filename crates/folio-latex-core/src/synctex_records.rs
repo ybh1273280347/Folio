@@ -215,6 +215,7 @@ pub fn source_at(
 }
 
 /// Pure-Rust forward lookup fallback when the `synctex` CLI is unavailable.
+#[allow(dead_code)]
 pub fn forward_at(
     synctex: &str,
     target_line: u32,
@@ -284,6 +285,85 @@ pub fn forward_at(
     }
 
     best.map(|(_, _, target)| target)
+}
+
+/// Pure-Rust forward search returning all PDF rectangles on the matched page for `target_line`.
+pub(crate) fn forward_all_at(
+    synctex: &str,
+    target_line: u32,
+    mut matches_file: impl FnMut(&str) -> bool,
+) -> Vec<PdfSyncTarget> {
+    let mut matching_tags = HashMap::new();
+    let mut scale = Scale::default();
+    let mut page = None;
+    let mut hits: Vec<(u32, PdfSyncTarget)> = Vec::new();
+
+    for record in synctex.lines() {
+        if let Some((tag, path)) = record
+            .strip_prefix("Input:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            if let Ok(tag) = tag.parse::<u32>() {
+                if matches_file(path) {
+                    matching_tags.insert(tag, ());
+                }
+            }
+            continue;
+        }
+        if page.is_none() {
+            scale.read(record);
+        }
+        if let Some(num) = record.strip_prefix('{') {
+            page = num.parse::<u32>().ok();
+            continue;
+        }
+        if record.starts_with('}') {
+            page = None;
+            continue;
+        }
+        let Some(current_page) = page else {
+            continue;
+        };
+        let Some(kind) = record.chars().next() else {
+            continue;
+        };
+        if !matches!(kind, '(' | '[' | 'h' | 'v' | 'x' | 'k' | 'g' | '$') {
+            continue;
+        }
+        let Some(node) = Node::parse(&record[1..]) else {
+            continue;
+        };
+        if node.line == 0 || !matching_tags.contains_key(&node.tag) {
+            continue;
+        }
+        let line_diff = node.line.abs_diff(target_line);
+        let size = node
+            .size()
+            .unwrap_or((24.0 * SP_PER_BP, 12.0 * SP_PER_BP, 0.0));
+        let mut target = scale.target(current_page, Visible::new(&node, size));
+        if target.width <= 0.5 {
+            target.width = 48.0;
+        }
+        if target.height <= 0.5 {
+            target.height = 12.0;
+            target.y = (target.y - 12.0).max(0.0);
+        }
+        target.y = target.y.max(0.0);
+        hits.push((line_diff, target));
+    }
+
+    let Some(min_diff) = hits.iter().map(|(d, _)| *d).min() else {
+        return Vec::new();
+    };
+    let mut best: Vec<PdfSyncTarget> = hits
+        .into_iter()
+        .filter(|(d, _)| *d == min_diff)
+        .map(|(_, t)| t)
+        .collect();
+    if let Some(first_page) = best.first().map(|t| t.page) {
+        best.retain(|t| t.page == first_page);
+    }
+    best
 }
 
 /// Resolve the compiled PDF page for each heading in a single pass over SyncTeX data.
@@ -581,6 +661,7 @@ impl PdfSyncTarget {
             && (self.height - other.height).abs() < EPS
     }
 
+    #[allow(dead_code)]
     pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         const SLACK: f64 = 0.5;
         x >= self.x - SLACK

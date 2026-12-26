@@ -1197,6 +1197,12 @@ impl Workspace {
             doc.buffer.unused = None;
             if let Err(error) = self.save_file(path, false, cx) {
                 self.report(error, cx);
+            } else if files::is_tex(Path::new(path))
+                || Path::new(path)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+            {
+                self.refresh_latex_index(cx);
             }
         } else if let Some(pane) = self.documents.drawio_panes.get(&PaneKey::tab(path)).cloned() {
             pane.update(cx, |pane, cx| pane.save(cx));
@@ -1211,7 +1217,10 @@ impl Workspace {
     }
     pub(super) fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
         match self.save_document_batch(save_batch::Policy::InOrder, cx) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.refresh_latex_index(cx);
+                true
+            }
             Err(SaveOpenBuffersError::Failed { error, .. }) => {
                 self.report(error, cx);
                 false

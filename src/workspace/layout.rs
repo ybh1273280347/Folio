@@ -43,6 +43,7 @@ impl Render for Workspace {
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
+            || self.latex.math_editor.is_some()
             || self.image_lightbox.is_some()
             || self.table_lightbox.is_some()
             || self.database.is_fullscreen();
@@ -558,6 +559,8 @@ impl Render for Workspace {
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
+                app.latex_cancel_formula_editor(window, cx);
+                app.latex.dismiss_math_hover();
                 app.close_database_fullscreen(cx);
                 app.close_project_menu(cx);
                 app.dismiss_trash_overlay(cx);
@@ -666,10 +669,11 @@ impl Render for Workspace {
                                 .text_color(rgb(0x4b7b59))
                                 .folio_tooltip(
                                     "workspace-titlebar",
-                                    crate::i18n::workspace::tooltip_compile_target(
+                                    self.build.compile_tooltip(
                                         resolved_target.as_deref().unwrap_or_else(|| {
                                             crate::i18n::workspace::MAIN_FILE_FALLBACK.get()
                                         }),
+                                        self.documents.source_version(),
                                     ),
                                 )
                                 .on_click(cx.listener(|app, _, window, cx| {
@@ -760,33 +764,38 @@ impl Render for Workspace {
                                 }),
                         ))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .gap(SPACING.inline_tight)
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .when(self.build.is_running(), |status| {
-                                status
-                                    .w(px(140.))
-                                    .text_color(rgb(crate::ui::MAIN_TEX_COLOR))
-                            })
-                            .child(status)
-                            .when(self.build.is_running(), |status| {
-                                // latexmk has no reliable percentage; show activity without inventing one.
-                                status.child(
-                                    Progress::new("build-progress")
-                                        .loading(true)
-                                        .accessibility_label(
-                                            crate::i18n::workspace::STATUS_BUILDING.get(),
-                                        )
-                                        .color(rgb(crate::ui::MAIN_TEX_COLOR))
-                                        .h(px(3.)),
-                                )
-                            }),
-                    )
+                    .when(!status.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .gap(SPACING.inline_tight)
+                                .text_xs()
+                                .text_color(if self.build.failed() {
+                                    gpui_kit::rgb(palette.danger)
+                                } else {
+                                    rgb(MUTED)
+                                })
+                                .when(self.build.is_running(), |s| {
+                                    s.w(px(120.))
+                                        .text_color(rgb(crate::ui::MAIN_TEX_COLOR))
+                                })
+                                .child(status)
+                                .when(self.build.is_running(), |s| {
+                                    // latexmk has no reliable percentage; show activity without inventing one.
+                                    s.child(
+                                        Progress::new("build-progress")
+                                            .loading(true)
+                                            .accessibility_label(
+                                                crate::i18n::workspace::STATUS_BUILDING.get(),
+                                            )
+                                            .color(rgb(crate::ui::MAIN_TEX_COLOR))
+                                            .h(px(3.)),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         titlebar_control("top-toggle-preview", IconName::Columns2, 28., 15.)
                             .when(preview_open, |c| {
@@ -1228,6 +1237,9 @@ impl Render for Workspace {
             })
             .when_some(self.table_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
+            })
+            .when_some(self.render_latex_formula_modal(cx), |app, modal| {
+                app.child(deferred(modal).with_priority(20))
             })
     }
 }
