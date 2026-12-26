@@ -5,10 +5,10 @@ mod render;
 mod search_selection;
 mod sidebar;
 
-pub use raster::{Document, page_dims, parse, render_page};
+pub use raster::render_page;
 #[cfg(test)]
 use raster::is_pdf;
-use raster::{LoadError, Prepared, prepare, render_page_rehydratable};
+use folio_pdf::{Document, LoadError, Prepared, prepare};
 use search_selection::{
     DragSelection, TextSelection, norm_rect_between, paint_silhouette_contours,
 };
@@ -35,13 +35,8 @@ use gpui_kit::component::{
 
 use gpui::{ClickEvent, MouseMoveEvent, PathBuilder, canvas, deferred};
 
-use super::outline::{LinkTarget, OutlineItem, PdfLink};
-use super::silhouette::{SilhouetteContour, build_highlight_silhouette};
-use super::text::{NormPoint, NormRect, PageText, Selection, extract_page_text};
-
-// ─────────────────────────────── Low-level primitives ───────────────────────────────
-
-/// A parsed PDF. Parse once (not per page) — re-parsing a large file for every page
+use folio_pdf::{LinkTarget, OutlineItem, PdfLink, SilhouetteContour, build_highlight_silhouette};
+use folio_pdf::{NormPoint, NormRect, PageText, Selection, extract_page_text};
 
 // ─────────────────────────────── Viewport virtualization ───────────────────────────────
 
@@ -1393,7 +1388,7 @@ impl PdfView {
         cx.spawn(async move |this, cx| {
             let page = cx
                 .background_executor()
-                .spawn(async move { render_page_rehydratable(&pdf, i, scale) })
+                .spawn(async move { render_page(&pdf, i, scale) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.page_rendering = false;

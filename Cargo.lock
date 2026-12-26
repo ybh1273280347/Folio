@@ -2613,16 +2613,15 @@ dependencies = [
  "flate2",
  "folio-canvas",
  "folio-markdown-editor",
+ "folio-pdf",
  "folio-ui",
  "gpui-kit",
  "gpui-webview",
  "gpui_platform_windows",
  "gpui_xterm",
- "hayro",
  "image",
  "krilla",
  "krilla-svg",
- "kurbo 0.13.1",
  "latex-rust",
  "log",
  "markdown",
@@ -2664,6 +2663,15 @@ dependencies = [
  "ropey 1.6.1",
  "unicode-general-category",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "folio-pdf"
+version = "0.1.0"
+dependencies = [
+ "hayro",
+ "kurbo 0.13.1",
+ "log",
 ]
 
 [[package]]

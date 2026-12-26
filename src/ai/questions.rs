@@ -28,7 +28,7 @@ pub struct Question {
     pub annotation: String,
     pub source: QuestionSource,
     #[serde(skip)]
-    pub rects: Vec<crate::pdf::NormRect>,
+    pub rects: Vec<folio_pdf::NormRect>,
     #[serde(skip)]
     pub answer_position: Option<Point<Pixels>>,
 }

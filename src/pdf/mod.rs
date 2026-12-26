@@ -1,12 +1,7 @@
-//! Folio's PDF pane, virtualized hayro renderer, text/layout engine, and outline extraction.
+//! PDF pane and virtualized GPUI viewer.
 
-mod layout;
-mod outline;
 mod pane;
-mod silhouette;
-mod text;
 mod viewer;
 
 pub use pane::{PdfPane, PdfPaneEvent};
-pub use text::{NormRect, Selection, extract_page_text};
-pub use viewer::{Document, Highlight, PdfEvent, PdfView, page_dims, parse, render_page};
+pub use viewer::render_page;

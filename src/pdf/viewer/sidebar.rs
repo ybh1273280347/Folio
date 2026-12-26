@@ -201,7 +201,7 @@ impl PdfView {
             cx.spawn(async move |this, cx| {
                 let thumbnail = cx
                     .background_executor()
-                    .spawn(async move { render_page_rehydratable(&pdf, index, scale) })
+                    .spawn(async move { render_page(&pdf, index, scale) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.document_generation != generation {

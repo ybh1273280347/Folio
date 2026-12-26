@@ -12,7 +12,8 @@ use gpui_kit::base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensi
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use super::{Highlight, NormRect, PdfEvent, PdfView};
+use folio_pdf::{NormRect, Selection};
+use super::viewer::{Highlight, PdfEvent, PdfView};
 use std::path::PathBuf;
 
 pub enum PdfPaneEvent {
@@ -684,7 +685,7 @@ impl PdfPane {
         };
 
         // Precompute text-run subtraction using the active PdfView's page text.
-        let mut updates: Vec<(u64, Vec<super::Selection>)> = Vec::new();
+        let mut updates: Vec<(u64, Vec<Selection>)> = Vec::new();
         let mut remove_ids: Vec<u64> = Vec::new();
         if let Some(view) = self.view.clone() {
             let view_ref = view.read(cx);
