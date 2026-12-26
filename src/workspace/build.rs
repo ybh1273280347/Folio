@@ -468,6 +468,8 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(
+                    // Keep header transparent so outer `canvas_card`'s rounded surface
+                    // shows through cleanly without rectangular corner bleed.
                     div()
                         .h(px(crate::ui::PANE_HEADER_HEIGHT))
                         .px(SPACING.inset_compact)
@@ -475,7 +477,6 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(SPACING.inline_tight)
-                        .bg(gpui_kit::rgb(palette.surface))
                         .border_b_1()
                         .border_color(gpui_kit::rgb(palette.divider))
                         .child(preview_tab(crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()))
@@ -501,14 +502,22 @@ impl Workspace {
                             })),
                         ),
                 )
-                .child(div().flex_1().min_h_0().child(pane.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .rounded_br(px(crate::ui::PANEL_RADIUS))
+                        .overflow_hidden()
+                        .child(pane.clone()),
+                )
                 .into_any_element();
         }
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0xf1f1ef))
+            .rounded_r(px(crate::ui::PANEL_RADIUS))
+            .overflow_hidden()
             .child(
                 div()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -517,7 +526,6 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(SPACING.inline_tight)
-                    .bg(gpui_kit::rgb(palette.surface))
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.divider))
                     .child(preview_tab(crate::i18n::workspace::PREVIEW_TITLE.get())),
@@ -525,6 +533,8 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
+                    .rounded_br(px(crate::ui::PANEL_RADIUS))
+                    .bg(gpui_kit::rgb(palette.background))
                     .flex()
                     .flex_col()
                     .items_center()

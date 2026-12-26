@@ -504,6 +504,9 @@ impl Render for Workspace {
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .track_focus(&self.focus)
             .key_context("FolioWorkspace")
+            .on_modifiers_changed(cx.listener(|app, ev: &ModifiersChangedEvent, _, cx| {
+                app.latex_handle_modifiers_changed(ev.modifiers, cx);
+            }))
             .on_action(cx.listener(|app, _: &ToggleAi, window, cx| {
                 if app.show_preferences {
                     cx.propagate();
@@ -560,7 +563,7 @@ impl Render for Workspace {
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
                 app.latex_cancel_formula_editor(window, cx);
-                app.latex.dismiss_math_hover();
+                app.latex.dismiss_hover_preview();
                 app.close_database_fullscreen(cx);
                 app.close_project_menu(cx);
                 app.dismiss_trash_overlay(cx);
@@ -1237,6 +1240,9 @@ impl Render for Workspace {
             })
             .when_some(self.table_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
+            })
+            .when_some(self.render_latex_hover_preview(window, cx), |app, preview| {
+                app.child(preview)
             })
             .when_some(self.render_latex_formula_modal(cx), |app, modal| {
                 app.child(deferred(modal).with_priority(20))

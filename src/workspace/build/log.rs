@@ -126,13 +126,14 @@ pub(super) fn panel(
         .min_w_0()
         .flex()
         .flex_col()
+        .rounded_r(px(crate::ui::PANEL_RADIUS))
         .bg(gpui_kit::rgb(palette.background))
         .border_l_1()
         .border_color(gpui_kit::rgb(palette.divider))
         .overflow_hidden()
         .child(
-            // Exact `PANE_HEADER_HEIGHT` (36px) + `palette.surface` aligns horizontally
-            // with the editor tab bar and PDF preview header.
+            // Exact `PANE_HEADER_HEIGHT` (36px) + `rounded_tr(PANEL_RADIUS)` aligns
+            // horizontally with editor/preview headers without rectangular corner bleed.
             div()
                 .h(px(crate::ui::PANE_HEADER_HEIGHT))
                 .flex()
@@ -141,6 +142,7 @@ pub(super) fn panel(
                 .justify_between()
                 .gap(SPACING.inline)
                 .px(SPACING.inset_compact)
+                .rounded_tr(px(crate::ui::PANEL_RADIUS))
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_b_1()
                 .border_color(gpui_kit::rgb(palette.divider))
@@ -232,6 +234,8 @@ pub(super) fn panel(
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .rounded_br(px(crate::ui::PANEL_RADIUS))
+                .overflow_hidden()
                 .child(
                     div()
                         .id("build-log-scroll")

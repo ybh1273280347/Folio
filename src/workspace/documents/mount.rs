@@ -532,7 +532,7 @@ impl Workspace {
                     if text == app.documents.open[&path].buffer.text() {
                         return;
                     }
-                    app.latex.dismiss_math_hover();
+                    app.latex.dismiss_hover_preview();
                     app.edit_document(&path, text.to_string(), cx);
                     if files::is_tex(Path::new(&path)) {
                         state.update(cx, |ed, cx| crate::latex::sync_editor_folds(ed, cx));

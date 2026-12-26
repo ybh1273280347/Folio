@@ -59,17 +59,21 @@ flowchart LR
 | 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
 | 1B.7 | Phase 1A + 1B 体验打磨：标题栏状态移入 Tooltip、日志抽屉 36px 顶栏对齐 + 单复制图标 + 滑块指示器、SyncTeX 纯图标 + 多行/选区高亮修复、左侧导航抽屉对齐 PDF 动效与可折叠树、公式悬浮预览（Folio popover 规范）+ 双击进入 Markdown 同款编辑 Modal、补全 0ms 同步 + `Ctrl+Space` + 去斜体 + 全量中文化 | 已完成 | 验收包：`runtime/folio-latex-phase1b-r2-acceptance/` |
 
-### Phase 2：CS 学术效率倍增器（表格、Draw.io 联动、引用核验、arXiv 打包、`latexdiff`）
+### Phase 2：CS 学术效率倍增器（**暂缓不做**）
 
-| 序号 | 任务 | 状态 | 说明 / 提交 |
+> **决策说明（2026-12-26）**：Phase 2 全部增强能力（CSV→`booktabs` 表格、Draw.io 拖入插图、纯 Rust 引用核验 `citation_audit`、arXiv 体检打包、`latexdiff` 版本对比、Windows TeX Doctor / `texcount` / `latexindent`）**当前统一暂缓、不予实施**。
+>
+> **理由**：目前实际写作流程中尚未发现这些方向的明确高频痛点；为避免功能膨胀、维护成本上升与界面复杂度增加，遵循极简原则保持 Phase 1A + 1B 的精干闭环，待后续真实使用中出现刚性痛点后再按需逐项重启。
+
+| 序号 | 任务 | 状态 | 说明 / 暂缓原因 |
 | --- | --- | --- | --- |
-| 2.1 | 实验数据（CSV/TSV）→ `booktabs` 受管 LaTeX 表格生成器（支持小数位/对齐/再次编辑） | 待开始 | 面向 CS 消融/对比实验表 |
-| 2.2 | 离线 Draw.io → LaTeX 一键插图（拖入 `.drawio` 导出伴生 PDF + 插 `figure`）与剪贴板图片落盘插图 | 待开始 | 联动 Folio 现有 Draw.io |
-| 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 待开始 | 零 LLM 依赖 |
-| 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 待开始 | 面向顶会与 arXiv 提交 |
-| 2.5 | `latexdiff` 版本对比 PDF（对比 Git 提交/历史版本输出红蓝修订 PDF） | 待开始 | 面向 Rebuttal / Camera-ready |
-| 2.6 | Floats（浮动体）侧栏大纲 + Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 待开始 | |
-| 2.7 | 最终验收与合入 `main` | 待开始 | |
+| 2.1 | 实验数据（CSV/TSV）→ `booktabs` 受管 LaTeX 表格生成器（支持小数位/对齐/再次编辑） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.2 | 离线 Draw.io → LaTeX 一键插图（拖入 `.drawio` 导出伴生 PDF + 插 `figure`）与剪贴板图片落盘插图 | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.5 | `latexdiff` 版本对比 PDF（对比 Git 提交/历史版本输出红蓝修订 PDF） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.6 | Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.7 | Phase 1A + 1B 专人验收与合入 `main` | 待验收 | 验收标准见 [docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md](FOLIO_LATEX_ACCEPTANCE_SPEC.md) |
 
 ---
 
@@ -86,4 +90,12 @@ flowchart LR
   - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1b-acceptance/`（附含自定义宏/图/表的 CS 论文样例与 `ACCEPTANCE.txt`）。
 - **2026-12-26（Phase 1A + 1B 体验打磨 R2 完成）**：
   - 按用户逐项验收反馈完成全面 UI/交互打磨与 Bug 修复：标题栏成功态不再常驻文字（详情进 Tooltip）、日志抽屉严格 36px 对齐 + 单复制图标（带对勾反馈）+ 滑块指示器、SyncTeX 纯图标 + 修复多行折行与多行选区高亮、左侧 LaTeX 导航抽屉完整对齐 PDF 左侧栏动效/拖拽调宽/共享滑块/可折叠大纲树、公式交互重构为「正常滑动光标零打扰 + 鼠标悬浮 Folio 规范预览 + 双击进入 Markdown 同款公式编辑 Modal」、补全缓存 `TexlabPool::available()` 消除丢包 + 绑定 `Ctrl+Space` + 保存刷新索引 + 全量中文化并彻底去除补全与悬停中的斜体。
-  - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r2-acceptance/`，待用户复验通过后推进 **Phase 2**。
+  - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r2-acceptance/`。
+- **2026-12-26（Phase 1A + 1B 体验收口 R3 + 明确暂缓 Phase 2）**：
+  - 修复公式编辑 Modal 外层缺少 `.absolute().inset_0()` 导致的背景不透明遮挡问题，恢复与 Markdown 一致的半透明背景；
+  - 将悬浮预览移至 Workspace 根窗口坐标系，修复左栏/大纲关闭时坐标与不显示问题，并改为 **`Ctrl` + 悬停** 触发、轻量薄边框紧凑卡片、去除「双击公式编辑」文字、智能定位在公式正上方或正下方；
+  - 新增 **`Ctrl` + 悬停** 图片/矢量 PDF 缩略图预览（支持 `\includegraphics{...}` 与带图的 `\ref{fig:...}`，涵盖 PNG/JPG/WEBP/SVG/PDF 首页）；
+  - 左侧大纲折叠升级为与 Markdown 完全一致的 `sample_disclosure` + `fold_chevron` + `disclosure_body` 动效，页码降噪为 `P1`；
+  - 修复编译预览（含空态）与编译日志面板内容矩形溢出外层 `canvas_card` 圆角的历史视觉问题；
+  - 明确 **Phase 2 增强内容全部暂缓不做**（当前尚未发现明确痛点，不增加复杂度），并新增专人验收标准文档 [docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md](FOLIO_LATEX_ACCEPTANCE_SPEC.md)。
+  - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r3-acceptance/`（附带可编译且支持缩略图预览的 `figures/arch.png` 样例与 `ACCEPTANCE.md`）。

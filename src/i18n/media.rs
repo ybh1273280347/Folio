@@ -353,7 +353,6 @@ pub const LATEX_FLOAT_TAB: BiText = BiText::new("表", "Tab");
 pub const LATEX_FLOAT_ALG: BiText = BiText::new("算法", "Alg");
 pub const LATEX_FLOAT_REF: BiText = BiText::new("标签", "Ref");
 pub const LATEX_FLOAT_INSERT_REF: BiText = BiText::new("插入 \\ref 引用", "Insert \\ref");
-pub const LATEX_MATH_HOVER_HINT: BiText = BiText::new("双击公式编辑", "Double-click to edit");
 pub const LATEX_MATH_EDIT_TITLE: BiText = BiText::new("编辑 LaTeX 公式", "Edit LaTeX Formula");
 pub const LATEX_RENAME_TITLE: BiText = BiText::new("重命名", "Rename");
 pub const LATEX_RENAME_APPLY: BiText = BiText::new("应用", "Apply");
@@ -363,10 +362,7 @@ pub const LATEX_REF_DEF: BiText = BiText::new("定义", "DEF");
 pub const LATEX_REF_USE: BiText = BiText::new("引用", "REF");
 pub const LATEX_FIND_REFS_NONE: BiText = BiText::new("请将光标放在 \\label、\\ref 或 \\cite 键上。", "Place cursor on a \\label, \\ref, or \\cite key.");
 pub fn latex_page_short(page: u32) -> String {
-    match locale() {
-        Locale::ZhCn => format!("第 {page} 页"),
-        Locale::En => format!("p.{page}"),
-    }
+    format!("P{page}")
 }
 pub fn latex_rename_done(replacements: usize, files: usize) -> String {
     match locale() {

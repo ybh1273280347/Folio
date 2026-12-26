@@ -229,6 +229,8 @@ pub(crate) fn render_drawer(
             params.active_line,
             params.collapsed,
             &cb,
+            window,
+            cx,
         ),
         LatexNavTab::Floats => render_floats_list(&floats, &cb),
     };
@@ -323,6 +325,8 @@ fn render_outline_tree(
     active_line: u32,
     collapsed: &BTreeSet<usize>,
     cb: &NavPanelCallbacks,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let palette = crate::theme::palette();
     if index.headings.is_empty() {
@@ -353,7 +357,7 @@ fn render_outline_tree(
         .map(|(i, _)| i);
 
     let tree = build_outline_tree(&index.headings);
-    let nodes = render_outline_nodes(&tree, 0, active_idx, collapsed, cb);
+    let nodes = render_outline_nodes(&tree, 0, active_idx, collapsed, cb, window, cx);
     div()
         .w_full()
         .flex()
@@ -369,12 +373,22 @@ fn render_outline_nodes(
     active_index: Option<usize>,
     collapsed_set: &BTreeSet<usize>,
     cb: &NavPanelCallbacks,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Vec<AnyElement> {
     let palette = crate::theme::palette();
     let mut out = Vec::new();
     for node in nodes {
         let has_children = !node.children.is_empty();
         let is_collapsed = has_children && collapsed_set.contains(&node.index);
+        let fold_sample = has_children.then(|| {
+            crate::ui::sample_disclosure(
+                ("latex-outline-node-fold", node.index),
+                !is_collapsed,
+                window,
+                cx,
+            )
+        });
         let is_active = active_index == Some(node.index)
             || (is_collapsed && active_index.is_some_and(|t| node.contains_index(t)));
         let idx = node.index;
@@ -384,7 +398,13 @@ fn render_outline_nodes(
         let on_fold = cb.on_toggle_fold.clone();
         let page_badge = node.heading.pdf_page.map(crate::i18n::media::latex_page_short);
 
-        let chevron: AnyElement = if has_children {
+        // Smooth rotating chevron matching Markdown's outline (`src/markdown/pane/outline.rs`).
+        let chevron: AnyElement = if let Some(sample) = fold_sample {
+            let chev = crate::ui::fold_chevron(
+                sample.open,
+                px(10.0),
+                gpui_kit::Hsla::from(gpui_kit::rgb(palette.muted)),
+            );
             div()
                 .id(("latex-outline-fold", idx))
                 .w(px(14.0))
@@ -397,14 +417,7 @@ fn render_outline_nodes(
                 .text_color(gpui_kit::rgb(palette.muted))
                 .hover(move |h| h.text_color(gpui_kit::rgb(palette.text)))
                 .cursor_pointer()
-                .child(
-                    crate::ui::icon(if is_collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .size(px(11.0)),
-                )
+                .child(chev)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -471,21 +484,37 @@ fn render_outline_nodes(
             });
 
         let mut group = div().w_full().flex().flex_col().gap(px(1.0)).child(row);
-        if has_children && !is_collapsed {
+        // Smooth height + opacity disclosure matching Markdown's outline tree.
+        if let Some(sample) = fold_sample
+            && (!is_collapsed || sample.open > 0.001)
+        {
             let (ml, pl) = if depth < 3 { (12.0, 4.0) } else { (10.0, 2.0) };
-            let children =
-                render_outline_nodes(&node.children, depth + 1, active_index, collapsed_set, cb);
-            group = group.child(
-                div()
-                    .ml(px(ml))
-                    .pl(px(pl))
-                    .border_l_1()
-                    .border_color(gpui_kit::rgb(palette.divider))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .children(children),
+            let children = render_outline_nodes(
+                &node.children,
+                depth + 1,
+                active_index,
+                collapsed_set,
+                cb,
+                window,
+                cx,
             );
+            let child_group = div()
+                .ml(px(ml))
+                .pl(px(pl))
+                .border_l_1()
+                .border_color(gpui_kit::rgb(palette.divider))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .children(children);
+            group = group.child(crate::ui::disclosure_body(
+                ("latex-outline-body", idx),
+                !is_collapsed,
+                sample,
+                child_group,
+                window,
+                cx,
+            ));
         }
         out.push(group.into_any_element());
     }

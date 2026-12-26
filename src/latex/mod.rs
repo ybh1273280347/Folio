@@ -1,5 +1,5 @@
 //! Folio LaTeX editing intelligence, navigation drawer, native `latex-rust`
-//! hover math preview & modal formula editor, and cross-file references/rename UI.
+//! Ctrl+hover math/image preview & modal formula editor, and cross-file references/rename UI.
 //!
 //! Pure-Rust logic lives in `folio-latex-core`. This module owns GPUI state and
 //! views and never depends on `crate::workspace`.
@@ -16,11 +16,11 @@ use folio_latex_core::index::ProjectIndex;
 use folio_latex_core::navigation::ReferenceSearchResult;
 use folio_latex_core::texlab::TexlabPool;
 use gpui_kit::{
-    Context, Entity, Pixels, Point, Window,
+    Context, Entity, Pixels, Point, RenderImage, Window,
     component::input::{EditorState, FoldRange, InputState, RopeExt as _},
 };
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -33,16 +33,32 @@ pub(crate) enum LatexNavTab {
     Floats,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HoverPreviewContent {
+    Math { latex: String, display: bool },
+    Image { abs_path: PathBuf, rel_label: String },
+}
+
 #[derive(Clone, Debug)]
-pub(crate) struct MathHoverState {
+pub(crate) struct LatexHoverPreview {
     pub(crate) file_path: String,
     pub(crate) range: Range<usize>,
-    pub(crate) latex: String,
-    pub(crate) display: bool,
+    pub(crate) content: HoverPreviewContent,
     /// Anchor position in window coordinates.
     pub(crate) anchor: Point<Pixels>,
-    /// Monotonic counter so `popover_enter` plays once per distinct hovered formula.
+    /// Monotonic counter so `popover_enter` plays once per distinct hovered target.
     pub(crate) seq: usize,
+}
+
+#[derive(Clone)]
+pub(crate) enum ImageThumbSlot {
+    Loading,
+    Ready {
+        image: Arc<RenderImage>,
+        width: u32,
+        height: u32,
+    },
+    Failed,
 }
 
 pub(crate) struct LatexFormulaEditorState {
@@ -67,9 +83,13 @@ pub(crate) struct LatexSession {
     pub(crate) nav_drag: Option<(f32, f32)>,
     pub(crate) nav_tab_selection: SharedSelectionIndicator<LatexNavTab>,
     pub(crate) collapsed_outline: BTreeSet<usize>,
-    /// Active mouse-hover math preview popover (does not trigger on keyboard cursor motion).
-    pub(crate) math_hover: Option<MathHoverState>,
-    pub(crate) math_hover_seq: usize,
+    /// Active Ctrl+hover math or figure thumbnail preview (never triggers without Ctrl).
+    pub(crate) hover_preview: Option<LatexHoverPreview>,
+    pub(crate) hover_seq: usize,
+    /// Last pointer position over the active `.tex` editor (for instant Ctrl press/release).
+    pub(crate) last_editor_mouse: Option<(String, Point<Pixels>)>,
+    /// Cached decoded image/PDF thumbnails for Ctrl+hover preview.
+    pub(crate) image_thumbs: HashMap<PathBuf, ImageThumbSlot>,
     /// Last-good `MathLayout` cache for flicker-free hover math preview.
     pub(crate) math_last_good: Rc<RefCell<Option<Arc<MathLayout>>>>,
     /// Active Markdown-style modal formula editor opened by double-clicking a formula.
@@ -102,8 +122,10 @@ impl Default for LatexSession {
             nav_drag: None,
             nav_tab_selection: SharedSelectionIndicator::default(),
             collapsed_outline: BTreeSet::new(),
-            math_hover: None,
-            math_hover_seq: 0,
+            hover_preview: None,
+            hover_seq: 0,
+            last_editor_mouse: None,
+            image_thumbs: HashMap::new(),
             math_last_good: Rc::new(RefCell::new(None)),
             math_editor: None,
             references: None,
@@ -127,7 +149,9 @@ impl LatexSession {
             pool.shutdown();
         }
         self.collapsed_outline.clear();
-        self.math_hover = None;
+        self.hover_preview = None;
+        self.last_editor_mouse = None;
+        self.image_thumbs.clear();
         self.math_editor = None;
         self.references = None;
         self.rename = None;
@@ -153,8 +177,8 @@ impl LatexSession {
         self.nav_open = !self.nav_open;
     }
 
-    pub(crate) fn dismiss_math_hover(&mut self) -> bool {
-        self.math_hover.take().is_some()
+    pub(crate) fn dismiss_hover_preview(&mut self) -> bool {
+        self.hover_preview.take().is_some()
     }
 }
 

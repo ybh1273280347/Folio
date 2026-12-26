@@ -1,88 +1,184 @@
-//! Native `latex-rust` math hover popover (Folio popover spec: `popover_card` + `popover_enter`)
+//! Compact Ctrl+hover preview cards (native `latex-rust` math + image/PDF figure thumbnails)
 //! and Markdown-style Formula Editor Modal (opened by double-clicking a math formula in `.tex`).
 
-use super::{LatexFormulaEditorState, MathHoverState};
+use super::{
+    HoverPreviewContent, ImageThumbSlot, LatexFormulaEditorState, LatexHoverPreview,
+};
 use crate::math::{MathPreview, MathRenderer};
 use crate::math_layout::MathLayout;
-use crate::ui::{PopoverDirection, RADIUS, SPACING, popover_card, popover_enter};
+use crate::ui::{PopoverDirection, RADIUS, SPACING, popover_enter};
 use folio_latex_core::editing;
 use folio_latex_core::index::MacroDef;
 use gpui_kit::{component::input::Editor, *};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Render Folio's native hover popover above/below the hovered LaTeX formula.
-/// Triggered only by mouse hover over a math region (never disturbs keyboard cursor navigation).
-pub(crate) fn render_hover_math_popover(
-    hover: &MathHoverState,
+/// Decode a raster image (`.png`/`.jpg`/`.webp`/`.gif`/`.bmp`), `.svg`, or `.pdf` (page 1)
+/// into a compact BGRA `RenderImage` suitable for Ctrl+hover thumbnail preview.
+pub(crate) fn decode_thumbnail_blocking(path: &Path) -> Option<(Arc<RenderImage>, u32, u32)> {
+    const MAX_W: u32 = 520;
+    const MAX_H: u32 = 360;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+
+    if ext == "pdf" {
+        let bytes = Arc::new(std::fs::read(path).ok()?);
+        let doc = folio_pdf::parse(bytes).ok()?;
+        let dims = folio_pdf::page_dims(&doc);
+        let (pw, ph) = *dims.first()?;
+        let scale = (MAX_W as f32 / pw.max(1.0))
+            .min(MAX_H as f32 / ph.max(1.0))
+            .clamp(0.25, 2.0);
+        let (w, h, bgra) = folio_pdf::rasterize_page_bgra(&doc, 0, scale).ok()?;
+        let buf = image::RgbaImage::from_raw(w, h, bgra)?;
+        let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        return Some((img, w, h));
+    }
+
+    if ext == "svg" {
+        let data = std::fs::read(path).ok()?;
+        let opt = usvg::Options::default();
+        let tree = usvg::Tree::from_data(&data, &opt).ok()?;
+        let sz = tree.size();
+        let scale = (MAX_W as f32 / sz.width().max(1.0))
+            .min(MAX_H as f32 / sz.height().max(1.0))
+            .clamp(0.25, 2.0);
+        let w = (sz.width() * scale).ceil().max(1.0) as u32;
+        let h = (sz.height() * scale).ceil().max(1.0) as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+        let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        // tiny-skia is premultiplied RGBA; convert to BGRA for GPUI RenderImage.
+        let mut raw = pixmap.take();
+        for px in raw.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let buf = image::RgbaImage::from_raw(w, h, raw)?;
+        let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        return Some((img, w, h));
+    }
+
+    let dyn_img = image::open(path).ok()?;
+    let thumb = dyn_img.thumbnail(MAX_W, MAX_H).to_rgba8();
+    let (w, h) = thumb.dimensions();
+    let mut raw = thumb.into_raw();
+    for px in raw.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let buf = image::RgbaImage::from_raw(w, h, raw)?;
+    let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+    Some((img, w, h))
+}
+
+/// Render a lightweight, compact Ctrl+hover preview directly above or below the hovered
+/// formula or figure reference in window coordinates (mounted at Workspace root).
+pub(crate) fn render_hover_preview(
+    hover: &LatexHoverPreview,
     math: &Entity<MathRenderer>,
     macros: &[MacroDef],
     last_good: &Rc<RefCell<Option<Arc<MathLayout>>>>,
+    thumbs: &HashMap<PathBuf, ImageThumbSlot>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let expanded = editing::expand_macros(&hover.latex, macros);
-    let renderer = math.read(cx);
-    let scale = renderer.preview_scale(hover.display);
-    let preview = {
-        let mut guard = last_good.borrow_mut();
-        renderer.preview(&expanded, hover.display, &mut guard)
-    };
-
-    let (body, width, height) = match preview {
-        MathPreview::Ready(layout) => paint_layout_sized(layout, scale, 1.0, 480., 180.),
-        MathPreview::Stale(layout) => paint_layout_sized(layout, scale, 0.45, 480., 180.),
-        MathPreview::Empty | MathPreview::Pending | MathPreview::Failed => return None,
-    };
-
     let palette = crate::theme::palette();
-    let card_w = (width + 28.0).clamp(160.0, 520.0);
-    let card_h = height + 44.0;
+
+    let (body, content_w, content_h) = match &hover.content {
+        HoverPreviewContent::Math { latex, display } => {
+            let expanded = editing::expand_macros(latex, macros);
+            let renderer = math.read(cx);
+            let scale = (renderer.preview_scale(*display) * 0.86).max(0.82);
+            let preview = {
+                let mut guard = last_good.borrow_mut();
+                renderer.preview(&expanded, *display, &mut guard)
+            };
+            match preview {
+                MathPreview::Ready(layout) => paint_layout_sized(layout, scale, 1.0, 440., 150.),
+                MathPreview::Stale(layout) => paint_layout_sized(layout, scale, 0.45, 440., 150.),
+                MathPreview::Empty | MathPreview::Pending | MathPreview::Failed => return None,
+            }
+        }
+        HoverPreviewContent::Image { abs_path, rel_label } => {
+            let ImageThumbSlot::Ready { image, width, height } = thumbs.get(abs_path)? else {
+                return None;
+            };
+            let nat_w = (*width).max(1) as f32;
+            let nat_h = (*height).max(1) as f32;
+            let scale = (260.0 / nat_w).min(180.0 / nat_h).min(1.0);
+            let disp_w = (nat_w * scale).round().max(36.0);
+            let disp_h = (nat_h * scale).round().max(24.0);
+            let el = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    img(image.clone())
+                        .w(px(disp_w))
+                        .h(px(disp_h))
+                        .rounded(px(4.)),
+                )
+                .child(
+                    div()
+                        .max_w(px(disp_w.max(120.0)))
+                        .text_size(px(10.5))
+                        .text_color(gpui_kit::rgb(palette.muted))
+                        .truncate()
+                        .child(rel_label.clone()),
+                )
+                .into_any_element();
+            (el, disp_w.max(120.0), disp_h + 18.0)
+        }
+    };
+
+    // Compact lightweight surface: thin subtle border + light shadow, zero modal heaviness.
+    let pad_x = 10.0_f32;
+    let pad_y = 6.0_f32;
+    let card_w = (content_w + pad_x * 2.0).clamp(64.0, 468.0);
+    let card_h = content_h + pad_y * 2.0;
     let vp = window.viewport_size();
     let vp_w = f32::from(vp.width);
     let vp_h = f32::from(vp.height);
 
     let anchor_x = f32::from(hover.anchor.x);
     let anchor_y = f32::from(hover.anchor.y);
-    let left = (anchor_x - card_w * 0.5).clamp(12.0, (vp_w - card_w - 12.0).max(12.0));
-    let show_above = anchor_y - card_h - 14.0 >= 44.0;
-    let (top, direction) = if show_above {
-        (anchor_y - card_h - 14.0, PopoverDirection::Up)
+    let left = (anchor_x - card_w * 0.5).clamp(10.0, (vp_w - card_w - 10.0).max(10.0));
+    let above_y = anchor_y - card_h - 14.0;
+    let below_y = anchor_y + 20.0;
+    let (top, direction) = if above_y >= 44.0 {
+        (above_y, PopoverDirection::Up)
+    } else if below_y + card_h <= vp_h - 10.0 {
+        (below_y, PopoverDirection::Down)
+    } else if above_y >= (vp_h - (below_y + card_h)) {
+        (above_y.max(44.0), PopoverDirection::Up)
     } else {
-        ((anchor_y + 22.0).min((vp_h - card_h - 12.0).max(44.0)), PopoverDirection::Down)
+        (
+            below_y.min((vp_h - card_h - 10.0).max(44.0)),
+            PopoverDirection::Down,
+        )
     };
 
-    let card = popover_card("latex-math-hover-card")
-        .px(SPACING.inset)
-        .py(SPACING.stack_tight)
-        .max_w(px(520.))
+    let card = div()
+        .id("latex-ctrl-hover-preview")
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(8.))
+        .bg(palette.elevated_surface())
+        .border_1()
+        .border_color(palette.subtle_border())
+        .shadow_sm()
         .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .child(body),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .text_size(px(10.5))
-                .text_color(gpui_kit::rgb(palette.muted))
-                .child(crate::i18n::media::LATEX_MATH_HOVER_HINT.get()),
-        );
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(body);
 
-    let animated = popover_enter(
-        card,
-        ("latex-math-hover-enter", hover.seq),
-        direction,
-    );
+    let animated = popover_enter(card, ("latex-ctrl-hover-enter", hover.seq), direction);
 
     Some(
         deferred(
@@ -92,7 +188,7 @@ pub(crate) fn render_hover_math_popover(
                 .top(px(top))
                 .child(animated),
         )
-        .with_priority(2)
+        .with_priority(15)
         .into_any_element(),
     )
 }
@@ -230,8 +326,8 @@ fn paint_layout_sized(
     max_w: f32,
     max_h: f32,
 ) -> (AnyElement, f32, f32) {
-    let width = (layout.width * scale).ceil().min(max_w) + 6.;
-    let height = (layout.height * scale).ceil().min(max_h) + 6.;
+    let width = (layout.width * scale).ceil().min(max_w) + 4.;
+    let height = (layout.height * scale).ceil().min(max_h) + 4.;
     let el = canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {

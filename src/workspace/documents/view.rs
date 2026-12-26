@@ -1880,11 +1880,20 @@ impl Workspace {
                     .min_h_0()
                     .flex()
                     .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _, cx| {
-                        app.latex_handle_editor_mouse_move(&hover_path, &hover_editor, ev.position, cx);
+                        app.latex_handle_editor_mouse_move(
+                            &hover_path,
+                            &hover_editor,
+                            ev.position,
+                            ev.modifiers,
+                            cx,
+                        );
                     }))
                     .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                        if !*hovered && app.latex.dismiss_math_hover() {
-                            cx.notify();
+                        if !*hovered {
+                            app.latex.last_editor_mouse = None;
+                            if app.latex.dismiss_hover_preview() {
+                                cx.notify();
+                            }
                         }
                     }))
                     .capture_any_mouse_down(cx.listener(
@@ -1909,7 +1918,6 @@ impl Workspace {
                         Some("editor-zoom-hud"),
                         cx,
                     ));
-                let math_hover = self.render_latex_math_hover(window, cx);
                 let rename_bar = self.render_latex_rename_bar(cx);
                 let refs_drawer = self.render_latex_references_drawer(window, cx);
                 let (nav_drawer, nav_resize) = self.render_latex_nav_drawer(window, cx);
@@ -1929,7 +1937,6 @@ impl Workspace {
                             .min_h_0()
                             .flex()
                             .child(editor_surface)
-                            .when_some(math_hover, |el, popover| el.child(popover))
                             .when_some(rename_bar, |el, bar| el.child(bar)),
                     )
                     .when_some(refs_drawer, |col, drawer| col.child(drawer));

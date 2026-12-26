@@ -587,7 +587,7 @@ fn resolve_tex_target(project_root: &Path, current_rel: &str, target: &str) -> O
         .find(|c| !c.contains("..") && project_root.join(c).is_file())
 }
 
-fn resolve_graphics_target(
+pub fn resolve_graphics_target(
     project_root: &Path,
     target: &str,
     graphics_paths: &[String],

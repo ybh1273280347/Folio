@@ -8,7 +8,8 @@ use super::{
 };
 use crate::files;
 use crate::latex::{
-    LatexFormulaEditorState, LatexNavTab, MathHoverState, RenameDialogState,
+    HoverPreviewContent, ImageThumbSlot, LatexFormulaEditorState, LatexHoverPreview, LatexNavTab,
+    RenameDialogState,
     lsp::{LatexLspProvider, attach_latex_lsp, sync_editor_diagnostics},
     math_preview,
     nav_panel::{self, NavDrawerParams, NavPanelCallbacks},
@@ -18,7 +19,7 @@ use crate::storage;
 use folio_latex_core::navigation::{RenameableKind, SymbolAtCursor};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Point, Styled as _, Window,
+    IntoElement as _, Modifiers, ParentElement as _, Pixels, Point, Styled as _, Window,
     component::input::{EditorState, InputEvent, InputHitArea, InputState},
     div,
 };
@@ -163,9 +164,50 @@ impl Workspace {
         self.documents.open_buffers_snapshot()
     }
 
-    /// Hovering the mouse over a math expression in `.tex` opens Folio's native hover preview
-    /// popover; normal keyboard cursor movement never triggers it.
+    /// Ctrl+hover over a figure reference (`\includegraphics` / `\ref{fig:...}`) or math
+    /// expression in `.tex` opens a compact lightweight preview card directly above/below it.
     pub(super) fn latex_handle_editor_mouse_move(
+        &mut self,
+        path: &str,
+        editor: &Entity<EditorState>,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        self.latex.last_editor_mouse = Some((path.to_owned(), position));
+        if !modifiers.control {
+            if self.latex.dismiss_hover_preview() {
+                cx.notify();
+            }
+            return;
+        }
+        self.latex_evaluate_ctrl_hover(path, editor, position, cx);
+    }
+
+    pub(super) fn latex_handle_modifiers_changed(
+        &mut self,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if !modifiers.control {
+            if self.latex.dismiss_hover_preview() {
+                cx.notify();
+            }
+            return;
+        }
+        let Some((path, position)) = self.latex.last_editor_mouse.clone() else {
+            return;
+        };
+        if path != self.documents.active() || !files::is_tex(Path::new(&path)) {
+            return;
+        }
+        let Some(editor) = self.documents.open_editor(&path).cloned() else {
+            return;
+        };
+        self.latex_evaluate_ctrl_hover(&path, &editor, position, cx);
+    }
+
+    fn latex_evaluate_ctrl_hover(
         &mut self,
         path: &str,
         editor: &Entity<EditorState>,
@@ -173,48 +215,114 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.latex.math_editor.is_some() || self.latex.rename.is_some() {
-            if self.latex.dismiss_math_hover() {
+            if self.latex.dismiss_hover_preview() {
                 cx.notify();
             }
             return;
         }
-        let found = {
+        let hit_data = {
             let ed = editor.read(cx);
-            let Some(hit) = ed.hit_test(position) else {
-                if self.latex.dismiss_math_hover() {
-                    cx.notify();
-                }
-                return;
-            };
-            let InputHitArea::Text { offset, .. } = hit.area else {
-                if self.latex.dismiss_math_hover() {
-                    cx.notify();
-                }
-                return;
-            };
-            let text = ed.value().to_string();
-            folio_latex_core::editing::math_at_cursor(&text, offset)
+            ed.hit_test(position).and_then(|h| match h.area {
+                InputHitArea::Text { offset, .. } => Some((ed.value().to_string(), offset)),
+                _ => None,
+            })
+        };
+        let Some((text, offset)) = hit_data else {
+            if self.latex.dismiss_hover_preview() {
+                cx.notify();
+            }
+            return;
         };
 
-        if let Some(math) = found {
-            let same_formula = self.latex.math_hover.as_ref().is_some_and(|cur| {
-                cur.file_path == path && cur.range == math.range && cur.latex == math.latex
+        // 1. Check figure thumbnail target (`\includegraphics{...}` or `\ref{fig:...}` with image).
+        let index = self.latex.snapshot_index();
+        let project_root = self
+            .projects
+            .directory()
+            .map(|p| p.root_path())
+            .or_else(|| Path::new(path).parent().map(Path::to_path_buf));
+        if let Some(root) = project_root.as_deref()
+            && let Some((range, abs_path, rel_label)) =
+                resolve_hovered_image(root, &text, offset, &index)
+        {
+            self.ensure_latex_image_thumb(&abs_path, cx);
+            let content = HoverPreviewContent::Image {
+                abs_path,
+                rel_label,
+            };
+            let same = self.latex.hover_preview.as_ref().is_some_and(|cur| {
+                cur.file_path == path && cur.range == range && cur.content == content
             });
-            if !same_formula {
-                self.latex.math_hover_seq = self.latex.math_hover_seq.wrapping_add(1);
-                self.latex.math_hover = Some(MathHoverState {
+            if !same {
+                self.latex.hover_seq = self.latex.hover_seq.wrapping_add(1);
+                self.latex.hover_preview = Some(LatexHoverPreview {
                     file_path: path.to_owned(),
-                    range: math.range,
-                    latex: math.latex,
-                    display: math.display,
+                    range,
+                    content,
                     anchor: position,
-                    seq: self.latex.math_hover_seq,
+                    seq: self.latex.hover_seq,
                 });
                 cx.notify();
             }
-        } else if self.latex.dismiss_math_hover() {
+            return;
+        }
+
+        // 2. Check math expression (`$...$`, `$$...$$`, `\[...\]`, `equation`, `align`, ...).
+        if let Some(math) = folio_latex_core::editing::math_at_cursor(&text, offset) {
+            let content = HoverPreviewContent::Math {
+                latex: math.latex,
+                display: math.display,
+            };
+            let same = self.latex.hover_preview.as_ref().is_some_and(|cur| {
+                cur.file_path == path && cur.range == math.range && cur.content == content
+            });
+            if !same {
+                self.latex.hover_seq = self.latex.hover_seq.wrapping_add(1);
+                self.latex.hover_preview = Some(LatexHoverPreview {
+                    file_path: path.to_owned(),
+                    range: math.range,
+                    content,
+                    anchor: position,
+                    seq: self.latex.hover_seq,
+                });
+                cx.notify();
+            }
+            return;
+        }
+
+        if self.latex.dismiss_hover_preview() {
             cx.notify();
         }
+    }
+
+    fn ensure_latex_image_thumb(&mut self, abs_path: &Path, cx: &mut Context<Self>) {
+        if self.latex.image_thumbs.contains_key(abs_path) {
+            return;
+        }
+        let key = abs_path.to_path_buf();
+        self.latex
+            .image_thumbs
+            .insert(key.clone(), ImageThumbSlot::Loading);
+        cx.spawn(async move |this, cx| {
+            let decode_path = key.clone();
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { math_preview::decode_thumbnail_blocking(&decode_path) })
+                .await;
+            let slot = match decoded {
+                Some((image, width, height)) => ImageThumbSlot::Ready {
+                    image,
+                    width,
+                    height,
+                },
+                None => ImageThumbSlot::Failed,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.latex.image_thumbs.insert(key, slot);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Double-clicking inside a `.tex` math expression opens the Markdown-style Formula Editor Modal.
@@ -241,7 +349,7 @@ impl Workspace {
             return false;
         };
 
-        self.latex.math_hover = None;
+        self.latex.hover_preview = None;
         let modal_editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("latex")
@@ -383,7 +491,7 @@ impl Workspace {
             }
         };
 
-        self.latex.math_hover = None;
+        self.latex.hover_preview = None;
         let input = cx.new(|cx| InputState::new(window, cx).default_value(original.clone()));
         cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -624,21 +732,22 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_latex_math_hover(
+    pub(super) fn render_latex_hover_preview(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let hover = self.latex.math_hover.as_ref()?;
+        let hover = self.latex.hover_preview.as_ref()?;
         if hover.file_path != self.documents.active() || self.latex.math_editor.is_some() {
             return None;
         }
         let index = self.latex.snapshot_index();
-        math_preview::render_hover_math_popover(
+        math_preview::render_hover_preview(
             hover,
             &self.math,
             &index.macros,
             &self.latex.math_last_good,
+            &self.latex.image_thumbs,
             window,
             cx,
         )
@@ -661,9 +770,12 @@ impl Workspace {
             }),
             cx,
         );
+        // Must be `.absolute().inset_0()` so the modal's translucent backdrop overlays
+        // the live workspace rather than displacing it in the root flex column.
         Some(
             div()
-                .size_full()
+                .absolute()
+                .inset_0()
                 .capture_action(cx.listener(|app, _: &Compile, window, cx| {
                     app.latex_apply_formula_editor(window, cx);
                     cx.stop_propagation();
@@ -723,4 +835,35 @@ impl Workspace {
 
     #[allow(dead_code)]
     fn _kind_guard(_k: RenameableKind) {}
+}
+
+fn resolve_hovered_image(
+    project_root: &Path,
+    text: &str,
+    offset: usize,
+    index: &folio_latex_core::index::ProjectIndex,
+) -> Option<(std::ops::Range<usize>, std::path::PathBuf, String)> {
+    match folio_latex_core::navigation::symbol_at_offset(text, offset)? {
+        SymbolAtCursor::GraphicsFile { target, range } => {
+            let rel = folio_latex_core::navigation::resolve_graphics_target(
+                project_root,
+                &target,
+                &index.graphics_paths,
+            )?;
+            let abs = project_root.join(&rel);
+            abs.is_file().then_some((range, abs, rel))
+        }
+        SymbolAtCursor::LabelRef { label, range } | SymbolAtCursor::LabelDef { label, range } => {
+            let def = index.labels.iter().find(|l| l.label == label)?;
+            let img = def.image_path.as_deref()?;
+            let rel = folio_latex_core::navigation::resolve_graphics_target(
+                project_root,
+                img,
+                &index.graphics_paths,
+            )?;
+            let abs = project_root.join(&rel);
+            abs.is_file().then_some((range, abs, rel))
+        }
+        _ => None,
+    }
 }
