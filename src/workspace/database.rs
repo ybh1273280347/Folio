@@ -821,7 +821,7 @@ impl Workspace {
         let display_title = title_from_rel_path(&file.path);
         let content = match clean_ext.as_str() {
             "md" => Some(build_new_markdown_with_frontmatter(&display_title, properties)),
-            "canvas" => Some("{\n  \"nodes\": [],\n  \"edges\": []\n}\n".to_owned()),
+            "canvas" => Some(folio_canvas::SceneFile::empty_json()),
             "base" => Some(BaseDocument::default_for_folder(normalized_folder.as_deref())
                 .to_json().map_err(io::Error::other)?),
             _ => None,
