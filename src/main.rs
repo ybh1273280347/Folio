@@ -16,6 +16,7 @@ mod http;
 mod image;
 mod web_view;
 mod i18n;
+mod latex;
 mod markdown;
 mod math;
 mod math_layout;

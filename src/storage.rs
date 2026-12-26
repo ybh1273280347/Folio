@@ -243,6 +243,8 @@ pub fn add_project(config: &mut ProjectConfig, folder: &Path) -> io::Result<Proj
         folder: normalized,
         main_file,
         engine: Engine::default(),
+        shell_escape: false,
+        document_engines: Default::default(),
     };
     config.projects.push(project.clone());
     config.active_id = Some(project.id.clone());

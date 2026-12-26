@@ -226,6 +226,8 @@ impl Projects {
             folder: dirs::home_dir().expect("用户主目录存在").join(".Folio").to_string_lossy().into_owned(),
             main_file: String::new(),
             engine: Engine::Xelatex,
+            shell_escape: false,
+            document_engines: Default::default(),
         };
         (Self {
             default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions,
@@ -377,12 +379,46 @@ impl Workspace {
         if self.build.is_running() {
             return;
         }
+        let active_target = self.compile_target();
         if let Some(project) = self.projects.active_project_mut() {
-            project.engine = engine;
+            let target = active_target
+                .as_deref()
+                .filter(|t| files::is_tex(Path::new(t)))
+                .unwrap_or(&project.main_file.clone())
+                .to_owned();
+            project.set_document_engine(&target, engine);
             if let Err(error) = self.projects.save() {
                 self.report(error, cx);
             }
             cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_shell_escape(&mut self, cx: &mut Context<Self>) {
+        if self.build.is_running() {
+            return;
+        }
+        if let Some(project) = self.projects.active_project_mut() {
+            project.shell_escape = !project.shell_escape;
+            if let Err(error) = self.projects.save() {
+                self.report(error, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn enable_shell_escape(&mut self, cx: &mut Context<Self>) {
+        if self.build.is_running() {
+            return;
+        }
+        if let Some(project) = self.projects.active_project_mut() {
+            if !project.shell_escape {
+                project.shell_escape = true;
+                if let Err(error) = self.projects.save() {
+                    self.report(error, cx);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -493,6 +529,7 @@ impl Workspace {
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
         self.reset_database_after_project_switch(cx);
+        self.reset_latex_on_project_switch();
         cx.notify();
         Ok(())
     }
@@ -587,6 +624,8 @@ impl Workspace {
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
         self.reset_database_after_project_switch(cx);
+        self.reset_latex_on_project_switch();
+        self.refresh_latex_index(cx);
         cx.notify();
         Ok(())
     }
@@ -1713,6 +1752,8 @@ mod tests {
             folder: format!("/tmp/{id}"),
             main_file: String::new(),
             engine: Engine::default(),
+            shell_escape: false,
+            document_engines: Default::default(),
         }
     }
 

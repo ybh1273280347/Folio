@@ -327,8 +327,49 @@ pub fn cjk_font_load_failed(msg: &str) -> String {
 }
 
 pub const COMPILER_MAIN_TEX_ONLY: BiText = BiText::new("主文件必须是 .tex 文件。", "Main file must be a .tex file.");
-pub const BUILD_LOG_TITLE: BiText = BiText::new("编译日志", "Build Logs");
-pub const BUILD_LOG_COPY_ALL: BiText = BiText::new("复制全部", "Copy All");
+pub const BUILD_LOG_COPY_ALL: BiText = BiText::new("复制原始日志", "Copy Raw Log");
+pub const BUILD_DIAG_TAB: BiText = BiText::new("诊断", "Diagnostics");
+pub const BUILD_RAW_TAB: BiText = BiText::new("原始日志", "Raw Log");
+pub const BUILD_DIAG_COPY_CTX: BiText = BiText::new("复制诊断上下文", "Copy Diagnostics Context");
+pub const BUILD_DIAG_COPIED: BiText = BiText::new("已复制", "Copied");
+pub const BUILD_DIAG_BADGE_ERR: BiText = BiText::new("错误", "ERR");
+pub const BUILD_DIAG_BADGE_WARN: BiText = BiText::new("警告", "WARN");
+pub const BUILD_DIAG_BADGE_INFO: BiText = BiText::new("提示", "INFO");
+pub const BUILD_DIAG_EMPTY: BiText = BiText::new("本次编译无错误或警告。", "No errors or warnings in this build.");
+pub const BUILD_DIAG_ENABLE_SHELL_ESCAPE: BiText = BiText::new("启用 -shell-escape 并重编", "Enable -shell-escape & Rebuild");
+pub fn build_diag_switch_engine(engine: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("切换至 {engine} 并重编"),
+        Locale::En => format!("Switch to {engine} & Rebuild"),
+    }
+}
+pub const LATEX_NAV_TITLE: BiText = BiText::new("文档结构", "Document");
+pub const LATEX_NAV_OUTLINE: BiText = BiText::new("大纲", "Outline");
+pub const LATEX_NAV_FLOATS: BiText = BiText::new("图表", "Floats");
+pub const LATEX_NAV_NO_OUTLINE: BiText = BiText::new("未检测到章节标题", "No section headings found");
+pub const LATEX_NAV_NO_FLOATS: BiText = BiText::new("暂无带 \\label 的图/表/算法", "No labeled figures, tables, or algorithms");
+pub const LATEX_FLOAT_FIG: BiText = BiText::new("图", "Fig");
+pub const LATEX_FLOAT_TAB: BiText = BiText::new("表", "Tab");
+pub const LATEX_FLOAT_ALG: BiText = BiText::new("算法", "Alg");
+pub const LATEX_FLOAT_REF: BiText = BiText::new("标签", "Ref");
+pub const LATEX_FLOAT_INSERT_REF: BiText = BiText::new("插入 \\ref 引用", "Insert \\ref");
+pub const LATEX_MATH_EDIT_TITLE: BiText = BiText::new("编辑 LaTeX 公式", "Edit LaTeX Formula");
+pub const LATEX_RENAME_TITLE: BiText = BiText::new("重命名", "Rename");
+pub const LATEX_RENAME_APPLY: BiText = BiText::new("应用", "Apply");
+pub const LATEX_KIND_LABEL: BiText = BiText::new("标签", "Label");
+pub const LATEX_KIND_CITATION: BiText = BiText::new("文献引用", "Citation");
+pub const LATEX_REF_DEF: BiText = BiText::new("定义", "DEF");
+pub const LATEX_REF_USE: BiText = BiText::new("引用", "REF");
+pub const LATEX_FIND_REFS_NONE: BiText = BiText::new("请将光标放在 \\label、\\ref 或 \\cite 键上。", "Place cursor on a \\label, \\ref, or \\cite key.");
+pub fn latex_page_short(page: u32) -> String {
+    format!("P{page}")
+}
+pub fn latex_rename_done(replacements: usize, files: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已跨 {files} 个文件更新 {replacements} 处引用。"),
+        Locale::En => format!("Updated {replacements} occurrence(s) across {files} file(s)."),
+    }
+}
 
 pub const MD_PDF_CANCELLED: BiText = BiText::new("PDF 导出已取消。", "PDF export cancelled.");
 pub const MD_PDF_FONT_EMBED: BiText = BiText::new("无法将当前字体嵌入 PDF", "Unable to embed current font into PDF");

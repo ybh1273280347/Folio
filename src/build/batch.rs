@@ -505,6 +505,8 @@ mod tests {
             folder: temp.path().to_string_lossy().into_owned(),
             main_file: "main.tex".into(),
             engine: Engine::Lualatex,
+            shell_escape: false,
+            document_engines: Default::default(),
         };
         let targets = vec!["a.tex".into(), "b.tex".into(), "c.tex".into()];
         let seen_roots = Mutex::new(BTreeSet::new());
@@ -520,19 +522,19 @@ mod tests {
                     .unwrap()
                     .insert(item_root.to_string_lossy().into_owned());
                 if item.main_file == "b.tex" {
-                    Ok(BuildResult {
-                        status: BuildStatus::Failed,
-                        elapsed: Duration::from_millis(12),
-                        log: "line 1\n! Undefined control sequence.\nl.4 \\badcmd\n".into(),
-                        preview: None,
-                    })
+                    Ok(BuildResult::plain(
+                        BuildStatus::Failed,
+                        Duration::from_millis(12),
+                        "line 1\n! Undefined control sequence.\nl.4 \\badcmd\n".into(),
+                        None,
+                    ))
                 } else {
-                    Ok(BuildResult {
-                        status: BuildStatus::Success,
-                        elapsed: Duration::from_millis(5),
-                        log: String::new(),
-                        preview: None,
-                    })
+                    Ok(BuildResult::plain(
+                        BuildStatus::Success,
+                        Duration::from_millis(5),
+                        String::new(),
+                        None,
+                    ))
                 }
             },
         );

@@ -150,6 +150,38 @@ pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
     push_key(&mut bindings, settings.key_for("compile"), Compile, None);
     push_key(
         &mut bindings,
+        settings.key_for("synctex_forward"),
+        SyncTexForward,
+        None,
+    );
+    push_key(
+        &mut bindings,
+        settings.key_for("latex_find_refs"),
+        LatexFindReferences,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
+        settings.key_for("latex_rename"),
+        LatexRenameSymbol,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
+        settings.key_for("latex_inline_math"),
+        LatexInlineMath,
+        Some("Input"),
+    );
+    push_key(&mut bindings, "ctrl-b".into(), LatexBold, Some("Input"));
+    push_key(&mut bindings, "ctrl-i".into(), LatexEmph, Some("Input"));
+    push_key(
+        &mut bindings,
+        "ctrl-space".into(),
+        gpui_kit::component::input::ShowCompletions,
+        Some("Input"),
+    );
+    push_key(
+        &mut bindings,
         settings.key_for("toggle_sidebar"),
         ToggleSidebar,
         None,

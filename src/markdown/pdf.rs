@@ -76,12 +76,12 @@ fn write(
     background: Hsla,
     faces: FontFaces,
 ) -> io::Result<BuildResult> {
-    let cancelled = || BuildResult {
-        status: BuildStatus::Cancelled,
-        elapsed: request.started.elapsed(),
-        log: crate::i18n::media::MD_PDF_CANCELLED.get().into(),
-        preview: None,
-    };
+    let cancelled = || BuildResult::plain(
+        BuildStatus::Cancelled,
+        request.started.elapsed(),
+        crate::i18n::media::MD_PDF_CANCELLED.get().into(),
+        None,
+    );
     if request.cancelled.load(Ordering::Relaxed) {
         return Ok(cancelled());
     }
@@ -440,12 +440,12 @@ fn write(
         &pdf,
         "markdown",
     );
-    Ok(BuildResult {
-        status: BuildStatus::Success,
-        elapsed: request.started.elapsed(),
-        log: crate::i18n::media::md_pdf_exported(&request.destination),
-        preview: Some(request.preview.clone()),
-    })
+    Ok(BuildResult::plain(
+        BuildStatus::Success,
+        request.started.elapsed(),
+        crate::i18n::media::md_pdf_exported(&request.destination),
+        Some(request.preview.clone()),
+    ))
 }
 fn rectangle(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
     if w <= 0. || h <= 0. {

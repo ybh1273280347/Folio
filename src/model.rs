@@ -73,6 +73,30 @@ pub const SHORTCUT_DEFS: &[ShortcutDef] = &[
         default_key: "ctrl-enter",
     },
     ShortcutDef {
+        id: "synctex_forward",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_SYNCTEX_FORWARD,
+        default_key: "ctrl-shift-j",
+    },
+    ShortcutDef {
+        id: "latex_find_refs",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_FIND_REFS,
+        default_key: "shift-f12",
+    },
+    ShortcutDef {
+        id: "latex_rename",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_RENAME,
+        default_key: "f2",
+    },
+    ShortcutDef {
+        id: "latex_inline_math",
+        category: pref_i18n::CAT_WORKSPACE,
+        label: pref_i18n::SC_LATEX_INLINE_MATH,
+        default_key: "ctrl-shift-m",
+    },
+    ShortcutDef {
         id: "toggle_sidebar",
         category: pref_i18n::CAT_WORKSPACE,
         label: pref_i18n::SC_TOGGLE_SIDEBAR,
@@ -185,11 +209,23 @@ impl Default for Engine {
 }
 
 impl Engine {
-    pub fn latexmk_flag(self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
+        self.to_latex_core().display_name()
+    }
+
+    pub fn to_latex_core(self) -> folio_latex_core::LatexEngine {
         match self {
-            Self::Xelatex => "-xelatex",
-            Self::Pdflatex => "-pdf",
-            Self::Lualatex => "-lualatex",
+            Self::Xelatex => folio_latex_core::LatexEngine::Xelatex,
+            Self::Pdflatex => folio_latex_core::LatexEngine::Pdflatex,
+            Self::Lualatex => folio_latex_core::LatexEngine::Lualatex,
+        }
+    }
+
+    pub fn from_latex_core(engine: folio_latex_core::LatexEngine) -> Self {
+        match engine {
+            folio_latex_core::LatexEngine::Xelatex => Self::Xelatex,
+            folio_latex_core::LatexEngine::Pdflatex => Self::Pdflatex,
+            folio_latex_core::LatexEngine::Lualatex => Self::Lualatex,
         }
     }
 }
@@ -202,11 +238,36 @@ pub struct Project {
     pub folder: String,
     pub main_file: String,
     pub engine: Engine,
+    #[serde(default)]
+    pub shell_escape: bool,
+    #[serde(default)]
+    pub document_engines: BTreeMap<String, Engine>,
 }
 
 impl Project {
     pub fn root_path(&self) -> std::path::PathBuf {
         std::path::PathBuf::from(&self.folder)
+    }
+
+    /// Engine for `target` (normalized forward-slash relative path), falling back to project default.
+    pub fn effective_engine(&self, target: &str) -> Engine {
+        let key = target.trim().replace('\\', "/");
+        self.document_engines
+            .get(&key)
+            .copied()
+            .unwrap_or(self.engine)
+    }
+
+    /// Remember an engine choice for a specific main TeX file and keep the project default in sync
+    /// when `target` is the project's primary `main_file`.
+    pub fn set_document_engine(&mut self, target: &str, engine: Engine) {
+        let key = target.trim().replace('\\', "/");
+        if !key.is_empty() {
+            self.document_engines.insert(key.clone(), engine);
+        }
+        if key.is_empty() || key == self.main_file.trim().replace('\\', "/") {
+            self.engine = engine;
+        }
     }
 }
 

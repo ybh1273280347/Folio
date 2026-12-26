@@ -403,6 +403,12 @@ pub fn tooltip_compile_target(target: &str) -> String {
 pub const TOOLTIP_BUILD_SETTINGS: BiText = BiText::new("编译设置", "Build settings");
 pub const LABEL_COMPILE_ENGINE: BiText = BiText::new("编译引擎", "Compile Engine");
 pub const LABEL_MAIN_FILE: BiText = BiText::new("编译主文件", "Main File");
+pub const LABEL_BUILD_OPTIONS: BiText = BiText::new("构建选项", "Build Options");
+pub const OPTION_SHELL_ESCAPE: BiText = BiText::new("启用 -shell-escape (minted/TikZ)", "Enable -shell-escape (minted/TikZ)");
+pub const ACTION_CLEAN_REBUILD: BiText = BiText::new("清理缓存并重新编译", "Clean Rebuild");
+pub const ACTION_SYNCTEX_FORWARD: BiText = BiText::new("正向同步到 PDF · Ctrl+Shift+J", "Forward sync to PDF · Ctrl+Shift+J");
+pub const ERR_SYNCTEX_NOT_READY: BiText = BiText::new("尚无 SyncTeX 数据，请先编译一次 LaTeX 文档。", "No SyncTeX data yet. Compile the LaTeX document first.");
+pub const ERR_SYNCTEX_NO_MATCH: BiText = BiText::new("当前光标行在 PDF 中无对应位置。", "No matching PDF position for the current line.");
 pub const TOOLTIP_COLLAPSE_RIGHT_HUB: BiText = BiText::new("收起右侧功能栏", "Collapse right panel");
 pub const TOOLTIP_EXPAND_RIGHT_HUB: BiText = BiText::new("展开右侧功能栏", "Expand right panel");
 

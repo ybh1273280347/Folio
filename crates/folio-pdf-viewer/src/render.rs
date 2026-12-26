@@ -738,6 +738,27 @@ impl Render for PdfView {
                         slot = slot.child(b);
                     }
                 }
+                // SyncTeX forward-search highlight pulse (supports multi-line wrapped boxes).
+                if let Some((sync_page, rects)) = self.synctex_highlight.as_ref()
+                    && *sync_page == i
+                {
+                    let sync_fill = Hsla { a: 0.22, ..style.accent };
+                    let sync_border = Hsla { a: 0.78, ..style.accent };
+                    for r in rects {
+                        slot = slot.child(
+                            div()
+                                .absolute()
+                                .left(px((r.x * page_width - 3.0).max(0.0)))
+                                .top(px((r.y * disp_h - 1.5).max(0.0)))
+                                .w(px((r.w * page_width + 6.0).min(page_width)))
+                                .h(px((r.h * disp_h + 3.0).min(disp_h)))
+                                .rounded(px(3.0))
+                                .bg(sync_fill)
+                                .border_1()
+                                .border_color(sync_border),
+                        );
+                    }
+                }
                 slot
             };
             // Clickable link annotations: transparent overlays that navigate on click
@@ -975,6 +996,18 @@ impl Render for PdfView {
                         this.text_sel = None;
                         this.palette_open = false;
                         if let Some((pg, n)) = this.point_to_page(_ev.position) {
+                            if _ev.click_count >= 2 {
+                                if let Some(&(pw, ph)) = this.dims.get(pg) {
+                                    cx.emit(PdfEvent::DoubleClicked {
+                                        page: pg + 1,
+                                        x_pt: (n.x as f64) * (pw as f64),
+                                        y_pt: (n.y as f64) * (ph as f64),
+                                    });
+                                }
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                                return;
+                            }
                             let on_text = match this.page_text.get(&pg) {
                                 Some(TextSlot::Ready(pt)) => pt.hits_text(n),
                                 _ => true,

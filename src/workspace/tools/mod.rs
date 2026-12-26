@@ -169,6 +169,8 @@ mod tests {
             folder: current.path().to_string_lossy().into_owned(),
             main_file: String::new(),
             engine: Default::default(),
+            shell_escape: false,
+            document_engines: Default::default(),
         };
 
         let current_key = crate::ai::canonical_project_key(&current_root);

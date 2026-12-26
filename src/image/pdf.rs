@@ -18,12 +18,12 @@ use crate::export_provenance::{self, DERIVED_PDF_KEYWORD};
 const MAX_PDF_POINTS: f32 = 14400.0;
 
 fn cancelled_result(started: Instant) -> BuildResult {
-    BuildResult {
-        status: BuildStatus::Cancelled,
-        elapsed: started.elapsed(),
-        log: crate::i18n::media::MD_PDF_CANCELLED.get().into(),
-        preview: None,
-    }
+    BuildResult::plain(
+        BuildStatus::Cancelled,
+        started.elapsed(),
+        crate::i18n::media::MD_PDF_CANCELLED.get().into(),
+        None,
+    )
 }
 
 fn clamp_pdf_dimensions(raw_w: f32, raw_h: f32) -> (f32, f32) {
@@ -164,12 +164,12 @@ pub fn export_image_to_pdf(
         let _ = export_provenance::record_derived_pdf(root, source, destination, &pdf, "image");
     }
 
-    Ok(BuildResult {
-        status: BuildStatus::Success,
-        elapsed: started.elapsed(),
-        log: crate::i18n::media::md_pdf_exported(destination),
-        preview: Some(preview.to_path_buf()),
-    })
+    Ok(BuildResult::plain(
+        BuildStatus::Success,
+        started.elapsed(),
+        crate::i18n::media::md_pdf_exported(destination),
+        Some(preview.to_path_buf()),
+    ))
 }
 
 #[cfg(test)]

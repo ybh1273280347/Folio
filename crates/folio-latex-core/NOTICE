@@ -1,0 +1,10 @@
+folio-latex-core
+Adapted from Lattice (https://github.com/lattice-writer/lattice), src-tauri/lattice-core.
+Original work Copyright 2026 Leonardo and the Lattice contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE).
+
+Modifications for Folio:
+- Decoupled LaTeX build orchestration, diagnostics, SyncTeX, and project indexing
+  from Lattice's Tauri/manifest/Overleaf/Synara runtime.
+- Added Folio-native configuration contracts, diagnostic context formatting,
+  project-scoped shell-escape control, and CS-focused project semantic indexing.

@@ -1,22 +1,26 @@
 use std::{
-    fs,
-    io::{self, BufRead, BufReader, Read},
-    path::Path,
-    process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use super::{BuildResult, BuildStatus};
-use crate::{files, model::Project};
+use crate::{
+    files,
+    model::{Engine, Project},
+};
+use folio_latex_core::{
+    BuildRequest, BuildStatus as CoreBuildStatus, build as core_build,
+    synctex::SyncTexContext,
+};
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+pub fn work_dir_for(build_root: &Path, project_id: &str) -> PathBuf {
+    build_root.join(project_id).join("work")
+}
+
+pub fn clean_tex_work_dir(build_root: &Path, project_id: &str) -> io::Result<()> {
+    core_build::clean_work_dir(&work_dir_for(build_root, project_id))
+}
 
 pub fn compile_tex(
     project: &Project,
@@ -30,155 +34,85 @@ pub fn compile_tex(
             crate::i18n::media::COMPILER_MAIN_TEX_ONLY.get(),
         ));
     }
-    let source = files::project_path(&project.root_path(), &project.main_file)?;
-    run_latexmk(
-        project,
-        &source,
-        &source.with_extension("pdf"),
-        build_root,
-        cancelled,
-        on_log,
-    )
-}
-
-fn run_latexmk(
-    project: &Project,
-    source: &Path,
-    destination: &Path,
-    build_root: &Path,
-    cancelled: Arc<AtomicBool>,
-    mut on_log: impl FnMut(&str),
-) -> io::Result<BuildResult> {
-    let output = build_root.join(&project.id).join("work");
-    fs::create_dir_all(&output)?;
-    let pdf_name = source
-        .file_stem()
-        .expect("TeX source has a file stem")
-        .to_string_lossy()
-        .to_string();
-    let pdf = output.join(format!("{pdf_name}.pdf"));
-    // latexmk owns output freshness; deleting its PDF defeats incremental builds.
-    let started = Instant::now();
-    if cancelled.load(Ordering::Relaxed) {
-        return Ok(BuildResult {
-            status: BuildStatus::Cancelled,
-            elapsed: Duration::ZERO,
-            log: String::new(),
-            preview: None,
-        });
-    }
-
-    let mut command = Command::new("latexmk");
-    #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW, also for latexmk's child console.
-    let mut child = command
-        .args([
-            project.engine.latexmk_flag(),
-            "-interaction=nonstopmode",
-            "-halt-on-error",
-            "-file-line-error",
-            "-no-shell-escape",
-        ])
-        .arg(format!("-outdir={}", output.display()))
-        .arg(source)
-        .current_dir(project.root_path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let stdout_sender = sender.clone();
-    let stdout_reader = thread::spawn(move || forward_output(stdout, stdout_sender));
-    let stderr_reader = thread::spawn(move || forward_output(stderr, sender));
-    let mut log = String::new();
-    let exit = loop {
-        for line in receiver.try_iter() {
-            log.push_str(&line);
-            on_log(&line);
-        }
-        if cancelled.load(Ordering::Relaxed) {
-            terminate_process_tree(&mut child, pid);
-            break None;
-        }
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        thread::sleep(Duration::from_millis(40));
-    };
-    stdout_reader
-        .join()
-        .expect("stdout reader thread panicked")?;
-    stderr_reader
-        .join()
-        .expect("stderr reader thread panicked")?;
-    for line in receiver.try_iter() {
-        log.push_str(&line);
-        on_log(&line);
-    }
-    if exit.is_none() {
-        return Ok(BuildResult {
-            status: BuildStatus::Cancelled,
-            elapsed: started.elapsed(),
-            log,
-            preview: None,
-        });
-    }
-    if !exit.expect("checked above").success() {
-        return Ok(BuildResult {
-            status: BuildStatus::Failed,
-            elapsed: started.elapsed(),
-            log,
-            preview: None,
-        });
-    }
-
+    let root = project.root_path();
+    let source = files::project_path(&root, &project.main_file)?;
+    let destination = source.with_extension("pdf");
+    let work_dir = work_dir_for(build_root, &project.id);
     let preview = build_root.join(&project.id).join("preview.pdf");
-    fs::copy(&pdf, &preview)?;
-    fs::copy(&pdf, destination)?;
-    if let Ok(bytes) = fs::read(&pdf) {
-        let _ = crate::export_provenance::record_derived_pdf(
-            &project.root_path(),
-            &source,
-            destination,
-            &bytes,
-            "tex",
-        );
-    }
-    Ok(BuildResult {
-        status: BuildStatus::Success,
-        elapsed: started.elapsed(),
-        log,
-        preview: Some(preview),
-    })
-}
 
-fn forward_output(mut output: impl Read, sender: mpsc::Sender<String>) -> io::Result<()> {
-    let mut reader = BufReader::new(&mut output);
-    let mut bytes = Vec::new();
-    while reader.read_until(b'\n', &mut bytes)? > 0 {
-        let line = String::from_utf8_lossy(&bytes).into_owned();
-        if sender.send(line).is_err() {
-            return Ok(());
-        }
-        bytes.clear();
-    }
-    Ok(())
-}
-
-fn terminate_process_tree(child: &mut Child, pid: u32) {
-    if cfg!(target_os = "windows") {
-        let mut command = Command::new("taskkill");
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        let _ = command
-            .args(["/pid", &pid.to_string(), "/T", "/F"])
-            .status();
+    // Respect `% !TEX program = ...` magic comment only when the user hasn't explicitly pinned a
+    // per-document engine yet; otherwise honor the project's effective engine.
+    let rel_main = project.main_file.trim().replace('\\', "/");
+    let engine = if project.document_engines.contains_key(&rel_main) {
+        project.effective_engine(&rel_main)
     } else {
-        let _ = child.kill();
+        fs::read_to_string(&source)
+            .ok()
+            .and_then(|src| folio_latex_core::root::parse_magic_directives(&src).program)
+            .map(Engine::from_latex_core)
+            .unwrap_or_else(|| project.effective_engine(&rel_main))
+    };
+
+    let request = BuildRequest {
+        project_root: root.clone(),
+        main_file: rel_main.clone(),
+        engine: engine.to_latex_core(),
+        work_dir: work_dir.clone(),
+        preview_pdf: preview.clone(),
+        output_pdf: Some(destination.clone()),
+        shell_escape: project.shell_escape,
+        synctex: true,
+    };
+
+    let outcome = core_build::compile(&request, cancelled, on_log)?;
+    let status = match outcome.status {
+        CoreBuildStatus::Success => BuildStatus::Success,
+        CoreBuildStatus::Cancelled => BuildStatus::Cancelled,
+        CoreBuildStatus::Failed | CoreBuildStatus::Stalled => BuildStatus::Failed,
+    };
+
+    if status == BuildStatus::Success {
+        if let Ok(bytes) = fs::read(&destination) {
+            let _ = crate::export_provenance::record_derived_pdf(
+                &root,
+                &source,
+                &destination,
+                &bytes,
+                "tex",
+            );
+        }
     }
-    let _ = child.wait();
+
+    let synctex = outcome.synctex_map.map(|map| {
+        let stem = source
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let pdf_for_synctex = work_dir.join(format!("{stem}.pdf"));
+        SyncTexContext {
+            project_root: root,
+            pdf_path: if pdf_for_synctex.is_file() {
+                pdf_for_synctex
+            } else {
+                destination
+            },
+            synctex_map: map,
+        }
+    });
+
+    Ok(BuildResult {
+        status,
+        elapsed: outcome.elapsed,
+        log: outcome.log,
+        preview: outcome.preview_pdf,
+        diagnostics: outcome.diagnostics,
+        synctex,
+        pages_written: outcome.pages_written,
+        conference_template: outcome.conference_template,
+        engine: Some(engine),
+        main_file: Some(rel_main),
+    })
 }
 
 #[cfg(test)]
@@ -186,8 +120,6 @@ mod tests {
     use super::*;
     use crate::model::Engine;
 
-    /// This acceptance check runs real TeX engines; keep it opt-in so normal
-    /// file-operation checks do not repeatedly rebuild documents.
     #[test]
     #[ignore = "requires installed TeX Live"]
     fn real_tex_publishes_next_to_source_and_preserves_last_good_preview() {
@@ -205,6 +137,8 @@ mod tests {
             folder: folder.to_string_lossy().into_owned(),
             main_file: "main.tex".into(),
             engine: Engine::Xelatex,
+            shell_escape: false,
+            document_engines: Default::default(),
         };
         let build = temp.path().join("builds");
         for engine in [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex] {
@@ -217,6 +151,7 @@ mod tests {
                 "{engine:?}: {}",
                 result.log
             );
+            assert!(result.synctex.is_some());
             assert!(
                 fs::read(folder.join("main.pdf"))
                     .unwrap()
@@ -232,6 +167,7 @@ mod tests {
         let failed =
             compile_tex(&project, &build, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
         assert_eq!(failed.status, BuildStatus::Failed);
+        assert!(!failed.diagnostics.is_empty());
         assert_eq!(
             fs::read(build.join("smoke/preview.pdf")).unwrap(),
             published

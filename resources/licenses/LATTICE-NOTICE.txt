@@ -1,0 +1,39 @@
+Lattice
+Copyright 2026 Leonardo and the Lattice contributors
+
+Lattice is licensed under the Apache License, Version 2.0 (see LICENSE).
+The native Mac app in gpui/ (the app Macs run, beside the classic Tauri app
+that Windows and Linux run) is a separate program licensed under
+GPL-3.0-or-later (see gpui/LICENSE and gpui/README.md).
+Releases up to and including 0.1.341 were distributed under
+GPL-3.0-or-later and remain available under those terms.
+
+Third-party components keep their own licenses. THIRD_PARTY_NOTICES.md
+records each of them; the notices it reproduces ship with the application.
+
+Exception: Trellis is not covered by the Apache License.
+@danfessler/trellis (and @danfessler/trellis-react) is licensed under its
+own non-commercial license (with a commercial tier), not Apache-2.0. Its
+license files are in public/licenses/trellis-LICENSE.md,
+trellis-LICENSE-NONCOMMERCIAL.md and trellis-LICENSE-COMMERCIAL.md. The
+classic app ships them in its licenses/ folder. The native Mac app has no
+such folder: it carries the three license texts in its built-in notices
+(THIRD_PARTY_NOTICES.md), shown under Settings › About › Acknowledgements.
+Its terms apply to anyone using the classic app: the free tier permits
+non-commercial use only, so use at a company or for-profit organization
+requires a Trellis license from its author. Lattice applies a small patch
+to Trellis (patches/@danfessler__trellis@0.2.0.patch).
+
+The native Mac app includes a Rust/GPUI port of Trellis 0.2.0
+(gpui/crates/trellis), distributed under GPL-3.0-or-later by written
+permission from Trellis's author Dan Fessler, given by email on December
+18, 2026: "Thanks for reaching out and checking. Yes this should be fine,
+though please consider contributing to me as a github sponsor if you can.
+Really awesome work with Lattice and the rust port of Trellis." Every
+ported file retains Dan Fessler's copyright notice, and the crate stays
+inside the GPL-3.0-or-later gpui/ tree (not under Apache-2.0).
+Uses Trellis by DanFessler - github.com/DanFessler/trellis
+
+The visual Markdown editor was originally built on Open Knowledge by
+Inkeep (https://github.com/inkeep/open-knowledge). That code has been
+removed; the current editor is Lattice's own implementation.

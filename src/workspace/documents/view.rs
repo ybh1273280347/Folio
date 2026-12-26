@@ -776,6 +776,38 @@ impl Workspace {
                         cx.notify();
                     })),
             ));
+        } else if !special_open
+            && !self.documents.active.is_empty()
+            && files::is_tex(Path::new(&self.documents.active))
+        {
+            let outline_open = self.latex.nav_open;
+            let outline_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
+            bar = bar.child(with_folio_tooltip(
+                "latex-tab-outline-tip",
+                "tab-bar",
+                outline_tip,
+                Button::new("latex-tab-outline")
+                    .ghost()
+                    .compact()
+                    .with_size(px(16.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(RADIUS.chip)
+                    .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                    .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
+                    .accessibility_label(outline_tip)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.latex.toggle_nav();
+                        if app.latex.nav_open {
+                            app.refresh_latex_index(cx);
+                        }
+                        cx.notify();
+                    })),
+            ));
         }
 
         if !special_open && !self.documents.tabs.is_empty() {
@@ -1834,6 +1866,115 @@ impl Workspace {
                     slot = slot.child(base.clone());
                 }
                 content = content.child(slot);
+            } else if files::is_tex(Path::new(&self.documents.active)) {
+                let active_path = self.documents.active.clone();
+                let hover_path = active_path.clone();
+                let hover_editor = document.editor.clone();
+                let dbl_path = active_path.clone();
+                let dbl_editor = document.editor.clone();
+                let editor_surface = div()
+                    .id("latex-editor-surface-host")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _, cx| {
+                        app.latex_handle_editor_mouse_move(
+                            &hover_path,
+                            &hover_editor,
+                            ev.position,
+                            ev.modifiers,
+                            cx,
+                        );
+                    }))
+                    .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            app.latex.last_editor_mouse = None;
+                            if app.latex.dismiss_hover_preview() {
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .capture_any_mouse_down(cx.listener(
+                        move |app, ev: &MouseDownEvent, window, cx| {
+                            if ev.button == MouseButton::Left && ev.click_count == 2
+                                && app.latex_try_open_formula_modal_at(
+                                    &dbl_path,
+                                    &dbl_editor,
+                                    ev.position,
+                                    window,
+                                    cx,
+                                )
+                            {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .child(self.render_code_editor_surface(
+                        SharedString::from("code-editor-surface"),
+                        &document.editor,
+                        document,
+                        Some("editor-zoom-hud"),
+                        cx,
+                    ));
+                let rename_bar = self.render_latex_rename_bar(cx);
+                let refs_drawer = self.render_latex_references_drawer(window, cx);
+                let (nav_drawer, nav_resize) = self.render_latex_nav_drawer(window, cx);
+                let main_col = div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(editor_surface)
+                            .when_some(rename_bar, |el, bar| el.child(bar)),
+                    )
+                    .when_some(refs_drawer, |col, drawer| col.child(drawer));
+                content = content.child(
+                    div()
+                        .id("latex-editor-split-host")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .overflow_hidden()
+                        .on_drag_move(cx.listener(
+                            |app, ev: &DragMoveEvent<crate::latex::nav_panel::LatexNavResizeDrag>, _, cx| {
+                                if let Some((start_x, start_w)) = app.latex.nav_drag {
+                                    let delta = f32::from(ev.event.position.x) - start_x;
+                                    let next = (start_w + delta).clamp(
+                                        crate::latex::nav_panel::NAV_PANEL_MIN_WIDTH,
+                                        crate::latex::nav_panel::NAV_PANEL_MAX_WIDTH,
+                                    );
+                                    if (app.latex.nav_width - next).abs() >= 1.0 {
+                                        app.latex.nav_width = next;
+                                        app.latex.nav_tab_selection.reset();
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, _| {
+                                app.latex.nav_drag = None;
+                            }),
+                        )
+                        .when_some(nav_drawer, |row, drawer| row.child(drawer))
+                        .when_some(nav_resize, |row, handle| row.child(handle))
+                        .child(main_col),
+                );
             } else {
                 content = content.child(self.render_code_editor_surface(
                     SharedString::from("code-editor-surface"),

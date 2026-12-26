@@ -43,6 +43,7 @@ impl Render for Workspace {
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
+            || self.latex.math_editor.is_some()
             || self.image_lightbox.is_some()
             || self.table_lightbox.is_some()
             || self.database.is_fullscreen();
@@ -60,9 +61,19 @@ impl Render for Workspace {
             self.zen_mode, graph_open || database_open, modal_open || show_work_area_drop, window, cx,
         );
         self.build.sync_preview_visibility(!self.zen_mode && !graph_open && !database_open, window, cx);
-        let engine = self.projects.directory().map(|project| project.engine);
+        let resolved_target = self.compile_target();
+        let engine = self.projects.directory().map(|project| {
+            resolved_target
+                .as_deref()
+                .filter(|t| files::is_tex(Path::new(t)))
+                .map(|t| project.effective_engine(t))
+                .unwrap_or(project.engine)
+        });
+        let shell_escape = self.projects.directory().is_some_and(|p| p.shell_escape);
         let engine_app = cx.entity();
         let main_app = cx.entity();
+        let options_app = cx.entity();
+        let clean_app = cx.entity();
         let main_label = self.projects.directory()
             .map(|project| project.main_file.clone())
             .filter(|path| !path.is_empty())
@@ -493,6 +504,9 @@ impl Render for Workspace {
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .track_focus(&self.focus)
             .key_context("FolioWorkspace")
+            .on_modifiers_changed(cx.listener(|app, ev: &ModifiersChangedEvent, _, cx| {
+                app.latex_handle_modifiers_changed(ev.modifiers, cx);
+            }))
             .on_action(cx.listener(|app, _: &ToggleAi, window, cx| {
                 if app.show_preferences {
                     cx.propagate();
@@ -536,12 +550,20 @@ impl Render for Workspace {
                 cx.listener(|app, _: &OpenFile, window, cx| app.open_file_dialog(window, cx)),
             )
             .on_action(cx.listener(Self::compile))
+            .on_action(cx.listener(Self::synctex_forward))
+            .on_action(cx.listener(Self::latex_find_references))
+            .on_action(cx.listener(Self::latex_start_rename))
+            .on_action(cx.listener(Self::latex_toggle_bold))
+            .on_action(cx.listener(Self::latex_toggle_emph))
+            .on_action(cx.listener(Self::latex_toggle_inline_math))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
                 app.dismiss_sidebar_peek(cx);
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
+                app.latex_cancel_formula_editor(window, cx);
+                app.latex.dismiss_hover_preview();
                 app.close_database_fullscreen(cx);
                 app.close_project_menu(cx);
                 app.dismiss_trash_overlay(cx);
@@ -641,7 +663,7 @@ impl Render for Workspace {
                             .text_xs()
                             .window_control_area(WindowControlArea::Drag),
                     )
-                    .when(self.compile_target().is_some(), |header| {
+                    .when(resolved_target.is_some(), |header| {
                         header.child(
                             button("compile", label)
                                 .h(px(28.))
@@ -650,10 +672,11 @@ impl Render for Workspace {
                                 .text_color(rgb(0x4b7b59))
                                 .folio_tooltip(
                                     "workspace-titlebar",
-                                    crate::i18n::workspace::tooltip_compile_target(
-                                        self.compile_target().unwrap_or_else(|| {
+                                    self.build.compile_tooltip(
+                                        resolved_target.as_deref().unwrap_or_else(|| {
                                             crate::i18n::workspace::MAIN_FILE_FALLBACK.get()
                                         }),
+                                        self.documents.source_version(),
                                     ),
                                 )
                                 .on_click(cx.listener(|app, _, window, cx| {
@@ -682,13 +705,13 @@ impl Render for Workspace {
                                         [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex]
                                             .into_iter()
                                             .fold(
-                                                menu.min_w(px(176.)).label(
+                                                menu.min_w(px(220.)).label(
                                                     crate::i18n::workspace::LABEL_COMPILE_ENGINE.get(),
                                                 ),
                                                 |menu, choice| {
                                                     let app = engine_app.clone();
                                                     menu.item(
-                                                        FolioMenuItem::new(format!("{choice:?}"))
+                                                        FolioMenuItem::new(choice.display_name())
                                                             .checked(engine == Some(choice))
                                                             .on_click(move |_, _, cx| {
                                                                 app.update(cx, |app, cx| {
@@ -698,7 +721,7 @@ impl Render for Workspace {
                                                     )
                                                 },
                                             );
-                                    main_files.iter().fold(
+                                    let menu = main_files.iter().fold(
                                         menu.separator().label(
                                             crate::i18n::workspace::LABEL_MAIN_FILE.get(),
                                         ),
@@ -715,37 +738,67 @@ impl Render for Workspace {
                                                     }),
                                             )
                                         },
-                                    )
+                                    );
+                                    let opt_app = options_app.clone();
+                                    let rebuild_app = clean_app.clone();
+                                    menu.separator()
+                                        .label(crate::i18n::workspace::LABEL_BUILD_OPTIONS.get())
+                                        .item(
+                                            FolioMenuItem::new(
+                                                crate::i18n::workspace::OPTION_SHELL_ESCAPE.get(),
+                                            )
+                                            .checked(shell_escape)
+                                            .on_click(move |_, _, cx| {
+                                                opt_app.update(cx, |app, cx| {
+                                                    app.toggle_shell_escape(cx);
+                                                })
+                                            }),
+                                        )
+                                        .item(
+                                            FolioMenuItem::new(
+                                                crate::i18n::workspace::ACTION_CLEAN_REBUILD.get(),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                rebuild_app.update(cx, |app, cx| {
+                                                    app.clean_rebuild(window, cx);
+                                                })
+                                            }),
+                                        )
                                 }),
                         ))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .gap(SPACING.inline_tight)
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .when(self.build.is_running(), |status| {
-                                status
-                                    .w(px(140.))
-                                    .text_color(rgb(crate::ui::MAIN_TEX_COLOR))
-                            })
-                            .child(status)
-                            .when(self.build.is_running(), |status| {
-                                // latexmk has no reliable percentage; show activity without inventing one.
-                                status.child(
-                                    Progress::new("build-progress")
-                                        .loading(true)
-                                        .accessibility_label(
-                                            crate::i18n::workspace::STATUS_BUILDING.get(),
-                                        )
-                                        .color(rgb(crate::ui::MAIN_TEX_COLOR))
-                                        .h(px(3.)),
-                                )
-                            }),
-                    )
+                    .when(!status.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .gap(SPACING.inline_tight)
+                                .text_xs()
+                                .text_color(if self.build.failed() {
+                                    gpui_kit::rgb(palette.danger)
+                                } else {
+                                    rgb(MUTED)
+                                })
+                                .when(self.build.is_running(), |s| {
+                                    s.w(px(120.))
+                                        .text_color(rgb(crate::ui::MAIN_TEX_COLOR))
+                                })
+                                .child(status)
+                                .when(self.build.is_running(), |s| {
+                                    // latexmk has no reliable percentage; show activity without inventing one.
+                                    s.child(
+                                        Progress::new("build-progress")
+                                            .loading(true)
+                                            .accessibility_label(
+                                                crate::i18n::workspace::STATUS_BUILDING.get(),
+                                            )
+                                            .color(rgb(crate::ui::MAIN_TEX_COLOR))
+                                            .h(px(3.)),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         titlebar_control("top-toggle-preview", IconName::Columns2, 28., 15.)
                             .when(preview_open, |c| {
@@ -1187,6 +1240,12 @@ impl Render for Workspace {
             })
             .when_some(self.table_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
+            })
+            .when_some(self.render_latex_hover_preview(window, cx), |app, preview| {
+                app.child(preview)
+            })
+            .when_some(self.render_latex_formula_modal(cx), |app, modal| {
+                app.child(deferred(modal).with_priority(20))
             })
     }
 }
