@@ -253,11 +253,13 @@ pub(crate) fn render_drawer(
             div()
                 .relative()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .child(
                     div()
                         .id("latex-nav-scroll")
                         .size_full()
+                        .min_w_0()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .px(px(8.0))
@@ -360,6 +362,7 @@ fn render_outline_tree(
     let nodes = render_outline_nodes(&tree, 0, active_idx, collapsed, cb, window, cx);
     div()
         .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -428,10 +431,13 @@ fn render_outline_nodes(
             div().w(px(14.0)).flex_shrink_0().into_any_element()
         };
 
+        let full_title: SharedString = node.heading.title.clone().into();
+        let title_truncated = crate::ui::TruncationProbe::new();
         let row = div()
             .id(("latex-outline-row", idx))
             .relative()
             .w_full()
+            .min_w_0()
             .px(px(6.0))
             .py(px(5.0))
             .rounded(px(6.0))
@@ -443,6 +449,7 @@ fn render_outline_nodes(
             .flex_row()
             .items_start()
             .gap(px(4.0))
+            .folio_tooltip_when("latex-outline", full_title.clone(), title_truncated.clone())
             .when(is_active, |r| {
                 r.child(
                     div()
@@ -458,8 +465,12 @@ fn render_outline_nodes(
             .child(chevron)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .text_size(px(12.5))
                     .line_height(px(17.5))
                     .when(is_active, |t| t.font_medium())
@@ -470,7 +481,11 @@ fn render_outline_nodes(
                     } else {
                         palette.muted
                     }))
-                    .child(node.heading.title.clone()),
+                    .child(full_title.clone())
+                    .child(crate::ui::measure_text_truncation(
+                        full_title,
+                        title_truncated,
+                    )),
             )
             .when_some(page_badge, |r, page| {
                 r.child(
@@ -483,7 +498,13 @@ fn render_outline_nodes(
                 )
             });
 
-        let mut group = div().w_full().flex().flex_col().gap(px(1.0)).child(row);
+        let mut group = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(row);
         // Smooth height + opacity disclosure matching Markdown's outline tree.
         if let Some(sample) = fold_sample
             && (!is_collapsed || sample.open > 0.001)
@@ -501,6 +522,7 @@ fn render_outline_nodes(
             let child_group = div()
                 .ml(px(ml))
                 .pl(px(pl))
+                .min_w_0()
                 .border_l_1()
                 .border_color(gpui_kit::rgb(palette.divider))
                 .flex()
