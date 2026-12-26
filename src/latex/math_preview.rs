@@ -199,6 +199,8 @@ pub(crate) fn render_formula_editor_modal(
     session: &LatexFormulaEditorState,
     math: &Entity<MathRenderer>,
     macros: &[MacroDef],
+    editor_font_family: String,
+    editor_font_size: f32,
     on_apply: Rc<dyn Fn(&mut Window, &mut App)>,
     on_cancel: Rc<dyn Fn(&mut Window, &mut App)>,
     cx: &App,
@@ -290,8 +292,8 @@ pub(crate) fn render_formula_editor_modal(
                         .appearance(false)
                         .bordered(true)
                         .size_full()
-                        .font_family("Consolas")
-                        .text_size(px(16.)),
+                        .font_family(editor_font_family)
+                        .text_size(px(editor_font_size)),
                 ),
             )
             .child(

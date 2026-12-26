@@ -758,10 +758,15 @@ impl Workspace {
         let index = self.latex.snapshot_index();
         let app_apply = cx.entity();
         let app_cancel = cx.entity();
+        let editor_font_family =
+            crate::model::monospace_family(&self.settings.editor_font).to_owned();
+        let editor_font_size = self.settings.editor_font_size as f32;
         let modal = math_preview::render_formula_editor_modal(
             session,
             &self.math,
             &index.macros,
+            editor_font_family,
+            editor_font_size,
             Rc::new(move |window, cx| {
                 app_apply.update(cx, |app, cx| app.latex_apply_formula_editor(window, cx));
             }),
