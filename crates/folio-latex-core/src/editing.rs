@@ -681,60 +681,72 @@ pub fn toggle_inline_format(text: &str, selection: Range<usize>, command: &str) 
     let end = selection.end.min(text.len()).max(start);
     let selected = &text[start..end];
 
-    if command == "$" {
-        // Unwrap if already `$...$`
-        if selected.starts_with('$') && selected.ends_with('$') && selected.len() >= 2 {
-            let inner = selected[1..selected.len() - 1].to_string();
-            let len = inner.len();
-            return SmartEdit {
-                replace_range: start..end,
-                replacement: inner,
-                cursor_offset_in_replacement: len,
-            };
+    let math = command == "$";
+    let (prefix, suffix) = if math {
+        ("$".to_owned(), '$')
+    } else {
+        (format!("\\{command}{{"), '}')
+    };
+    if selected.is_empty() {
+        // Pair delimiters in source order, closing the innermost group first.
+        let mut groups = Vec::new();
+        let mut i = 0;
+        while i < text.len() && (i <= start || !groups.is_empty()) {
+            match text.as_bytes()[i] {
+                b'%' => i += text[i..].find('\n').unwrap_or(text.len() - i),
+                b'\\' if !math && text[i..].starts_with(&prefix) => {
+                    groups.push(Some(i));
+                    i += prefix.len();
+                }
+                b'\\' => i += 2,
+                b'{' if !math => {
+                    groups.push(None);
+                    i += 1;
+                }
+                b'$' if math && groups.is_empty() => {
+                    if let Some(rest) = text[i..].strip_prefix("$$")
+                        && let Some(len) = find_closing_dollar(rest, true)
+                    {
+                        i += len + 4;
+                        continue;
+                    }
+                    groups.push(Some(i));
+                    i += 1;
+                }
+                byte if byte == suffix as u8 => {
+                    if let Some(Some(open)) = groups.pop() {
+                        let inner = open + prefix.len();
+                        if (inner..=i).contains(&start) {
+                            return SmartEdit {
+                                replace_range: open..i + 1,
+                                replacement: text[inner..i].to_owned(),
+                                cursor_offset_in_replacement: start - inner,
+                            };
+                        }
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
         }
-        if start > 0 && end < text.len() && &text[start - 1..start] == "$" && &text[end..end + 1] == "$" {
-            let inner = selected.to_string();
-            let len = inner.len();
-            return SmartEdit {
-                replace_range: (start - 1)..(end + 1),
-                replacement: inner,
-                cursor_offset_in_replacement: len,
-            };
-        }
-        let replacement = format!("${selected}$");
-        let caret = if selected.is_empty() { 1 } else { replacement.len() };
-        return SmartEdit {
-            replace_range: start..end,
-            replacement,
-            cursor_offset_in_replacement: caret,
-        };
-    }
-
-    let prefix = format!("\\{command}{{");
-    if selected.starts_with(&prefix) && selected.ends_with('}') {
-        let inner = selected[prefix.len()..selected.len() - 1].to_string();
-        let len = inner.len();
-        return SmartEdit {
-            replace_range: start..end,
-            replacement: inner,
-            cursor_offset_in_replacement: len,
-        };
-    }
-    if start >= prefix.len()
-        && end < text.len()
-        && &text[start - prefix.len()..start] == prefix
-        && &text[end..end + 1] == "}"
+    } else if let Some(inner) = selected
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix(suffix))
     {
-        let inner = selected.to_string();
-        let len = inner.len();
+        return SmartEdit {
+            replace_range: start..end,
+            replacement: inner.to_owned(),
+            cursor_offset_in_replacement: inner.len(),
+        };
+    } else if text[..start].ends_with(&prefix) && text[end..].starts_with(suffix) {
         return SmartEdit {
             replace_range: (start - prefix.len())..(end + 1),
-            replacement: inner,
-            cursor_offset_in_replacement: len,
+            replacement: selected.to_owned(),
+            cursor_offset_in_replacement: selected.len(),
         };
     }
 
-    let replacement = format!("{prefix}{selected}}}");
+    let replacement = format!("{prefix}{selected}{suffix}");
     let caret = if selected.is_empty() {
         prefix.len()
     } else {
@@ -802,6 +814,45 @@ mod tests {
         let post = smart_enter_after_newline(after_nl, after_nl.len()).unwrap();
         assert_eq!(post.replace_range, 17..20);
         assert_eq!(post.replacement, "\n    \\item \n  \\end{itemize}");
+    }
+
+    #[test]
+    fn unwraps_at_caret_without_moving_it_in_the_content() {
+        let bold = toggle_inline_format(r"\textbf{abc}", 10..10, "textbf");
+        assert_eq!(bold.replace_range, 0..12);
+        assert_eq!(bold.replacement, "abc");
+        assert_eq!(bold.cursor_offset_in_replacement, 2);
+
+        let emphasis = toggle_inline_format(r"\emph{abc}", 9..9, "emph");
+        assert_eq!(emphasis.replace_range, 0..10);
+        assert_eq!(emphasis.replacement, "abc");
+        assert_eq!(emphasis.cursor_offset_in_replacement, 3);
+
+        let math = toggle_inline_format("$abc$", 3..3, "$");
+        assert_eq!(math.replace_range, 0..5);
+        assert_eq!(math.replacement, "abc");
+        assert_eq!(math.cursor_offset_in_replacement, 2);
+    }
+
+    #[test]
+    fn unwraps_only_the_innermost_matching_command() {
+        let src = r"前\textbf{a\textbf{中{b}\}c}d}";
+        let caret = src.find("{b}").unwrap() + 1;
+        let edit = toggle_inline_format(src, caret..caret, "textbf");
+        assert_eq!(&src[edit.replace_range], r"\textbf{中{b}\}c}");
+        assert_eq!(edit.replacement, r"中{b}\}c");
+        assert_eq!(edit.cursor_offset_in_replacement, "中{".len());
+    }
+
+    #[test]
+    fn distinguishes_inline_math_from_literal_and_display_dollars() {
+        let src = r"\$ $x$ 中 $y\$z$";
+        let caret = src.find('z').unwrap();
+        let edit = toggle_inline_format(src, caret..caret, "$");
+        assert_eq!(&src[edit.replace_range], r"$y\$z$");
+        assert_eq!(edit.replacement, r"y\$z");
+        assert_eq!(toggle_inline_format("$$x$$", 2..2, "$").replace_range, 2..2);
+        assert_eq!(toggle_inline_format("$$", 1..1, "$").replacement, "");
     }
 
     #[test]
