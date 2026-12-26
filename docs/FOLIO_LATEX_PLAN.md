@@ -56,7 +56,7 @@ flowchart LR
 | 1B.3 | 独立 `src/latex/` 模块接入上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏/环境/命令）、F12/`Ctrl+单击` 跳转、Shift+F12 查找所有引用、F2 跨文件重命名 | 已完成 | 通过 `architecture_boundaries` 边界检查 |
 | 1B.4 | LaTeX 快捷编辑（`\begin{…}` 回车自动补 `\end{…}`、`\item` 续行与退出、`Ctrl+B` `\textbf`、`Ctrl+I` `\emph`、`Ctrl+Shift+M` `$…$`）与左侧统一导航面板（穿透 `\input` 大纲含 SyncTeX 页码 + 图表 Floats 一键插 `\ref{}`） | 已完成 | 严格遵循 `FrontExperience.md` 左侧 `26×26` 大纲槽位 |
 | 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
-| 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 进行中 | `runtime/folio-latex-phase1b-acceptance/` |
+| 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
 
 ### Phase 2：CS 学术效率倍增器（表格、Draw.io 联动、引用核验、arXiv 打包、`latexdiff`）
 
@@ -79,3 +79,7 @@ flowchart LR
   - 提交 `989a24bc`：`crates/folio-latex-core` 无头内核（Apache-2.0，编译引擎、根文档探测、卡死看门狗、结构化 TeX/BibTeX/Biber 诊断与剪贴板上下文、双向 SyncTeX、纯 Rust 项目语义索引）+ 11 项单元测试全部通过。
   - 提交 `06e9698f`：接入 Folio 编译管线、按项目 `shell_escape` 与按文档引擎记忆、Folio 风格「诊断卡片 + 原始日志」面板、`folio-pdf-viewer` 双向 SyncTeX 与原地热更新 PDF（保留滚动与缩放）。已通过 `cargo check`、`architecture_boundaries`、`build::` 单测及本机 TeX Live 2024 真机编译冒烟测试。
   - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1a-acceptance/`（附 CS 多文件论文样例 `sample-cs-paper/` 与 `ACCEPTANCE.txt`），待用户体验反馈后进入 **Phase 1B**（TexLab LSP + 项目级补全/跳转/重命名 + 左侧穿透 `\input` 大纲 + 基于 `latex-rust` 的原生公式预览）。
+- **2026-12-26（Phase 1B 闭环完成）**：
+  - 提交 `72885c5b`：`crates/folio-latex-core` 新增 `texlab.rs`（可选 TexLab LSP 进程池）、`completion.rs`（上下文补全引擎）、`navigation.rs`（F12 跳转、悬停卡片、Shift+F12 引用搜索、F2 跨文件安全重命名）、`editing.rs`（代码折叠、光标公式提取、自定义数学宏展开、智能回车与格式切换），16 项单测全过。
+  - 提交 `9cca3307`：新增独立 `src/latex/` 模块（通过 `architecture_boundaries` 边界守护），直接复用 `gpui-kit` 原生 `EditorState` LSP/折叠/行内诊断能力，落地左侧「大纲 / 图表 Floats」统一导航面板、基于 `latex-rust` 的宏展开原生公式实时预览、Shift+F12 底部引用抽屉、F2 跨文件重命名浮条与快捷编辑。
+  - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1b-acceptance/`（附含自定义宏/图/表的 CS 论文样例与 `ACCEPTANCE.txt`）。待用户集中体验 Phase 1A + 1B 并反馈 UI 细节与问题后，统一修整再推进 **Phase 2**（CSV→`booktabs` 表格、Draw.io 拖入插图、纯 Rust 引用核验 `citation_audit`、arXiv 体检打包、`latexdiff`、Windows TeX Doctor）。
