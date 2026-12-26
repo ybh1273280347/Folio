@@ -461,6 +461,10 @@ fn inline_map(doc: &EditorDocument, raw: &str) -> Option<InlineMap> {
         *body = offsets.original(body.clone());
         *outer = offsets.original(outer.clone());
     }
+    for (open, close) in &mut syntax.highlights {
+        *open = offsets.original(open.clone());
+        *close = offsets.original(close.clone());
+    }
     Some(syntax)
 }
 
@@ -611,6 +615,33 @@ fn locate_edit(
         left(range.end)?
     };
     let mut edit = start..end;
+    // A bold/code/link wrapper inside <mark> is not the highlight itself.
+    // Strip only the HTML delimiters when the entire marked body is cleared.
+    if !range.is_empty() && &old.text()[range.clone()] == insert.text()
+        && old.pieces().any(|(run, mark, _)| {
+            run.start < range.end && range.start < run.end && mark.highlight.is_some()
+        })
+        && insert.pieces().all(|(_, mark, _)| mark.highlight.is_none())
+    {
+        let mut cleared = old.slice(range.clone());
+        cleared.map_marks(0..cleared.len(), |mark| {
+            let mut mark = mark.clone();
+            mark.highlight = None;
+            mark
+        });
+        if cleared == *insert {
+            // Nested blocks share one source unit and its container syntax.
+            if block != unit {
+                return None;
+            }
+            let (open, close) = syntax.highlights.iter().find(|(open, close)| {
+                open.end <= start && end <= close.start
+                    && left(range.start).is_none_or(|prev| prev <= open.start)
+                    && right(range.end).is_none_or(|next| next >= close.end)
+            })?;
+            return Some((open.start..close.end, raw[open.end..close.start].to_owned()));
+        }
+    }
     if !range.is_empty()
         && old
             .pieces()
@@ -716,6 +747,8 @@ fn locate_edit(
 
 #[derive(Default)]
 struct InlineMap {
+    open_highlights: Vec<Range<usize>>,
+    highlights: Vec<(Range<usize>, Range<usize>)>,
     implicit_links: Vec<Range<usize>>,
     segments: Vec<Range<usize>>,
     hard_breaks: Vec<Range<usize>>,
@@ -732,6 +765,16 @@ impl InlineMap {
             self.implicit_links.push(span.clone());
         }
         match node {
+            Node::Html(tag) if tag.value.eq_ignore_ascii_case("</mark>") => {
+                if let Some(open) = self.open_highlights.pop() {
+                    self.highlights.push((open, span));
+                }
+            }
+            Node::Html(tag) if tag.value.eq_ignore_ascii_case("<mark>")
+                || tag.value.to_ascii_lowercase().starts_with("<mark ") =>
+            {
+                self.open_highlights.push(span);
+            }
             Node::Text(_) => self.segments.push(span),
             Node::Break(_) => {
                 self.hard_breaks.push(span.clone());

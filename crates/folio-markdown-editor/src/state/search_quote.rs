@@ -166,6 +166,22 @@ impl BlockEditorModel {
         Some((self.doc.order.rank(anchor.block)?, anchor.offset))
     }
 
+    /// Match the same saved range that deletion will edit, even when the
+    /// clicked mark is just one paragraph of a longer annotation.
+    pub fn saved_quote_contains_caret(&self, quote: &str, occurrence: usize) -> bool {
+        let BlockSelection::Text { anchor, head } = self.selection else { return false };
+        if anchor != head {
+            return false;
+        }
+        let Some(BlockSelection::Text { anchor: start, head: end }) =
+            self.quote_selection(quote, occurrence, false)
+        else {
+            return false;
+        };
+        self.doc.cmp_positions(start, head).is_ok_and(|order| order.is_le())
+            && self.doc.cmp_positions(head, end).is_ok_and(|order| order.is_le())
+    }
+
     /// Resolve a saved quote. Navigation may recover a moved highlight, while a
     /// write uses the saved ordinal so retrying cannot jump to another mark.
     pub fn quote_selection(&self, quote: &str, occurrence: usize, recover_moved: bool) -> Option<BlockSelection> {

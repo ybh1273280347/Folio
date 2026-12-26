@@ -62,6 +62,30 @@ fn deleting_markdown_annotation_keeps_other_highlights_and_formatting() {
 }
 
 #[test]
+fn cross_paragraph_note_targets_both_marks_at_the_saved_occurrence() {
+    use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection};
+
+    let source = "First **tail**\n\nhead ends\n\nSecond <mark>**tail**</mark>\n\n<mark>`head`</mark> ends";
+    let mut model = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+    let quote = "**tail**\n\n`head`";
+    let leaves: Vec<_> = model.document().leaves().map(|block| block.id()).collect();
+    model.set_selection(BlockSelection::caret(BlockPosition::new(leaves[2], 8))).unwrap();
+    assert!(model.saved_quote_contains_caret(quote, 1));
+    assert!(!model.saved_quote_contains_caret(quote, 0));
+    model.set_selection(BlockSelection::caret(BlockPosition::new(leaves[3], 2))).unwrap();
+    assert!(model.saved_quote_contains_caret(quote, 1));
+    assert_eq!(model.clear_saved_highlight(quote, 1).unwrap(), Some(true));
+    assert_eq!(model.source(), "First **tail**\n\nhead ends\n\nSecond **tail**\n\n`head` ends");
+}
+
+#[test]
+fn deleting_an_orphaned_note_does_not_rewrite_other_marks() {
+    let mut item = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
+    item.quote = "gone\n\nmissing".into();
+    assert_eq!(annotations::remove_markdown_highlight("<mark>keep</mark>", &item, MarkdownExtensions::default()).unwrap(), None);
+}
+
+#[test]
 fn deleting_a_callout_body_annotation_keeps_the_title_and_unselected_text() {
     let source = "> [!WARNING]+ 两个易错点\n>\n> 1. 参数 <mark>**必须是质数**</mark>\n> 2. <mark>地址算不出来</mark>，后续说明\n";
     let mut item = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
