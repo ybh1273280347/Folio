@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use folio_canvas::assets::{ImageCache, probe_image_dimensions};
@@ -454,10 +455,8 @@ impl CanvasPane {
                     self.history.clear();
                     self.drag = DragState::Idle;
                     self.draft = None;
+                    self.scene.elements = file.elements;
                 }
-                self.scene = Scene {
-                    elements: file.elements,
-                };
                 self.show_grid = file.show_grid;
                 self.canvas_background = file.background;
                 self.parse_error = None;
@@ -815,7 +814,7 @@ impl CanvasPane {
             let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
             for el in &mut self.scene.elements {
                 if selected.contains(&el.container_id().unwrap_or(el.id)) {
-                    el.style.opacity = snapped;
+                    Arc::make_mut(el).style.opacity = snapped;
                 }
             }
         }
@@ -863,7 +862,7 @@ impl CanvasPane {
         let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
         for el in &mut self.scene.elements {
             if selected.contains(&el.id) {
-                f(&mut el.style);
+                f(&mut Arc::make_mut(el).style);
             }
         }
         self.emit_change(cx);
