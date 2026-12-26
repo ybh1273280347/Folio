@@ -29,6 +29,17 @@ impl History {
         self.redo_stack.clear();
     }
 
+    pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) {
+        for el in self
+            .undo_stack
+            .iter_mut()
+            .chain(&mut self.redo_stack)
+            .flatten()
+        {
+            el.relocate_paths(moves, is_folder);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -69,6 +80,32 @@ mod tests {
             WBounds::new(0.0, 0.0, 10.0, 10.0),
             ElementStyle::default(),
         )
+    }
+
+    #[test]
+    fn undo_and_redo_follow_renamed_documents() {
+        use crate::{ElementLink, KnowledgeAnchor};
+        let mut scene = Scene::new();
+        let mut history = History::new();
+        let mut shape = rect();
+        shape.link = Some(ElementLink::document(KnowledgeAnchor::MarkdownFile {
+            path: "old/a.md".into(),
+        }));
+        scene.add(shape);
+        history.record(&scene);
+        scene.add(rect());
+        history.record(&scene);
+        scene.add(rect());
+        assert!(history.undo(&mut scene));
+        history.relocate_paths(&[("old".into(), "new".into())], true);
+        let expected = Some(ElementLink::document(KnowledgeAnchor::MarkdownFile {
+            path: "new/a.md".into(),
+        }));
+        assert!(history.redo(&mut scene));
+        assert_eq!(scene.elements[0].link, expected);
+        assert!(history.undo(&mut scene));
+        assert!(history.undo(&mut scene));
+        assert_eq!(scene.elements[0].link, expected);
     }
 
     #[test]

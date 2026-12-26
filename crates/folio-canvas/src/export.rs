@@ -90,16 +90,21 @@ pub fn render_svg(
     );
 
     for el in elements {
+        let stroke = el.effective_stroke(opts.dark_mode, background);
+        let group = (el.is_card() || matches!(el.kind, ElementKind::Image { .. }))
+            && el.style.opacity < 1.0;
+        if group {
+            let _ = writeln!(body, r#"<g opacity="{:.3}">"#, el.style.opacity.clamp(0.0, 1.0));
+        }
         match &el.kind {
             ElementKind::Image { asset } => {
-                if let Some(uri) = load_image_data_uri(opts.canvas_dir, asset) {
-                    let b = &el.bounds;
-                    let _ = writeln!(
-                        body,
-                        r#"  <image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" href="{}" preserveAspectRatio="none"/>"#,
-                        b.x, b.y, b.w, b.h, uri
-                    );
-                }
+                let uri = load_image_data_uri(opts.canvas_dir, asset)?;
+                let b = &el.bounds;
+                let _ = writeln!(
+                    body,
+                    r#"  <image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" href="{}" preserveAspectRatio="none"/>"#,
+                    b.x, b.y, b.w, b.h, uri
+                );
             }
             ElementKind::NoteCard { anchor, note, .. } => {
                 write_note_card_svg(
@@ -137,11 +142,15 @@ pub fn render_svg(
                     font_family,
                     *text_align,
                     opts.font_cfg,
+                    stroke,
                 );
             }
             _ => {
-                write_vector_svg(&mut body, el);
+                write_vector_svg(&mut body, el, stroke);
             }
+        }
+        if group {
+            body.push_str("</g>\n");
         }
     }
 
@@ -216,11 +225,11 @@ pub fn svg_to_pdf(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>
     doc.finish().map_err(|e| format!("PDF finish: {e:?}"))
 }
 
-fn write_vector_svg(body: &mut String, el: &Element) {
+fn write_vector_svg(body: &mut String, el: &Element, stroke: u32) {
     let geom = world_geometry(el);
     let style = &el.style;
     let opacity = style.opacity.clamp(0.0, 1.0);
-    let stroke_hex = hex_color(style.stroke);
+    let stroke_hex = hex_color(stroke);
     let stroke_visible = !style.stroke_none;
 
     match &geom {
@@ -298,6 +307,7 @@ fn write_vector_svg(body: &mut String, el: &Element) {
                 return;
             }
             for pass in passes {
+                let opacity = pass.paint.as_ref().and_then(|p| p.color).map_or(opacity, |c| c.a);
                 if pass.points.len() < 2 {
                     continue;
                 }
@@ -345,12 +355,8 @@ fn write_text_svg(
     font_family: &str,
     text_align: TextAlign,
     font_cfg: &CanvasFontConfig,
+    color: u32,
 ) {
-    let color = if el.style.stroke_none {
-        0x1e1e1e
-    } else {
-        el.style.stroke
-    };
     let fill_hex = hex_color(color);
     let opacity = el.style.opacity.clamp(0.0, 1.0);
     let family_attr = svg_font_family(font_family, font_cfg);
@@ -615,16 +621,8 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
-    let path = {
-        let p = Path::new(rel_or_abs);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            canvas_dir.join(rel_or_abs)
-        }
-    };
-    let bytes = fs::read(&path).ok()?;
+fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Result<String, String> {
+    let path = canvas_dir.join(rel_or_abs);
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -636,10 +634,11 @@ fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
         "webp" => "image/webp",
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
-        _ => return None,
+        _ => return Err(format!("不支持的画布图片格式：{}", path.display())),
     };
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    Ok(format!("data:{mime};base64,{b64}"))
 }
 
 #[cfg(test)]
@@ -703,5 +702,18 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG"));
         let pdf = svg_to_pdf(&svg, &usvg_opts).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
+
+        let dark = render_svg(&scene, None, &ExportOptions { dark_mode: true, ..opts }).unwrap();
+        assert!(dark.contains(r##"stroke="#eceae6""##));
+        scene.add(Element::new(
+            ElementKind::Image { asset: "missing.png".into() },
+            WBounds::new(0.0, 0.0, 20.0, 20.0),
+            ElementStyle::default(),
+        ));
+        let error = render_svg(&scene, None, &ExportOptions {
+            canvas_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path(),
+            ..opts
+        }).unwrap_err();
+        assert!(error.contains("missing.png"));
     }
 }

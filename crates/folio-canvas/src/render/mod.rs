@@ -95,24 +95,16 @@ pub fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<P
 
     let dot_size = px(2.0);
     let origin = viewport.origin;
-    let top_left_world = camera.screen_to_world(origin, origin);
-    let bottom_right_world = camera.screen_to_world(
-        point(
-            origin.x + viewport.size.width,
-            origin.y + viewport.size.height,
-        ),
-        origin,
-    );
-
-    let start_x = (top_left_world.x / spacing).floor() * spacing;
-    let start_y = (top_left_world.y / spacing).floor() * spacing;
-
+    // Step in viewport pixels. At large world coordinates adding spacing can round to zero.
+    let step = spacing * camera.zoom;
+    let start_x = -camera.x.rem_euclid(spacing) * camera.zoom;
+    let start_y = -camera.y.rem_euclid(spacing) * camera.zoom;
     let mut quads = Vec::new();
     let mut wy = start_y;
-    while wy <= bottom_right_world.y {
+    while wy <= f64::from(viewport.size.height) {
         let mut wx = start_x;
-        while wx <= bottom_right_world.x {
-            let s = camera.world_to_screen(WPoint::new(wx, wy), origin);
+        while wx <= f64::from(viewport.size.width) {
+            let s = point(origin.x + px(wx as f32), origin.y + px(wy as f32));
             quads.push(fill(
                 Bounds {
                     origin: point(s.x - dot_size * 0.5, s.y - dot_size * 0.5),
@@ -123,9 +115,9 @@ pub fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<P
                 },
                 color,
             ));
-            wx += spacing;
+            wx += step;
         }
-        wy += spacing;
+        wy += step;
     }
     quads
 }

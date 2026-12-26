@@ -1,6 +1,7 @@
 //! Pointer interaction, keyboard/IME text editing (`EntityInputHandler`), arrow snap-binding,
 //! and right-drag panning for `CanvasPane`.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -403,7 +404,7 @@ impl CanvasPane {
             }
             ActiveTool::Eraser => {
                 self.selection.clear();
-                let mut pending = std::collections::HashSet::new();
+                let mut pending = HashSet::new();
                 if !event.modifiers.alt
                     && let Some(hit) = self.resolve_eraser_hit(world)
                 {
@@ -453,10 +454,9 @@ impl CanvasPane {
             let screen = self.world_bounds_to_screen(wb);
             for (handle, rect) in handle_rects(screen) {
                 if rect.dilate(px(4.0)).contains(&event.position) {
-                    let originals: Vec<Element> = self
-                        .selection
-                        .iter()
-                        .filter_map(|id| self.scene.get(*id).cloned())
+                    let originals = self.scene.selected(&self.selection)
+                        .into_iter()
+                        .map(|el| (el.id, el.clone()))
                         .collect();
                     self.drag = DragState::Resizing {
                         handle,
@@ -670,25 +670,7 @@ impl CanvasPane {
                     *recorded = true;
                 }
                 *last_world = world;
-                let mut moved_ids = self.selection.clone();
-                // Move bound labels together with their containers.
-                let extra_labels: Vec<ElementId> = self
-                    .scene
-                    .elements
-                    .iter()
-                    .filter(|e| {
-                        e.container_id().is_some_and(|cid| moved_ids.contains(&cid))
-                            && !moved_ids.contains(&e.id)
-                    })
-                    .map(|e| e.id)
-                    .collect();
-                moved_ids.extend(extra_labels);
-                for id in &moved_ids {
-                    if let Some(el) = self.scene.get_mut(*id) {
-                        el.translate(dx, dy);
-                    }
-                }
-                self.scene.sync_bindings_for(&moved_ids);
+                self.scene.translate_selection(&self.selection, dx, dy);
                 cx.notify();
             }
             DragState::Resizing {
@@ -711,26 +693,23 @@ impl CanvasPane {
                     orig_b.x + orig_b.w * (1.0 - fx),
                     orig_b.y + orig_b.h * (1.0 - fy),
                 );
-                let mut resized_ids = Vec::with_capacity(originals.len());
-                for orig in originals.iter() {
-                    let mut updated = orig.clone();
-                    updated.rescale(sx, sy, pivot);
-                    resized_ids.push(updated.id);
-                    if let Some(slot) = self.scene.get_mut(updated.id) {
-                        *slot = updated;
+                let mut resized = HashMap::with_capacity(originals.len());
+                for el in &mut self.scene.elements {
+                    if let Some(orig) = originals.get(&el.id) {
+                        el.clone_from(orig);
+                        el.rescale(sx, sy, pivot);
+                        resized.insert(el.id, el.bounds);
                     }
                 }
                 // Re-center bound labels on resized containers.
-                for cid in &resized_ids {
-                    if let Some(cb) = self.scene.get(*cid).map(|c| c.bounds)
-                        && let Some(lid) = self.scene.bound_label_of(*cid)
-                        && let Some(label) = self.scene.get_mut(lid)
+                for label in &mut self.scene.elements {
+                    if let Some(&cb) = label.container_id().and_then(|id| resized.get(&id))
                     {
                         let align = label.text_align();
                         place_label(&mut label.bounds, cb, align);
                     }
                 }
-                self.scene.sync_bindings_for(&resized_ids);
+                self.scene.sync_bindings(&resized);
                 cx.notify();
             }
             DragState::EditingPoint {
@@ -799,14 +778,11 @@ impl CanvasPane {
                 *current = world;
                 let rect = WBounds::from_corners(*start, *current);
                 let mut sel = base_selection.clone();
-                for id in self.scene.elements_in(&rect) {
-                    if self.scene.get(id).and_then(|e| e.container_id()).is_some() {
-                        continue;
-                    }
-                    if !sel.contains(&id) {
-                        sel.push(id);
-                    }
-                }
+                let base: HashSet<_> = base_selection.iter().copied().collect();
+                sel.extend(self.scene.elements.iter()
+                    .filter(|el| el.container_id().is_none() && rect.intersects(&el.bounds)
+                        && !base.contains(&el.id))
+                    .map(|el| el.id));
                 self.selection = sel;
                 cx.notify();
             }
@@ -937,10 +913,8 @@ impl CanvasPane {
             DragState::Erasing { pending, .. } => {
                 if !pending.is_empty() {
                     self.history.record(&self.scene);
-                    let ids: Vec<ElementId> = pending.into_iter().collect();
-                    for id in ids {
-                        self.remove_element_with_label(id);
-                    }
+                    self.scene.remove_selection(&pending);
+                    self.selection.retain(|id| !pending.contains(id));
                     mutated = true;
                 }
             }

@@ -375,9 +375,12 @@ impl Workspace {
         } else {
             preview
         };
-        canvas_pane.update(cx, |pane, cx| {
-            pane.add_anchor_node(node_note, anchor, None, cx);
-        });
+        if let Err(error) = canvas_pane.update(cx, |pane, cx| {
+            pane.add_anchor_node(node_note, anchor, None, cx)
+        }) {
+            self.report(error, cx);
+            return;
+        }
         let canvas_name = Path::new(&file.path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1000,7 +1003,9 @@ impl Workspace {
                         cx,
                     );
                 } else {
-                    pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx);
+                    if let Err(error) = pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx) {
+                        cx.emit(crate::canvas::CanvasEvent::Notice(error));
+                    }
                 }
             });
         }

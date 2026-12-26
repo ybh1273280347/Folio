@@ -6,7 +6,7 @@ pub use element::*;
 
 use crate::camera::Camera;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const SCENE_TYPE: &str = "folio-canvas";
 pub const SCENE_VERSION: u32 = 2;
@@ -62,26 +62,37 @@ impl Scene {
     }
 
     /// Topmost bindable shape/NoteCard at `p` (within `tol`) for arrow snapping.
-    pub fn hit_bindable(&self, p: WPoint, tol: f64, exclude: Option<ElementId>) -> Option<ElementId> {
+    pub fn hit_bindable(
+        &self,
+        p: WPoint,
+        tol: f64,
+        exclude: Option<ElementId>,
+    ) -> Option<ElementId> {
         self.elements
             .iter()
             .rev()
-            .find(|e| Some(e.id) != exclude && e.is_bindable() && e.bounds.inflate(tol, tol).contains(p))
+            .find(|e| Some(e.id) != exclude && e.is_bindable() && e.hit_test(p, tol))
             .map(|e| e.id)
-    }
-
-    pub fn elements_in(&self, bounds: &WBounds) -> Vec<ElementId> {
-        self.elements
-            .iter()
-            .filter(|e| bounds.intersects(&e.bounds))
-            .map(|e| e.id)
-            .collect()
     }
 
     pub fn content_bounds(&self) -> Option<WBounds> {
         let mut iter = self.elements.iter();
         let first = iter.next()?;
         Some(iter.fold(first.bounds, |acc, e| acc.union(&e.bounds)))
+    }
+
+    pub fn selected(&self, ids: &[ElementId]) -> Vec<&Element> {
+        match ids {
+            [] => Vec::new(),
+            [id] => self.get(*id).into_iter().collect(),
+            _ => {
+                let selected: HashSet<_> = ids.iter().copied().collect();
+                self.elements
+                    .iter()
+                    .filter(|el| selected.contains(&el.id))
+                    .collect()
+            }
+        }
     }
 
     pub fn next_free_origin(&self) -> WPoint {
@@ -99,20 +110,66 @@ impl Scene {
             .map(|e| e.id)
     }
 
-    /// Re-sync any Line/Arrow endpoints bound to elements in `moved_ids`.
-    pub fn sync_bindings_for(&mut self, moved_ids: &[ElementId]) {
-        if moved_ids.is_empty() {
-            return;
+    pub fn translate_selection(&mut self, ids: &[ElementId], dx: f64, dy: f64) {
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let mut bounds = HashMap::with_capacity(ids.len());
+        for el in &mut self.elements {
+            if selected.contains(&el.container_id().unwrap_or(el.id)) {
+                el.translate(dx, dy);
+                bounds.insert(el.id, el.bounds);
+            }
         }
-        let target_bounds: HashMap<ElementId, WBounds> = moved_ids
+        self.sync_bindings(&bounds);
+    }
+
+    pub fn paste(&mut self, copied: &[Element], dx: f64, dy: f64) -> Vec<ElementId> {
+        let ids: HashMap<_, _> = copied
             .iter()
-            .filter_map(|id| self.get(*id).map(|e| (*id, e.bounds)))
+            .map(|e| (e.id, uuid::Uuid::new_v4()))
             .collect();
+        let mut selection = Vec::new();
+        for mut el in copied.iter().cloned() {
+            el.id = ids[&el.id];
+            el.seed = new_seed();
+            el.translate(dx, dy);
+            match &mut el.kind {
+                ElementKind::Text { container_id, .. } => {
+                    *container_id = container_id.and_then(|id| ids.get(&id).copied());
+                }
+                ElementKind::Line {
+                    start_binding,
+                    end_binding,
+                    ..
+                }
+                | ElementKind::Arrow {
+                    start_binding,
+                    end_binding,
+                    ..
+                } => {
+                    for binding in [start_binding, end_binding] {
+                        *binding = binding.and_then(|mut b| {
+                            b.element_id = *ids.get(&b.element_id)?;
+                            Some(b)
+                        });
+                    }
+                }
+                _ => {}
+            }
+            if el.container_id().is_none() {
+                selection.push(el.id);
+            }
+            self.add(el);
+        }
+        selection
+    }
+
+    /// Moving a connector away from a stationary target detaches that endpoint.
+    pub fn sync_bindings(&mut self, target_bounds: &HashMap<ElementId, WBounds>) {
         if target_bounds.is_empty() {
             return;
         }
         for el in &mut self.elements {
-            let (start_b, end_b, count) = match &el.kind {
+            let (start_b, end_b, count) = match &mut el.kind {
                 ElementKind::Line {
                     points,
                     start_binding,
@@ -123,7 +180,16 @@ impl Scene {
                     start_binding,
                     end_binding,
                     ..
-                } => (*start_binding, *end_binding, points.len()),
+                } => {
+                    if target_bounds.contains_key(&el.id) {
+                        for binding in [&mut *start_binding, &mut *end_binding] {
+                            if binding.is_some_and(|b| !target_bounds.contains_key(&b.element_id)) {
+                                *binding = None;
+                            }
+                        }
+                    }
+                    (*start_binding, *end_binding, points.len())
+                }
                 _ => continue,
             };
             if count < 2 {
@@ -143,11 +209,13 @@ impl Scene {
         }
     }
 
-    /// Detach any endpoint bindings pointing to removed elements.
-    pub fn clear_bindings_to(&mut self, deleted_ids: &[ElementId]) {
-        if deleted_ids.is_empty() {
-            return;
-        }
+    pub fn remove_selection(&mut self, deleted_ids: &HashSet<ElementId>) {
+        self.elements.retain(|el| {
+            !deleted_ids.contains(&el.id)
+                && !el
+                    .container_id()
+                    .is_some_and(|id| deleted_ids.contains(&id))
+        });
         for el in &mut self.elements {
             match &mut el.kind {
                 ElementKind::Line {
@@ -185,61 +253,78 @@ impl Scene {
 
     // --- Z-order operations --------------------------------------------
 
+    // A container and its text occupy one layer, even in files where they are separated.
+    fn reorder(
+        &mut self,
+        ids: &[ElementId],
+        change: impl FnOnce(&mut [ElementId], &HashSet<ElementId>),
+    ) {
+        let selected = ids.iter().copied().collect();
+        let mut layers: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|e| e.container_id().is_none())
+            .map(|e| e.id)
+            .collect();
+        change(&mut layers, &selected);
+        let ranks: HashMap<_, _> = layers
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        self.elements.sort_by_cached_key(|e| {
+            let parent = e.container_id();
+            (
+                ranks.get(&parent.unwrap_or(e.id)).copied(),
+                parent.is_some(),
+            )
+        });
+    }
+
     pub fn move_to_front(&mut self, ids: &[ElementId]) {
-        self.elements.sort_by_key(|e| ids.contains(&e.id));
+        self.reorder(ids, |layers, selected| {
+            layers.sort_by_key(|id| selected.contains(id))
+        });
     }
 
     pub fn send_to_back(&mut self, ids: &[ElementId]) {
-        self.elements.sort_by_key(|e| !ids.contains(&e.id));
+        self.reorder(ids, |layers, selected| {
+            layers.sort_by_key(|id| !selected.contains(id))
+        });
     }
 
     pub fn bring_forward(&mut self, ids: &[ElementId]) {
-        for i in (0..self.elements.len().saturating_sub(1)).rev() {
-            if ids.contains(&self.elements[i].id) && !ids.contains(&self.elements[i + 1].id) {
-                self.elements.swap(i, i + 1);
+        self.reorder(ids, |layers, selected| {
+            for i in (1..layers.len()).rev() {
+                if selected.contains(&layers[i - 1]) && !selected.contains(&layers[i]) {
+                    layers.swap(i - 1, i);
+                }
             }
-        }
+        });
     }
 
     pub fn send_backward(&mut self, ids: &[ElementId]) {
-        for i in 1..self.elements.len() {
-            if ids.contains(&self.elements[i].id) && !ids.contains(&self.elements[i - 1].id) {
-                self.elements.swap(i, i - 1);
+        self.reorder(ids, |layers, selected| {
+            for i in 1..layers.len() {
+                if selected.contains(&layers[i]) && !selected.contains(&layers[i - 1]) {
+                    layers.swap(i, i - 1);
+                }
             }
+        });
+    }
+
+    pub fn layer_moves(&self, ids: &[ElementId]) -> (bool, bool) {
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let mut up = false;
+        let mut down = false;
+        let mut previous = None;
+        for el in self.elements.iter().filter(|e| e.container_id().is_none()) {
+            let current = selected.contains(&el.id);
+            up |= previous == Some(true) && !current;
+            down |= previous == Some(false) && current;
+            previous = Some(current);
         }
-    }
-
-    pub fn can_front(&self, ids: &[ElementId]) -> bool {
-        self.elements
-            .iter()
-            .rev()
-            .take_while(|e| ids.contains(&e.id))
-            .count()
-            < ids
-                .iter()
-                .filter(|id| self.elements.iter().any(|e| e.id == **id))
-                .count()
-    }
-
-    pub fn can_back(&self, ids: &[ElementId]) -> bool {
-        self.elements
-            .iter()
-            .take_while(|e| ids.contains(&e.id))
-            .count()
-            < ids
-                .iter()
-                .filter(|id| self.elements.iter().any(|e| e.id == **id))
-                .count()
-    }
-
-    pub fn can_forward(&self, ids: &[ElementId]) -> bool {
-        (0..self.elements.len().saturating_sub(1))
-            .any(|i| ids.contains(&self.elements[i].id) && !ids.contains(&self.elements[i + 1].id))
-    }
-
-    pub fn can_backward(&self, ids: &[ElementId]) -> bool {
-        (1..self.elements.len())
-            .any(|i| ids.contains(&self.elements[i].id) && !ids.contains(&self.elements[i - 1].id))
+        (up, down)
     }
 }
 
@@ -307,6 +392,15 @@ impl SceneFile {
                 file.version, SCENE_VERSION
             ));
         }
+        if file.camera.zoom <= 0.0 {
+            return Err("画布缩放比例必须大于零".into());
+        }
+        let mut ids = HashSet::with_capacity(file.elements.len());
+        for el in &file.elements {
+            if !ids.insert(el.id) {
+                return Err(format!("画布元素 ID 重复 ({})", el.id));
+            }
+        }
         Ok(file)
     }
 }
@@ -342,8 +436,7 @@ mod tests {
         let arrow_id = scene.add(arrow);
 
         // Move the rectangle and ensure the bound arrow tip follows.
-        scene.get_mut(rect_id).unwrap().translate(50.0, 30.0);
-        scene.sync_bindings_for(&[rect_id]);
+        scene.translate_selection(&[rect_id], 50.0, 30.0);
         let pts = scene.get(arrow_id).unwrap().absolute_points();
         assert_eq!(pts[1], WPoint::new(150.0, 170.0));
 
@@ -352,5 +445,94 @@ mod tests {
         let parsed = SceneFile::parse(&json).unwrap();
         assert_eq!(parsed.elements.len(), 2);
         assert!(parsed.show_grid);
+
+        let mut copy = Scene::new();
+        let pasted = copy.paste(&parsed.elements, 24.0, 24.0);
+        copy.translate_selection(&[pasted[0]], 10.0, 0.0);
+        assert_eq!(
+            copy.elements[1].absolute_points()[1],
+            WPoint::new(184.0, 194.0)
+        );
+        copy.remove_selection(&HashSet::from([pasted[0]]));
+        assert!(matches!(
+            copy.elements[0].kind,
+            ElementKind::Arrow {
+                end_binding: None,
+                ..
+            }
+        ));
+        copy.paste(&parsed.elements[1..], 24.0, 24.0);
+        assert!(matches!(
+            copy.elements[1].kind,
+            ElementKind::Arrow {
+                end_binding: None,
+                ..
+            }
+        ));
+        scene.translate_selection(&[arrow_id], 12.0, 0.0);
+        scene.translate_selection(&[rect_id], 50.0, 0.0);
+        assert_eq!(
+            scene.get(arrow_id).unwrap().absolute_points()[1],
+            WPoint::new(162.0, 170.0)
+        );
+    }
+
+    #[test]
+    fn layer_steps_keep_labels_with_their_containers() {
+        let mut scene = Scene::new();
+        let a = scene.add(Element::new(
+            ElementKind::Rectangle,
+            WBounds::default(),
+            ElementStyle::default(),
+        ));
+        let b = scene.add(Element::new(
+            ElementKind::Ellipse,
+            WBounds::default(),
+            ElementStyle::default(),
+        ));
+        let label = Element::new(
+            ElementKind::Text {
+                text: "标题".into(),
+                font_size: 16.0,
+                font_family: String::new(),
+                wrap_width: None,
+                min_height: None,
+                container_id: Some(a),
+                text_align: TextAlign::Center,
+                anchor: None,
+            },
+            WBounds::default(),
+            ElementStyle::default(),
+        );
+        let text = scene.add(label);
+        scene.bring_forward(&[a]);
+        assert_eq!(
+            scene.elements.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [b, a, text]
+        );
+        assert_eq!(scene.layer_moves(&[a]), (false, true));
+        scene.send_backward(&[a]);
+        assert_eq!(
+            scene.elements.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [a, text, b]
+        );
+        scene.remove_selection(&HashSet::from([a]));
+        assert_eq!(scene.elements.len(), 1);
+        assert_eq!(scene.elements[0].id, b);
+    }
+
+    #[test]
+    fn rejects_unsafe_viewport_and_ambiguous_element_identity() {
+        let mut file = SceneFile::default();
+        file.camera.zoom = 0.0;
+        assert!(SceneFile::parse(&file.to_json_pretty().unwrap()).is_err());
+        file.camera.zoom = 1.0;
+        let rect = Element::new(
+            ElementKind::Rectangle,
+            WBounds::default(),
+            ElementStyle::default(),
+        );
+        file.elements = vec![rect.clone(), rect];
+        assert!(SceneFile::parse(&file.to_json_pretty().unwrap()).is_err());
     }
 }

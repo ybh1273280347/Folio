@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use folio_canvas::assets::{ImageCache, probe_image_dimensions};
-use folio_canvas::export::{ExportFormat, ExportOptions, export_to_file};
+use folio_canvas::export::{ExportFormat, ExportOptions, collect_export_elements, export_to_file};
 use folio_canvas::platform::{init_pen_input, refresh_cursor};
 use folio_canvas::render::cache::{RenderCache, TextCache};
 use folio_canvas::render::{CanvasFontConfig, Handle, SYSTEM_FONT, measure_text};
@@ -43,7 +43,7 @@ use crate::ui::{RADIUS, SPACING};
 use gpui_kit::base::text::MarkdownExtensions;
 
 use link_dialog::{LinkDialogState, is_http_url};
-use paint::{BoardPaint, paint_text_item, place_label};
+use paint::{BoardItem, BoardPaint, paint_text_item, place_label};
 use preview::ExcerptPreviewState;
 
 actions!(
@@ -219,6 +219,9 @@ pub struct CanvasPane {
     pub(super) opacity_recorded: bool,
     pub(super) last_click: Option<(Instant, Point<Pixels>, Option<ElementId>)>,
     clipboard_elements: Vec<Element>,
+    #[cfg(windows)]
+    clipboard_sequence: u32,
+    #[cfg(not(windows))]
     clipboard_text_snapshot: Option<String>,
 
     pending_measure: Vec<ElementId>,
@@ -339,6 +342,9 @@ impl CanvasPane {
             opacity_recorded: false,
             last_click: None,
             clipboard_elements: Vec::new(),
+            #[cfg(windows)]
+            clipboard_sequence: 0,
+            #[cfg(not(windows))]
             clipboard_text_snapshot: None,
             pending_measure,
             pending_focus_id: None,
@@ -410,12 +416,18 @@ impl CanvasPane {
     }
 
     pub fn toggle_grid(&mut self, cx: &mut Context<Self>) {
+        if self.parse_error.is_some() {
+            return;
+        }
         self.show_grid = !self.show_grid;
         self.emit_change(cx);
         cx.notify();
     }
 
     pub fn to_json_pretty(&self) -> String {
+        if self.parse_error.is_some() {
+            return self.last_synced_json.clone();
+        }
         SceneFile::new(
             &self.scene,
             self.camera,
@@ -423,7 +435,7 @@ impl CanvasPane {
             self.canvas_background,
         )
         .to_json_pretty()
-        .unwrap_or_default()
+        .expect("canvas scene serializes")
     }
 
     #[allow(dead_code)]
@@ -438,6 +450,11 @@ impl CanvasPane {
         self.last_synced_json = text.to_owned();
         match SceneFile::parse(text) {
             Ok(file) => {
+                if self.scene.elements != file.elements {
+                    self.history.clear();
+                    self.drag = DragState::Idle;
+                    self.draft = None;
+                }
                 self.scene = Scene {
                     elements: file.elements,
                 };
@@ -463,7 +480,10 @@ impl CanvasPane {
         anchor: KnowledgeAnchor,
         world_pos: Option<(f32, f32)>,
         cx: &mut Context<Self>,
-    ) -> String {
+    ) -> Result<String, String> {
+        if let Some(error) = &self.parse_error {
+            return Err(error.clone());
+        }
         self.history.record(&self.scene);
         let origin = match world_pos {
             Some((x, y)) => WPoint::new(f64::from(x), f64::from(y)),
@@ -477,7 +497,7 @@ impl CanvasPane {
         self.pending_focus_id = Some(id);
         self.emit_change(cx);
         cx.notify();
-        id.to_string()
+        Ok(id.to_string())
     }
 
     pub fn focus_node(&mut self, node_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -502,7 +522,11 @@ impl CanvasPane {
         is_folder: bool,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if !self.scene.relocate_paths(moves, is_folder) {
+        self.history.relocate_paths(moves, is_folder);
+        for el in &mut self.clipboard_elements {
+            el.relocate_paths(moves, is_folder);
+        }
+        if self.parse_error.is_some() || !self.scene.relocate_paths(moves, is_folder) {
             return None;
         }
         let next = self.to_json_pretty();
@@ -517,6 +541,10 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(error) = &self.parse_error {
+            cx.emit(CanvasEvent::Notice(error.clone()));
+            return;
+        }
         if self.scene.elements.is_empty() {
             cx.emit(CanvasEvent::Notice(
                 i18n_canvas::ERR_EXPORT_EMPTY.get().to_owned(),
@@ -656,14 +684,15 @@ impl CanvasPane {
     }
 
     pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sys_item = cx.read_from_clipboard();
-        let sys_text = sys_item.as_ref().and_then(|item| item.text());
-        // If external clipboard changed since our internal element copy, prefer the new external clipboard.
-        if !self.clipboard_elements.is_empty() && sys_text == self.clipboard_text_snapshot {
+        #[cfg(windows)]
+        let unchanged = self.clipboard_sequence == folio_canvas::platform::clipboard_sequence();
+        #[cfg(not(windows))]
+        let unchanged = cx.read_from_clipboard().and_then(|i| i.text()) == self.clipboard_text_snapshot;
+        if !self.clipboard_elements.is_empty() && unchanged {
             self.paste_copied_elements(cx);
             return;
         }
-        let Some(item) = sys_item else {
+        let Some(item) = cx.read_from_clipboard() else {
             return;
         };
         // 2. Clipboard images -> save into paste folder next to canvas.
@@ -685,7 +714,7 @@ impl CanvasPane {
             Ok(_) => {}
         }
         // 3. External URL -> attach to single selected non-card element, or create a LinkCard!
-        if let Some(text) = sys_text.filter(|t| !t.trim().is_empty()) {
+        if let Some(text) = item.text().filter(|t| !t.trim().is_empty()) {
             let trimmed = text.trim();
             if is_http_url(trimmed) {
                 if self.selection.len() == 1
@@ -773,7 +802,7 @@ impl CanvasPane {
         let w = f32::from(track.size.width).max(1.0);
         let frac = ((f32::from(pos.x - track.origin.x)) / w).clamp(0.0, 1.0);
         // Snap to 5% increments for clean values while staying smooth.
-        let snapped = ((frac * 20.0).round() / 20.0).clamp(0.05, 1.0);
+        let snapped = (frac * 20.0).round() / 20.0;
         if (self.style.opacity - snapped).abs() < 0.001 {
             return;
         }
@@ -783,8 +812,9 @@ impl CanvasPane {
                 self.history.record(&self.scene);
                 self.opacity_recorded = true;
             }
-            for id in &self.selection {
-                if let Some(el) = self.scene.get_mut(*id) {
+            let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
+            for el in &mut self.scene.elements {
+                if selected.contains(&el.container_id().unwrap_or(el.id)) {
                     el.style.opacity = snapped;
                 }
             }
@@ -830,8 +860,9 @@ impl CanvasPane {
             return;
         }
         self.history.record(&self.scene);
-        for id in &self.selection {
-            if let Some(el) = self.scene.get_mut(*id) {
+        let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
+        for el in &mut self.scene.elements {
+            if selected.contains(&el.id) {
                 f(&mut el.style);
             }
         }
@@ -1009,27 +1040,12 @@ impl CanvasPane {
         cx.notify();
     }
 
-    pub(super) fn remove_element_with_label(&mut self, id: ElementId) {
-        let mut removed = vec![id];
-        if let Some(lid) = self.scene.bound_label_of(id) {
-            removed.push(lid);
-        }
-        for rid in &removed {
-            self.scene.remove(*rid);
-        }
-        self.scene.clear_bindings_to(&removed);
-        self.selection.retain(|sid| !removed.contains(sid));
-    }
-
     pub(super) fn delete_selection(&mut self, cx: &mut Context<Self>) {
         if self.selection.is_empty() {
             return;
         }
         self.history.record(&self.scene);
-        let ids = std::mem::take(&mut self.selection);
-        for id in ids {
-            self.remove_element_with_label(id);
-        }
+        self.scene.remove_selection(&self.selection.drain(..).collect());
         self.emit_change(cx);
         cx.notify();
     }
@@ -1046,25 +1062,29 @@ impl CanvasPane {
     }
 
     pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let mut copied = Vec::new();
-        for id in &self.selection {
-            if let Some(el) = self.scene.get(*id) {
-                copied.push(el.clone());
-                if let Some(lid) = self.scene.bound_label_of(*id)
-                    && let Some(label) = self.scene.get(lid)
-                {
-                    copied.push(label.clone());
-                }
-            }
+        if self.selection.is_empty() {
+            return;
         }
+        let copied: Vec<_> = collect_export_elements(&self.scene, &self.selection)
+            .into_iter().cloned().collect();
         if !copied.is_empty() {
             self.clipboard_elements = copied;
-            self.clipboard_text_snapshot = cx.read_from_clipboard().and_then(|i| i.text());
+            #[cfg(windows)]
+            {
+                self.clipboard_sequence = folio_canvas::platform::clipboard_sequence();
+            }
+            #[cfg(not(windows))]
+            {
+                self.clipboard_text_snapshot = cx.read_from_clipboard().and_then(|i| i.text());
+            }
             cx.notify();
         }
     }
 
     pub(super) fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            return;
+        }
         self.copy_selection(cx);
         self.paste_copied_elements(cx);
     }
@@ -1074,55 +1094,7 @@ impl CanvasPane {
             return;
         }
         self.history.record(&self.scene);
-        let mut id_map = HashMap::new();
-        for el in &self.clipboard_elements {
-            id_map.insert(el.id, uuid::Uuid::new_v4());
-        }
-        let mut new_selection = Vec::new();
-        for orig in &self.clipboard_elements {
-            let mut cloned = orig.clone();
-            cloned.id = id_map[&orig.id];
-            cloned.seed = folio_canvas::scene::new_seed();
-            cloned.translate(24.0, 24.0);
-            if let ElementKind::Text {
-                container_id: Some(cid),
-                ..
-            } = &mut cloned.kind
-            {
-                if let Some(&new_cid) = id_map.get(cid) {
-                    *cid = new_cid;
-                } else {
-                    cloned.kind = match cloned.kind {
-                        ElementKind::Text {
-                            text,
-                            font_size,
-                            font_family,
-                            wrap_width,
-                            min_height,
-                            text_align,
-                            anchor,
-                            ..
-                        } => ElementKind::Text {
-                            text,
-                            font_size,
-                            font_family,
-                            wrap_width,
-                            min_height,
-                            container_id: None,
-                            text_align,
-                            anchor,
-                        },
-                        other => other,
-                    };
-                }
-            }
-            let is_label = cloned.container_id().is_some();
-            let id = self.scene.add(cloned);
-            if !is_label {
-                new_selection.push(id);
-            }
-        }
-        self.selection = new_selection;
+        self.selection = self.scene.paste(&self.clipboard_elements, 24.0, 24.0);
         self.emit_change(cx);
         cx.notify();
     }
@@ -1205,6 +1177,9 @@ impl CanvasPane {
     }
 
     pub(super) fn emit_change(&mut self, cx: &mut Context<Self>) {
+        if self.parse_error.is_some() {
+            return;
+        }
         let json = self.to_json_pretty();
         self.last_synced_json = json.clone();
         cx.emit(CanvasEvent::Change(json));
@@ -1337,6 +1312,14 @@ impl CanvasPane {
 
 impl Render for CanvasPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(error) = &self.parse_error {
+            return div()
+                .size_full()
+                .p(SPACING.inset)
+                .text_color(gpui_kit::rgb(0xe03131))
+                .child(error.clone())
+                .into_any_element();
+        }
         // Measure freshly-loaded texts that lacked initial dimensions.
         if !self.pending_measure.is_empty() {
             let pending = std::mem::take(&mut self.pending_measure);
@@ -1421,31 +1404,29 @@ impl Render for CanvasPane {
         let board_canvas = canvas(
             move |bounds, window, cx| {
                 bounds_cell.set(bounds);
-                paint_this.read(cx).build_paint(bounds, window)
+                let mut paint = paint_this.update(cx, |pane, cx| pane.build_paint(bounds, window, cx));
+                for item in &mut paint.items {
+                    if let BoardItem::Layer(layer) = item {
+                        layer.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                    }
+                }
+                paint
             },
             move |_bounds, paint: BoardPaint, window, cx| {
                 window.paint_quad(paint.background);
                 for q in paint.grid {
                     window.paint_quad(q);
                 }
-                for item in &paint.images {
-                    let _ = window.paint_image(
-                        item.bounds,
-                        item.bounds,
-                        gpui::Corners::all(px(0.0)),
-                        item.image.clone(),
-                        0,
-                        false,
-                    );
-                    if item.dimmed {
-                        window.paint_quad(gpui::fill(item.bounds, gpui::rgba(0xffffffb8)));
+                for item in paint.items {
+                    match item {
+                        BoardItem::Paths(paths) => {
+                            for rp in paths {
+                                window.paint_path(rp.path, rp.color);
+                            }
+                        }
+                        BoardItem::Text(text) => paint_text_item(&text, window, cx),
+                        BoardItem::Layer(mut layer) => layer.paint(window, cx),
                     }
-                }
-                for rp in paint.paths {
-                    window.paint_path(rp.path, rp.color);
-                }
-                for item in &paint.texts {
-                    paint_text_item(item, window, cx);
                 }
                 if let Some(trail) = paint.eraser_trail {
                     window.paint_path(trail.path, trail.color);
@@ -1491,14 +1472,12 @@ impl Render for CanvasPane {
         )
         .size_full();
 
-        let cards_and_links = self.render_cards_and_link_badges(viewport_now, cx);
         let top_tools = self.render_top_tool_capsule(cx);
         let style_panel = self.render_style_panel(cx);
         let zoom_capsule = self.render_zoom_capsule(cx);
         let context_menu = self.render_context_menu(cx);
         let excerpt_preview = self.render_excerpt_preview_popover(window, cx);
         let link_dialog = self.render_link_dialog(cx);
-        let parse_error = self.parse_error.clone();
 
         div()
             .id("folio-canvas-root")
@@ -1714,10 +1693,8 @@ impl Render for CanvasPane {
                     pane.handle_mouse_up(MouseButton::Right, event, window, cx);
                 }),
             )
-            // Layer 1: Vector/raster/text canvas
+            // Scene content follows file order, including interactive cards.
             .child(board_canvas)
-            // Layer 2: Folio NoteCards, LinkCards & attached top-right link badges
-            .children(cards_and_links)
             // Layer 3: Top-center floating tool capsule
             .child(top_tools)
             // Layer 4: Left contextual style panel
@@ -1736,26 +1713,7 @@ impl Render for CanvasPane {
                     }
                 })
             })
-            // Parse error banner
-            .when_some(parse_error, |root, err| {
-                root.child(
-                    div()
-                        .absolute()
-                        .left(SPACING.inset)
-                        .bottom(SPACING.inset)
-                        .max_w(px(420.))
-                        .px(SPACING.inset)
-                        .py(SPACING.stack_tight)
-                        .rounded(RADIUS.card)
-                        .bg(palette.elevated_surface())
-                        .border_1()
-                        .border_color(gpui_kit::rgb(0xe03131))
-                        .shadow_md()
-                        .text_xs()
-                        .text_color(gpui_kit::rgb(0xe03131))
-                        .child(err),
-                )
-            })
+            .into_any_element()
     }
 }
 

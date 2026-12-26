@@ -11,7 +11,7 @@ use folio_canvas::{
     DragState, Element, ElementKind, LineType, PointTarget, TextAlign, WBounds, WPoint,
 };
 use gpui::{
-    BorderStyle, Bounds, Hsla, PaintQuad, PathBuilder, Pixels, Point, RenderImage, Window, fill,
+    AnyElement, BorderStyle, Bounds, Hsla, ObjectFit, PaintQuad, PathBuilder, Pixels, Point, StyledImage, Window, fill,
     outline, point, px, quad, size,
 };
 use gpui_kit::*;
@@ -39,18 +39,23 @@ pub(super) struct EditingPaint {
     pub(super) caret_quad: Option<PaintQuad>,
 }
 
-pub(super) struct ImagePaintItem {
-    pub(super) bounds: Bounds<Pixels>,
-    pub(super) image: Arc<RenderImage>,
-    pub(super) dimmed: bool,
+pub(super) enum BoardItem {
+    Paths(Vec<ReadyPath>),
+    Text(TextPaintItem),
+    Layer(AnyElement),
+}
+
+impl BoardItem {
+    fn layer(child: AnyElement) -> Self {
+        // Absolute card, image and badge offsets are relative to the board viewport.
+        Self::Layer(div().relative().size_full().child(child).into_any_element())
+    }
 }
 
 pub(super) struct BoardPaint {
     pub(super) background: PaintQuad,
     pub(super) grid: Vec<PaintQuad>,
-    pub(super) images: Vec<ImagePaintItem>,
-    pub(super) paths: Vec<ReadyPath>,
-    pub(super) texts: Vec<TextPaintItem>,
+    pub(super) items: Vec<BoardItem>,
     pub(super) editing: Option<EditingPaint>,
     pub(super) snap_halo: Option<PaintQuad>,
     pub(super) selection_outline: Option<PaintQuad>,
@@ -114,12 +119,9 @@ impl CanvasPane {
     }
 
     pub(super) fn selection_world_bounds(&self) -> Option<WBounds> {
-        let mut iter = self
-            .selection
-            .iter()
-            .filter_map(|id| self.scene.get(*id));
-        let first = iter.next()?;
-        Some(iter.fold(first.bounds, |acc, el| acc.union(&el.bounds)))
+        self.scene.selected(&self.selection).into_iter()
+            .map(|el| el.bounds)
+            .reduce(|a, b| a.union(&b))
     }
 
     pub(super) fn selected_line_point_handles(
@@ -143,35 +145,17 @@ impl CanvasPane {
     }
 
     pub(super) fn effective_stroke_u32(&self, el: &Element, is_dark: bool) -> u32 {
-        if el.style.stroke_none {
-            return if is_dark { 0xeceae6 } else { 0x1e1e1e };
-        }
-        // Auto-invert default black/white ink when switching Folio dark/light theme on default board surface.
-        if self.canvas_background.is_none() {
-            if is_dark && el.style.stroke == 0x1e1e1e {
-                return 0xeceae6;
-            }
-            if !is_dark && (el.style.stroke == 0xffffff || el.style.stroke == 0xf1f3f5) {
-                return 0x1e1e1e;
-            }
-        }
-        el.style.stroke
+        el.effective_stroke(is_dark, self.canvas_background)
     }
 
-    pub(super) fn is_pending_erase(&self, id: folio_canvas::ElementId) -> bool {
+    pub(super) fn is_pending_erase(&self, el: &Element) -> bool {
         let DragState::Erasing { pending, .. } = &self.drag else {
             return false;
         };
-        if pending.contains(&id) {
-            return true;
-        }
-        self.scene
-            .get(id)
-            .and_then(|e| e.container_id())
-            .is_some_and(|cid| pending.contains(&cid))
+        pending.contains(&el.container_id().unwrap_or(el.id))
     }
 
-    pub(super) fn build_paint(&self, viewport: Bounds<Pixels>, window: &Window) -> BoardPaint {
+    pub(super) fn build_paint(&self, viewport: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> BoardPaint {
         let palette = active_palette();
         let is_dark = palette.is_dark();
         let font_cfg = self.canvas_font_config();
@@ -205,9 +189,8 @@ impl CanvasPane {
         };
 
         let editing_id = self.editing.as_ref().map(|e| e.element_id);
-        let mut paths = Vec::new();
-        let mut images = Vec::new();
-        let mut texts = Vec::new();
+        let mut items = Vec::new();
+        let zoom = self.camera.zoom as f32;
 
         let canvas_dir = self
             .file_path
@@ -221,15 +204,22 @@ impl CanvasPane {
             if Some(el.id) == editing_id {
                 continue;
             }
-            let pending_erase = self.is_pending_erase(el.id);
+            let pending_erase = self.is_pending_erase(el);
             let opacity_scale = if pending_erase {
                 ERASER_PREVIEW_OPACITY
             } else {
                 1.0
             };
             match &el.kind {
-                ElementKind::NoteCard { .. } | ElementKind::LinkCard { .. } => {
-                    // Rendered in the Folio GPUI card layer on top of the canvas.
+                ElementKind::NoteCard { anchor, note, file } => {
+                    items.push(BoardItem::layer(self.render_single_note_card(
+                        el, anchor, note.as_deref(), file.as_deref(), zoom, palette, cx,
+                    )));
+                }
+                ElementKind::LinkCard { url, title, note } => {
+                    items.push(BoardItem::layer(self.render_single_link_card(
+                        el, url, title.as_deref(), note.as_deref(), zoom, palette, cx,
+                    )));
                 }
                 ElementKind::Text {
                     text, font_size, ..
@@ -260,31 +250,27 @@ impl CanvasPane {
                     };
                     let offsets =
                         line_offsets(&shaped.lines, screen_bounds.size.width, el.text_align());
-                    texts.push(TextPaintItem {
+                    items.push(BoardItem::Text(TextPaintItem {
                         lines: shaped.lines,
                         line_offsets: offsets,
                         origin: screen_origin,
                         line_height: shaped.line_height,
                         bounds: screen_bounds,
                         background: bg,
-                    });
+                    }));
                 }
                 ElementKind::Image { asset } => {
                     if let Some(img) = self.image_cache.load(canvas_dir, asset) {
-                        let screen_origin = self
-                            .camera
-                            .world_to_screen(WPoint::new(el.bounds.x, el.bounds.y), origin);
-                        images.push(ImagePaintItem {
-                            bounds: Bounds {
-                                origin: screen_origin,
-                                size: size(
-                                    self.camera.scale(el.bounds.w.max(0.5)),
-                                    self.camera.scale(el.bounds.h.max(0.5)),
-                                ),
-                            },
-                            image: img,
-                            dimmed: pending_erase,
-                        });
+                        let bounds = self.world_bounds_to_screen(el.bounds);
+                        items.push(BoardItem::layer(gpui::img(img)
+                            .absolute()
+                            .left(bounds.origin.x - origin.x)
+                            .top(bounds.origin.y - origin.y)
+                            .w(bounds.size.width)
+                            .h(bounds.size.height)
+                            .object_fit(ObjectFit::Fill)
+                            .opacity((el.style.opacity * opacity_scale).clamp(0.0, 1.0))
+                            .into_any_element()));
                     }
                 }
                 _ => {
@@ -297,14 +283,17 @@ impl CanvasPane {
                         el
                     };
                     let geom = self.render_cache.geometry(paint_el);
-                    paths.extend(paint_world_geom_with_opacity(
+                    items.push(BoardItem::Paths(paint_world_geom_with_opacity(
                         &geom,
                         paint_el,
                         &self.camera,
                         origin,
                         opacity_scale,
-                    ));
+                    )));
                 }
+            }
+            if let Some(link) = &el.link {
+                items.push(BoardItem::layer(self.render_element_link_badge(el, link, palette, cx)));
             }
         }
 
@@ -318,7 +307,7 @@ impl CanvasPane {
             } else {
                 draft
             };
-            paths.extend(ops_for_element(paint_el, &self.camera, origin));
+            items.push(BoardItem::Paths(ops_for_element(paint_el, &self.camera, origin)));
         }
 
         // Eraser trail + cursor dot (Excalidraw-style visual preview while sweeping).
@@ -477,9 +466,7 @@ impl CanvasPane {
         BoardPaint {
             background,
             grid,
-            images,
-            paths,
-            texts,
+            items,
             editing,
             snap_halo,
             selection_outline,

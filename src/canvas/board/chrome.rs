@@ -380,62 +380,30 @@ impl CanvasPane {
             gpui::rgba(0x00000008).into()
         };
 
-        let only_text = !self.selection.is_empty()
-            && self
-                .selection
-                .iter()
-                .all(|id| self.scene.get(*id).is_some_and(|e| e.is_text()));
-        let only_cards = !self.selection.is_empty()
-            && self
-                .selection
-                .iter()
-                .all(|id| self.scene.get(*id).is_some_and(|e| e.is_card()));
+        let selected = self.scene.selected(&self.selection);
+        let only_text = !selected.is_empty() && selected.iter().all(|e| e.is_text());
+        let only_cards = !selected.is_empty() && selected.iter().all(|e| e.is_card());
         let container_tool = self.tool.is_shape();
-        let single_container = self.selection.len() == 1
-            && self
-                .scene
-                .get(self.selection[0])
-                .is_some_and(|e| e.is_container());
+        let single_container = matches!(selected.as_slice(), [el] if el.is_container());
         let show_text_options = text_tool || container_tool || only_text || single_container;
 
         let linear_tool = matches!(
             self.tool,
             ActiveTool::Arrow | ActiveTool::Line | ActiveTool::Pen
         );
-        let has_line_or_arrow_sel = self.selection.iter().any(|id| {
-            self.scene.get(*id).is_some_and(|e| {
-                matches!(e.kind, ElementKind::Line { .. } | ElementKind::Arrow { .. })
-            })
+        let has_line_or_arrow_sel = selected.iter().any(|e| {
+            matches!(e.kind, ElementKind::Line { .. } | ElementKind::Arrow { .. })
         });
-        let has_pen_sel = self.selection.iter().any(|id| {
-            self.scene
-                .get(*id)
-                .is_some_and(|e| matches!(e.kind, ElementKind::Freedraw { .. }))
-        });
+        let has_pen_sel = selected.iter().any(|e| matches!(e.kind, ElementKind::Freedraw { .. }));
         let has_corner_target = matches!(
             self.tool,
             ActiveTool::Rectangle | ActiveTool::Diamond | ActiveTool::Line | ActiveTool::Arrow
-        ) || self.selection.iter().any(|id| {
-            self.scene.get(*id).is_some_and(|e| {
-                matches!(
-                    e.kind,
-                    ElementKind::Rectangle
-                        | ElementKind::Diamond
-                        | ElementKind::Line { .. }
-                        | ElementKind::Arrow { .. }
-                )
-            })
+        ) || has_line_or_arrow_sel || selected.iter().any(|e| {
+            matches!(e.kind, ElementKind::Rectangle | ElementKind::Diamond)
         });
-        let linear_only_sel = !self.selection.is_empty()
-            && self.selection.iter().all(|id| {
-                self.scene.get(*id).is_some_and(|e| {
-                    matches!(
-                        e.kind,
-                        ElementKind::Line { .. }
-                            | ElementKind::Arrow { .. }
-                            | ElementKind::Freedraw { .. }
-                    )
-                })
+        let linear_only_sel = !selected.is_empty()
+            && selected.iter().all(|e| {
+                matches!(e.kind, ElementKind::Line { .. } | ElementKind::Arrow { .. } | ElementKind::Freedraw { .. })
             });
 
         let show_stroke_row = !only_cards;
@@ -1124,8 +1092,7 @@ impl CanvasPane {
 
         // 10. Layers + 11. Actions (when selection is non-empty, matching Image 3)
         if !self.selection.is_empty() {
-            let can_up = self.scene.can_forward(&self.selection);
-            let can_down = self.scene.can_backward(&self.selection);
+            let (can_up, can_down) = self.scene.layer_moves(&self.selection);
             let layer_btn = |id: &'static str, kind: usize, tip: &'static str, enabled: bool| {
                 let col = if enabled {
                     text_color

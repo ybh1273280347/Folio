@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use folio_canvas::{Element, ElementKind, ElementLink, KnowledgeAnchor, WBounds, WPoint};
+use folio_canvas::{Element, ElementLink, KnowledgeAnchor, WPoint};
 use gpui::{Hsla, MouseButton, point};
 use gpui_kit::{
     assets::IconName,
@@ -15,67 +15,13 @@ use gpui_kit::{
 };
 
 use crate::i18n::canvas as i18n_canvas;
-use crate::theme::palette as active_palette;
 use crate::ui::{RADIUS, SPACING};
 
 use super::{CanvasEvent, CanvasPane};
 
 impl CanvasPane {
-    pub(super) fn render_cards_and_link_badges(
-        &self,
-        viewport: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let palette = active_palette();
-        let zoom = self.camera.zoom as f32;
-        let vw = f64::from(viewport.size.width);
-        let vh = f64::from(viewport.size.height);
-        let view_world = WBounds::new(
-            self.camera.x - 160.0 / self.camera.zoom,
-            self.camera.y - 160.0 / self.camera.zoom,
-            (vw + 320.0) / self.camera.zoom,
-            (vh + 320.0) / self.camera.zoom,
-        );
-
-        let mut layers = Vec::new();
-        for el in &self.scene.elements {
-            if !el.bounds.intersects(&view_world) {
-                continue;
-            }
-            match &el.kind {
-                ElementKind::NoteCard { anchor, note, file } => {
-                    layers.push(self.render_single_note_card(
-                        el,
-                        anchor,
-                        note.as_deref(),
-                        file.as_deref(),
-                        zoom,
-                        palette,
-                        cx,
-                    ));
-                }
-                ElementKind::LinkCard { url, title, note } => {
-                    layers.push(self.render_single_link_card(
-                        el,
-                        url,
-                        title.as_deref(),
-                        note.as_deref(),
-                        zoom,
-                        palette,
-                        cx,
-                    ));
-                }
-                _ => {}
-            }
-            if let Some(link) = &el.link {
-                layers.push(self.render_element_link_badge(el, link, palette, cx));
-            }
-        }
-        layers
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn render_single_note_card(
+    pub(super) fn render_single_note_card(
         &self,
         el: &Element,
         anchor: &KnowledgeAnchor,
@@ -87,7 +33,7 @@ impl CanvasPane {
     ) -> AnyElement {
         let id = el.id;
         let selected = self.selection.contains(&id);
-        let dimmed = self.is_pending_erase(id);
+        let dimmed = self.is_pending_erase(el);
         let editing_note = self
             .note_card_editor
             .as_ref()
@@ -131,7 +77,7 @@ impl CanvasPane {
         let radius = (10.0 * zoom).clamp(4.0, 14.0);
         let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
         let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
-        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.05, 1.0);
+        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.0, 1.0);
 
         div()
             .id(SharedString::from(format!("folio-note-card-{id}")))
@@ -292,7 +238,7 @@ impl CanvasPane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_single_link_card(
+    pub(super) fn render_single_link_card(
         &self,
         el: &Element,
         url: &str,
@@ -304,7 +250,7 @@ impl CanvasPane {
     ) -> AnyElement {
         let id = el.id;
         let selected = self.selection.contains(&id);
-        let dimmed = self.is_pending_erase(id);
+        let dimmed = self.is_pending_erase(el);
         let editing_note = self
             .note_card_editor
             .as_ref()
@@ -346,7 +292,7 @@ impl CanvasPane {
         let radius = (10.0 * zoom).clamp(4.0, 14.0);
         let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
         let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
-        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.05, 1.0);
+        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.0, 1.0);
 
         div()
             .id(SharedString::from(format!("folio-link-card-{id}")))
@@ -491,7 +437,7 @@ impl CanvasPane {
     }
 
     /// Floating top-right link icon attached to any shape, text, image, or card (matching Image 6).
-    fn render_element_link_badge(
+    pub(super) fn render_element_link_badge(
         &self,
         el: &Element,
         link: &ElementLink,
@@ -499,7 +445,7 @@ impl CanvasPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = el.id;
-        let dimmed = self.is_pending_erase(id);
+        let dimmed = self.is_pending_erase(el);
         let top_right = self.camera.world_to_screen(
             WPoint::new(el.bounds.right(), el.bounds.y),
             point(px(0.0), px(0.0)),

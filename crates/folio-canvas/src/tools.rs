@@ -1,6 +1,6 @@
 //! Tool definitions and pointer-drag state machine types.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{Pixels, Point};
 
@@ -88,7 +88,7 @@ pub enum DragState {
     Resizing {
         handle: Handle,
         original_bounds: WBounds,
-        originals: Vec<Element>,
+        originals: HashMap<ElementId, Element>,
         recorded: bool,
     },
     /// Dragging a vertex or midpoint handle of a selected line/arrow.

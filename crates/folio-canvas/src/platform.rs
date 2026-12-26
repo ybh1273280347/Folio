@@ -4,6 +4,11 @@
 use gpui::{CursorStyle, Window};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+#[cfg(windows)]
+pub fn clipboard_sequence() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
 /// Apply `style` to the system cursor immediately on Windows so cursor changes
 /// on modifier keys or tool switches do not wait for the next mouse move.
 pub fn refresh_cursor(_window: &mut Window, _style: CursorStyle) {

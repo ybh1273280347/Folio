@@ -1282,9 +1282,12 @@ impl Workspace {
                     } else {
                         drag.preview.clone()
                     };
-                    pane.update(cx, |pane, cx| {
-                        pane.add_anchor_node(note, anchor, Some(*world_pos), cx);
-                    });
+                    if let Err(error) = pane.update(cx, |pane, cx| {
+                        pane.add_anchor_node(note, anchor, Some(*world_pos), cx)
+                    }) {
+                        app.report(error, cx);
+                        return;
+                    }
                     let canvas_name = full
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())

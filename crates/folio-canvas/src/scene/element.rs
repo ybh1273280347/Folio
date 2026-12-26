@@ -454,6 +454,17 @@ pub fn new_seed() -> u64 {
 }
 
 impl Element {
+    pub fn effective_stroke(&self, dark: bool, background: Option<u32>) -> u32 {
+        if self.style.stroke_none {
+            return if dark { 0xeceae6 } else { 0x1e1e1e };
+        }
+        match (background, dark, self.style.stroke) {
+            (None, true, 0x1e1e1e) => 0xeceae6,
+            (None, false, 0xffffff | 0xf1f3f5) => 0x1e1e1e,
+            (_, _, stroke) => stroke,
+        }
+    }
+
     pub fn new(kind: ElementKind, bounds: WBounds, style: ElementStyle) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -914,11 +925,9 @@ impl Element {
                 let poly = diamond_polygon(&self.bounds);
                 point_in_polygon(p, &poly)
                     || distance_to_polygon(p, &poly, true) <= stroke_tol
-                    || self.bounds.inflate(tol, tol).contains(p)
             }
             ElementKind::Ellipse => {
-                self.bounds.inflate(tol, tol).contains(p)
-                    || point_near_ellipse(p, &self.bounds, stroke_tol, true)
+                point_near_ellipse(p, &self.bounds, stroke_tol, true)
             }
             ElementKind::Line { .. } | ElementKind::Arrow { .. } | ElementKind::Freedraw { .. } => {
                 let abs = self.absolute_points();
@@ -988,12 +997,22 @@ impl Element {
         }
         let rx = ((p.x - self.bounds.x) / self.bounds.w).clamp(0.0, 1.0);
         let ry = ((p.y - self.bounds.y) / self.bounds.h).clamp(0.0, 1.0);
-        // Snap onto the nearest edge of the bounding box.
+        let dx = rx - 0.5;
+        let dy = ry - 0.5;
+        let radius = match self.kind {
+            ElementKind::Ellipse => dx.hypot(dy),
+            ElementKind::Diamond => dx.abs() + dy.abs(),
+            _ => 0.0,
+        };
+        if radius > 0.0 {
+            return (0.5 + 0.5 * dx / radius, 0.5 + 0.5 * dy / radius);
+        }
+        // Compare actual world distances on non-square shapes.
         let dists = [
-            (ry, (rx, 0.0)),           // top
-            (1.0 - ry, (rx, 1.0)),     // bottom
-            (rx, (0.0, ry)),           // left
-            (1.0 - rx, (1.0, ry)),     // right
+            (ry * self.bounds.h, (rx, 0.0)),
+            ((1.0 - ry) * self.bounds.h, (rx, 1.0)),
+            (rx * self.bounds.w, (0.0, ry)),
+            ((1.0 - rx) * self.bounds.w, (1.0, ry)),
         ];
         dists
             .into_iter()

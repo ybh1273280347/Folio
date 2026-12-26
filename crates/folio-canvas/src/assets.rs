@@ -18,14 +18,7 @@ impl ImageCache {
 
     /// Resolve `asset` relative to `canvas_dir`, decode into GPUI's BGRA8 `RenderImage`, and cache it.
     pub fn load(&self, canvas_dir: &Path, asset: &str) -> Option<Arc<RenderImage>> {
-        let path = {
-            let p = Path::new(asset);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                canvas_dir.join(asset)
-            }
-        };
+        let path = canvas_dir.join(asset);
         if let Some(hit) = self.cache.borrow().get(&path) {
             return Some(hit.clone());
         }
