@@ -223,6 +223,9 @@
 8. **draw.io 资源**：直接使用仓库内置的 `resources/drawio/`。升级流程见 [架构与开发指南](ARCHITECTURE.md#修改渲染或导出)。
 
 ```powershell
+# Windows GNU 日常开发，省略 -Run 只构建（首次需编译依赖）
+pwsh -NoProfile -File .\scripts\fast-release.ps1 -Run
+
 # 编译并以发布模式运行（产物 target\release\folio-gpui-prototype.exe）
 cargo run --release
 
@@ -239,6 +242,8 @@ pwsh -NoProfile -File .\scripts\package.ps1
 # 启动稳定目录中的 Folio（参数透传，如 --open <path>）
 .\启动 Folio.cmd
 ```
+
+日常构建输出到 `target\fast-release\`。脚本仅为主程序关闭 ThinLTO 并使用 Rust 自带的 LLD，直接运行 `cargo run --profile fast-release` 不包含这两项优化。参见[编译耗时与复测方法](docs/fast-release.md)。
 
 `scripts/package.ps1` 会把可执行文件、`WebView2Loader.dll`、图标、字体与许可证打包到带时间戳的 `dist\releases\Folio-<时间>\`，同时更新稳定目录 `dist\Folio\`，并在桌面创建“Folio GPUI”快捷方式。它还会把 `pi-host/`（含 `node_modules`、`.venv` 与内置技能）和 `drawio/` 离线资源复制到发布与稳定目录，因此打包前必须先跑 `setup-ai.ps1` 并确保 `resources/drawio/` 存在（缺失则拒绝打包）；`-KeepRunning` 可在 Folio 仍运行时跳过关闭检查。文件关联只注册当前用户，可用 `scripts/register-file-associations.ps1 -Unregister` 撤销。
 
