@@ -277,9 +277,11 @@ impl ViewportGlide {
 
     /// Detects an external scroll change (touchpad pixel scroll or scrollbar drag)
     /// and yields control immediately instead of fighting the user.
-    pub(crate) fn sync_external(&mut self, actual_y: f32) -> bool {
+    pub(crate) fn sync_external(&mut self, actual_y: f32, min_y: f32, max_y: f32) -> bool {
+        // Newly measured blocks can shrink the scroll range. GPUI clamps the
+        // offset during layout, even when the user hasn't moved the scrollbar.
         if let Some(last) = self.last_applied
-            && (actual_y - last).abs() > 1.5
+            && (actual_y - last.clamp(min_y, max_y)).abs() > 1.5
         {
             self.cancel();
             return true;
@@ -340,7 +342,7 @@ impl ViewportGlide {
         max_y: f32,
         now: std::time::Instant,
     ) {
-        self.sync_external(current);
+        self.sync_external(current, min_y, max_y);
         // Keep pending distance and velocity only for same-direction wheel input.
         // A reversal resets immediately so old momentum never delays the new direction.
         let continuing = self.moving
@@ -404,7 +406,7 @@ impl ViewportGlide {
         if !self.moving {
             return (current, false);
         }
-        if self.sync_external(current) {
+        if self.sync_external(current, min_y, max_y) {
             return (current, false);
         }
         let clamped_to = self.to.clamp(min_y, max_y);
