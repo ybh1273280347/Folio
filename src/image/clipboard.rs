@@ -69,8 +69,7 @@ impl CopyImage {
         match decoded {
             DecodedLightboxImage::Raster { image, .. } => copy_raster(&image),
             DecodedLightboxImage::Svg(tree) => {
-                let density = crate::svg::bounded_raster_density(&tree, 1.);
-                let pixels = crate::svg::rasterize_pixmap(&tree, density)
+                let pixels = folio_svg::rasterize_pixmap(&tree, 1., crate::svg::PREVIEW_LIMIT)
                     .ok_or("Failed to allocate SVG bitmap")?;
                 let png = pixels.encode_png().map_err(|e| e.to_string())?;
                 let svg = tree.to_string(&usvg::WriteOptions::default()).into_bytes();
@@ -187,7 +186,7 @@ fn clipboard_image_to_bytes(img: &Image) -> Result<PastedImageSource, String> {
         ImageFormat::Jpeg => ("jpg", img.bytes.clone()),
         ImageFormat::Webp => ("webp", img.bytes.clone()),
         ImageFormat::Gif => ("gif", img.bytes.clone()),
-        ImageFormat::Svg => ("svg", crate::svg::sanitize_svg_bytes(&img.bytes)),
+        ImageFormat::Svg => ("svg", folio_svg::sanitize_svg_bytes(&img.bytes)),
         ImageFormat::Bmp => ("png", convert_bytes_to_png(&img.bytes, image::ImageFormat::Bmp)?),
         ImageFormat::Tiff => ("png", convert_bytes_to_png(&img.bytes, image::ImageFormat::Tiff)?),
         ImageFormat::Ico => ("png", convert_bytes_to_png(&img.bytes, image::ImageFormat::Ico)?),
@@ -406,7 +405,7 @@ pub fn resolve_markdown_image_source_cached(
             return ImageSource::Image(cached_img.clone());
         }
         if let Ok(raw) = fs::read(&path) {
-            let preprocessed = crate::svg::preprocess_svg_bytes(&raw);
+            let preprocessed = folio_svg::preprocess_svg_bytes(&raw);
             let image = Arc::new(Image::from_bytes(ImageFormat::Svg, preprocessed.bytes));
             if let Ok(mut guard) = cache.svgs.lock() {
                 if guard.len() >= MAX_CACHED_MARKDOWN_SVGS && !guard.contains_key(&path) {

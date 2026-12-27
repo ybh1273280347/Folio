@@ -346,7 +346,7 @@ impl ImageLightbox {
             return;
         };
         let bucket = (display_scale.clamp(0.25, 8.0) * 4.0).ceil() / 4.0;
-        let density = crate::svg::bounded_raster_density(tree, bucket);
+        let density = folio_svg::bounded_raster_density(tree, bucket, crate::svg::PREVIEW_LIMIT);
         if raster_task.is_some() || *requested_density == Some(density) {
             return;
         }
@@ -858,8 +858,7 @@ impl Asset for RemoteImage {
             match load_remote_image(&uri, renderer).map_err(std::io::Error::other)? {
                 DecodedLightboxImage::Raster { image, .. } => Ok(image),
                 DecodedLightboxImage::Svg(tree) => {
-                    let density = crate::svg::bounded_raster_density(&tree, 1.);
-                    crate::svg::rasterize_tree(&tree, density)
+                    crate::svg::rasterize_tree(&tree, 1.)
                         .ok_or_else(|| std::io::Error::other("SVG rasterization failed").into())
                 }
             }
@@ -1013,7 +1012,7 @@ pub(super) fn decode_lightbox_bytes(
                 .is_some());
 
     if treat_as_svg {
-        let preprocessed = crate::svg::preprocess_svg_bytes(bytes);
+        let preprocessed = folio_svg::preprocess_svg_bytes(bytes);
         let options = crate::svg::usvg_options();
         let tree = usvg::Tree::from_data(&preprocessed.bytes, &options)
             .map_err(|err| err.to_string())?;

@@ -39,7 +39,7 @@ fn clamp_pdf_dimensions(raw_w: f32, raw_h: f32) -> (f32, f32) {
 }
 
 fn svg_bytes_to_pdf(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let preprocessed = crate::svg::preprocess_svg_bytes(bytes);
+    let preprocessed = folio_svg::preprocess_svg_bytes(bytes);
     let options = crate::svg::usvg_options();
     let tree = usvg::Tree::from_data(&preprocessed.bytes, &options).map_err(io::Error::other)?;
     let raw = tree.size();

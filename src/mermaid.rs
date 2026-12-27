@@ -574,7 +574,6 @@ fn render_diagram(source: &str, dark: bool, density: f32) -> Result<Diagram, Str
     let svg: SharedString = output.svg().to_owned().into();
     let tree = usvg::Tree::from_str(&svg, &crate::svg::usvg_options())
         .map_err(|error| crate::i18n::media::mermaid_svg_parse_failed(&error))?;
-    let density = crate::svg::bounded_raster_density(&tree, density);
     let image = crate::svg::rasterize_tree(&tree, density)
         .ok_or_else(|| crate::i18n::media::MERMAID_BITMAP_ALLOC.get().to_owned())?;
     Ok(Diagram { svg, tree: Arc::new(tree), image })

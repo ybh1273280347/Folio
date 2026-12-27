@@ -35,6 +35,7 @@ portable-pty = "0.9"
 folio-pdf = { path = "crates/folio-pdf" }
 folio-pdf-viewer = { path = "crates/folio-pdf-viewer" }
 folio-rag = { path = "crates/folio-rag" }
+folio-svg = { path = "crates/folio-svg" }
 folio-ui = { path = "crates/folio-ui" }
 pdf-inspector = "1.27.0"
 image = "0.25.10"
@@ -43,7 +44,6 @@ markdown = "1.0.0"
 latex-rust = { path = "vendor/latex-rust", default-features = false, features = ["std"] }
 merman = { version = "0.10.0", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-elk", "system-fonts"] }
 krilla-svg = "0.8.1"
-resvg = "0.47.0"
 usvg = { version = "0.47.0", features = ["system-fonts", "text"] }
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 ttf-parser = "0.25.1"

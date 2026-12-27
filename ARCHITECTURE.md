@@ -16,7 +16,8 @@ flowchart LR
     Tools --> Canvas
     Tools <-->|工具事件与结果| AI["Rust AI 面板和 RPC"]
     AI <-->|stdio JSONL| Host["Node / Pi 宿主"]
-    Panels --> SVG["svg · 兼容预处理与字体配置"]
+    Panels --> SVG["folio-svg · 兼容预处理、字体解析与光栅化"]
+    Canvas --> SVG
 ```
 
 | 需求 | 从哪里进入 | 该模块负责什么 |
@@ -27,7 +28,7 @@ flowchart LR
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件树拖放与数据库搬移共享文档模块的搬移入口；`files` 负责目标预检和禁止覆盖的实际移动，文档模块迁移已打开草稿、窗格和引用。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，窗格查找与替换由 [pane/search.rs](src/markdown/pane/search.rs) 管理，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [crates/folio-markdown-editor](crates/folio-markdown-editor/)。 |
-| 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
+| 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[folio-svg](crates/folio-svg/src/lib.rs)、[svg](src/svg/mod.rs) | 公式排版和图表各自维护渲染生命周期。folio-svg 提供字节清理、兼容预处理、字体匹配、光栅化和预乘 BGRA 转换。应用加载并缓存系统和画布字体，构造 GPUI 预览图像。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
 | 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs)、[workspace/tools/database.rs](src/workspace/tools/database.rs) | `database` 管理 `.base`、查询、表格、属性存储和文案。查询层负责筛选候选和视图查询。[workspace/database.rs](src/workspace/database.rs) 接入文档生命周期；AI 工具调用 `database` 的模型与查询契约，写入 `.base` 时由文档模块复核磁盘版本并保护已打开的草稿。 |
 | 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤、布局和工具查询。工作区图谱模块统一维护全局与局部窗格，协调数据刷新和文档跳转。 |
@@ -44,6 +45,10 @@ flowchart LR
 工作区子模块显式导入依赖。右栏、构建面板、图谱、知识库、标签和回收站的可变状态由各自模块维护。窗口装配通过状态查询和操作入口协调面板显隐、专注模式与空间切换。文件树与工具读取文件或标签快照，修改标签统一经过快照发布与 Markdown 属性同步。
 
 ## 依赖方向
+
+拆分进度、阶段验收和后续入口见[三阶段 crate 拆分与交接](docs/CRATE_EXTRACTION_PLAN.md)。
+
+- 应用和 [folio-canvas](crates/folio-canvas/src/assets.rs) 直接使用 folio-svg。调用方指定缩放和尺寸限制，画布资源、导出和 LaTeX 插图预览保留各自的策略。PNG 编码使用原始 Pixmap，GPUI 图像使用预乘 BGRA。矢量 PDF 直接使用解析树。
 
 - [folio-rag](crates/folio-rag/src/lib.rs) 负责文本和 PDF 页面分块、SQLite 索引、混合检索、重排、侧栏快照和摘要定位。它依赖 `folio-inference` 的分词能力，通过 `QueryEmbedder` 和 `Reranker` 使用调用方提供的模型服务。引擎不读取项目设置、批注文件或导出清单。
 - [rag/extract.rs](src/rag/extract.rs) 从 PDF 和批注提取内容，[rag/pipeline.rs](src/rag/pipeline.rs) 将项目文件、OCR 缓存和向量增量同步到索引。[ProjectIndex](src/rag/project_index.rs) 按路径和内容哈希识别未修改的 PDF 导出稿，供检索结果去重和共享原文件配额。
@@ -89,8 +94,8 @@ flowchart LR
 ### 修改渲染或导出
 
 - **Markdown** 从同一文档布局生成编辑视图与导出绘制操作。影响布局、字体或 Markdown 节点的改动要检查屏幕和 PDF 两条路径。更新公式或 Callout 扩展时，也检查 AI 文本和批注定位的消费者。在 [markdown/pdf.rs](src/markdown/pdf.rs) 修改分页、字形嵌入或绘制操作转换。
-- **原生知识画布** 由 [canvas/export.rs](src/canvas/export.rs) 从画布模型生成 SVG，再按目标格式输出 SVG、PNG 或 PDF。[canvas/routing.rs](src/canvas/routing.rs) 用画布坐标为屏幕绘制、命中检测和导出计算连线。改动节点可见性或连线几何时，检查这三个入口。
-- **图片与 Draw.io** 复用 [svg/](src/svg/) 的预处理和字体，各自保有导出尺寸、选区和错误策略。Draw.io 文件协议在 [drawio/file.rs](src/drawio/file.rs)，当前画布和导出在 [drawio/mod.rs](src/drawio/mod.rs)。`files::is_drawio` 用于视图分类，包含 `.drawio.svg`；直接读写原生 XML 的工具用 `files::is_drawio_xml`，不把原生 XML 写进 SVG 容器。Draw.io 的 AI 工具页面侧逻辑位于 vendored [Draw.io App.js](resources/drawio/js/diagramly/App.js) 的应用初始化和画布生命周期中。
+- **原生知识画布** 由 [folio-canvas/export.rs](crates/folio-canvas/src/export.rs) 从画布模型生成 SVG，再按目标格式输出 SVG、PNG 或 PDF。画布图片资源预览和整图 PNG 导出分别向 folio-svg 传入 2048 和 4096 的尺寸上限。改动节点可见性或连线几何时，同时检查屏幕绘制、命中检测和导出。
+- **图片与 Draw.io** 复用 [folio-svg](crates/folio-svg/src/compat.rs) 的预处理和[应用字体配置](src/svg/mod.rs)，各自保有导出尺寸、选区和错误策略。Draw.io 文件协议在 [drawio/file.rs](src/drawio/file.rs)，当前画布和导出在 [drawio/mod.rs](src/drawio/mod.rs)。`files::is_drawio` 用于视图分类，包含 `.drawio.svg`；直接读写原生 XML 的工具用 `files::is_drawio_xml`，不把原生 XML 写进 SVG 容器。Draw.io 的 AI 工具页面侧逻辑位于 vendored [Draw.io App.js](resources/drawio/js/diagramly/App.js) 的应用初始化和画布生命周期中。
 - **维护 vendored 资源** 优先在已有生命周期或 API 边界修复，记录 Rust vendor 补丁到 [vendor/FOLIO-PATCHES.md](vendor/FOLIO-PATCHES.md)。[install-drawio.ps1](scripts/install-drawio.ps1) 会重新解包整个 Draw.io 目录。升级时把 Folio 的本地集成迁到新版源码，再验证离线打开、选区、编辑与导出。
 
 ### 新增或修改 AI 工具
