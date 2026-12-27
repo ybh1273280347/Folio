@@ -2,7 +2,7 @@
 
 > 状态：待规划实施（体验迭代完成后按需接入）  
 > 关联文档：[CANVAS_BOUNDLESS_PLAN.md](CANVAS_BOUNDLESS_PLAN.md)  
-> 预留挂载点：[src/workspace/tools/canvas.rs](../src/workspace/tools/canvas.rs)
+> 预留挂载点：[src/workspace/tools/canvas.rs](../../src/workspace/tools/canvas.rs)
 
 ## 1. 设计目标
 
@@ -11,8 +11,8 @@
 ## 2. 边界与原则
 
 - **零思维导图自动排版负担**：不再恢复旧版 `CanvasViewMode::Tree`、`parentId` 树形自动布局或 `canvas_auto_layout` 导图模式；AI 布局基于自由坐标与显式空间约束（分组、网格对齐、层次排布）。
-- **单向依赖约束**：AI 工具解析与事务校验放在 `crates/folio-canvas`（建议新增 `ops.rs`），Workspace 层 [src/workspace/tools/canvas.rs](../src/workspace/tools/canvas.rs) 仅做参数校验、文件读写或打开标签页的热更新桥接。
-- **一等知识锚点**：AI 创建或更新 `NoteCard` 与元素挂载的 `ElementLink::Document` 后，必须复用 [src/canvas/index.rs](../src/canvas/index.rs) 自动同步 `.folio/metadata.sqlite3` 的 `canvas_links` 表，保证反链与知识图谱实时一致。
+- **单向依赖约束**：AI 工具解析与事务校验放在 `crates/folio-canvas`（建议新增 `ops.rs`），Workspace 层 [src/workspace/tools/canvas.rs](../../src/workspace/tools/canvas.rs) 仅做参数校验、文件读写或打开标签页的热更新桥接。
+- **一等知识锚点**：AI 创建或更新 `NoteCard` 与元素挂载的 `ElementLink::Document` 后，必须复用 [src/canvas/index.rs](../../src/canvas/index.rs) 自动同步 `.folio/metadata.sqlite3` 的 `canvas_links` 表，保证反链与知识图谱实时一致。
 
 ## 3. 计划接入的工具集
 

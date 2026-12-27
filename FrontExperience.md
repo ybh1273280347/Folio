@@ -15,7 +15,7 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
    - 树形目录统一采用父级折叠箭头、`1px` 竖向层级引导线与当前活动位置左侧主题色竖条；无目录时自动回退至可用视图（如缩略图）。[Markdown 大纲](src/markdown/pane/outline.rs) · [PDF 大纲与缩略图](crates/folio-pdf-viewer/src/sidebar.rs)
 4. **右下角悬浮视口胶囊（缩放 + 文档特有定位）**
    - 所有可缩放视图在右下角统一悬浮极简圆角胶囊：`[ −  N%  + | 100% ]`——点击中间百分比适应视图，点击右侧 `100%` 复位（当前已为 `100%` 时 50% 透明度置灰）；默认打开尽量以 `100%` 呈现。
-   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/pane.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](crates/folio-pdf-viewer/src/render.rs)
+   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/board/chrome.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](crates/folio-pdf-viewer/src/render.rs)
 5. **零模式切换的直觉鼠标语义**
    - 尽量不引入「选择 / 抓手 / 框选」模式切换按钮，全应用沿用同一套鼠标语义：
      - **左键落点在内容/文字上拖拽**：光标选取，松手按需弹出悬浮操作胶囊（高亮、批注、复制、翻译、问 AI、发送到画布等）；
@@ -61,13 +61,13 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
 
 - **按数据依赖确定失效范围。** 宽度变化影响换行和块高度，块顺序依然有效。保留高度索引、视口及屏外高度估计，让实际参与布局的块逐步更新测量值。避免在连续调整宽度时反复重建全文块索引。[cull.rs](crates/folio-markdown-editor/src/cull.rs)
 - **让逐帧工作量随可视内容增长。** 文档快照生成时建立叶节点到文档顺序的索引。收集编辑几何时，直接处理当前帧测得的文本、原子块与代码预览，再按原文顺序排列，供光标和命中检测使用。此前每帧还会遍历全文两次来建立排序映射。[文档快照](crates/folio-markdown-editor/src/projection.rs) · [编辑几何](crates/folio-markdown-editor/src/frame.rs)
-- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](crates/folio-markdown-editor/src/element.rs)
+- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](crates/folio-markdown-editor/src/element/)
 
 排查长文档交互时，优先检查视口裁剪之后是否仍有随全文长度增长的逐帧工作，以及布局尺寸变化是否误使文档结构缓存失效。主编辑区、大纲和阅读分屏并存时，这些开销会叠加。
 
 ## 验证
 
-AI 回复中的长代码流有独立的[流式 Markdown 性能基准与复盘](STREAMED_CODE_BENCH.md)，包含原生绘制、解析提交、后台高亮和公式预处理的复跑命令及历史对照。
+AI 回复中的长代码流有独立的[流式 Markdown 性能基准与复盘](docs/benchmarks/STREAMED_CODE_BENCH.md)，包含原生绘制、解析提交、后台高亮和公式预处理的复跑命令及历史对照。
 
 用 Release 构建打开长 Markdown 和阅读分屏，先后在大纲收起和展开时开合两侧栏。观察起步、行文换行、分屏边界及动画结束后的布局。需要判断是否掉帧时，在相同文档、窗口尺寸和面板状态下重复采集帧间隔。曲线取样说明设计位移，开合验收说明交互可用，帧间隔用于量化流畅度。
 

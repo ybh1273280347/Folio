@@ -26,7 +26,7 @@
 ### 通用防线
 - **按 `bytes[i]` / `i += 1` 扫描字符串时，严禁直接 `&s[i..]` 或 `&s[..i]`**：要么全部在 `&[u8]` 上匹配（ASCII 定界符优先），要么用 `char_indices()` 按字符推进。
 - **凡涉及 Markdown / LaTeX / 流式扫描的单测，必须包含中文等 3 字节 UTF-8 字符并做全前缀遍历**，避免只测 ASCII 造成盲区。
-- 排查「流式崩、重开不崩」类问题时，优先对比 [src/ai/render.rs](../src/ai/render.rs) 中 `active_pacer.is_some()` 与 `None` 两条分支的差异路径。
+- 排查「流式崩、重开不崩」类问题时，优先对比 [src/ai/render/](../src/ai/render/) 中 `active_pacer.is_some()` 与 `None` 两条分支的差异路径。
 
 ## 2. Windows 流式热路径高频 `renameSync` 触发 `EPERM` 中断对话
 

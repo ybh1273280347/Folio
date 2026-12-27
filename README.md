@@ -2,13 +2,14 @@
 
 基于 [GPUI](https://www.gpui.rs/) 与 Rust 编写的 Windows 原生 LaTeX / Markdown 个人工作台。
 
-写文档和论文时，希望有一款轻量、启动快、内存占用低的本地编辑工具，于是用 GPUI 做了这套原生工作台。界面、编辑器、公式排版、PDF 预览与导出均在进程内完成。Markdown 文档之间支持 `[[` 快捷插链与反向引用，文件移动或重命名时引用路径自动重构；知识画布把 Markdown 选区、PDF 批注与本地文件串成可双向跳转的关系图，知识图谱再把笔记、画布与待建双链汇总成可搜索、可筛选的关系网络。AI 助手采用原生 GPUI 面板，模型与工具宿主运行在独立 Node 进程。HTML 预览和离线 Draw.io 按需使用系统 WebView2。
+在同一个项目里写 Markdown 笔记、编译 LaTeX 论文、批注 PDF。用 `[[` 连接笔记，把选区和批注放到知识画布，再从图谱回到原文。项目文件保存在本地。
 
-[构建与运行](#构建与运行) · [Markdown 写作提示](FOLIO_MARKDOWN.md) · [架构与开发指南](ARCHITECTURE.md)
+[构建与运行](#构建与运行) · [写作提示](docs/guide/FOLIO_MARKDOWN.md) · [文档导航](docs/README.md) · [架构与开发指南](ARCHITECTURE.md)
 
 ---
 
-## 💡 设计特点
+<details>
+<summary>设计与运行方式</summary>
 
 - **原生渲染为主**：界面、编辑器、数学公式与 PDF 的排版/预览/导出全部基于 GPUI 原生渲染，不打包 Electron/Chromium。WebView 只用于两处按需场景：打开 `.html/.htm` 与离线 draw.io 绘图，均复用**系统 WebView2**（Edge Chromium 内核），惰性创建、关闭即释放；draw.io 资源随应用打包并经虚拟宿主映射，不访问在线服务。
 - **进程内数学公式排版**：Markdown 内嵌的 LaTeX 公式基于 `latex-rust` 盒模型在进程内解析与布局，直接由 GPUI 绘制字形与矢量横线。内置 STIX Two、Latin Modern、TeX Gyre Pagella 三套数学字体，中文缺字回退系统字体。
@@ -19,9 +20,14 @@
 - **原生 AI 面板**：会话界面由 GPUI 绘制，模型与工具通过独立的 Node SDK 宿主运行；按项目多会话并行，切换标签或项目不打断任务，宿主随 Folio 退出由 Windows 作业对象回收；关闭会话时先等待 Pi 扩展完成会话关闭，再回收 MCP 子进程。长思考文本在超过阈值后转到后台排版，前台先绘制已完成的稳定前缀。
 - **本地知识库**：项目内的 Markdown、LaTeX、文本与 PDF 增量索引到本机 SQLite，人类检索直接走关键词路径，无需先启动向量或重排服务；AI 工具可按需使用本地向量、重排和 PaddleOCR 精修。右侧栏以书本卡片展示命中，点击可跳到源文件行或 PDF 页。
 
+</details>
+
 ---
 
 ## ✨ 功能特性
+
+<details>
+<summary>工作区与文件管理</summary>
 
 ### 1\. 工作区与文件管理
 
@@ -41,6 +47,11 @@
 - **文件行打标**：文件行上的标签 chip 点击即加入或移出筛选，放不下时收成 `+N`，点开进入打标弹窗；弹窗以 chip 展示已选文件的标签，部分文件已有时显示「已打 / 总数」，点 `+` 应用到全部选中文件、点 `✕` 移除，输入框内按名称即时搜索，回车添加或新建标签，`↑↓` 选择候选。
 - **统一编辑器右键菜单**：Markdown 源码模式、LaTeX 与纯文本编辑器共用 Folio 右键菜单（问 AI / 剪切 / 复制 / 粘贴 / 全选，无选区时剪切与复制置灰）；选中文本后「问 AI」或 `Ctrl+Shift+L` 会在原文处高亮选区并弹出评论输入框；填写评论后生成编号徽标并随消息提交，留空则直接作为引用附加到 AI 输入框；点击徽标可定位原文、补充 / 修改评论或移除；发送时选区与评论按顺序随消息提交给 AI，无选区时直接把当前文件附加到 AI 助手。
 - **Zen 专注模式**（`F11`）：一键隐藏左侧栏、右侧功能中心、终端、日志与构建预览并进入全屏，只留编辑器与文档大纲；再次按 `F11` 或点击「退出 Zen」恢复进入前的面板与全屏状态。可从右侧功能中心搜索「Zen 专注模式」进入，「设置 → 快捷键」可改键。
+
+</details>
+
+<details>
+<summary>LaTeX 编译与 Markdown 写作</summary>
 
 ### 2\. LaTeX 编辑与编译
 
@@ -64,8 +75,8 @@
 - **表格操作**：单元格编辑、左/中/右对齐、增删行列、`Ctrl+Alt+↑/↓` 插入行、整表复制。多行表格的控制栏提供折叠按钮，折叠后只显示仍可编辑的表头行；与 `[!NOTE]-` 的文档级折叠不同，属于视图状态，不写回 Markdown。
 - **查找与替换**：所见即所得模式（源码模式不支持）下 `Ctrl+F` 查找、`Ctrl+H` 替换；打开时自动填入当前选中文本，带 `1/3` 形式的匹配计数、上一个 / 下一个（`Shift+Enter` / `Enter`）、区分大小写、全字匹配、替换当前与全部替换。`Ctrl+H` 为 WYSIWYG 专用快捷键，不在“设置 → 快捷键”中重录制。
 - **代码块**：按围栏语言用 Syntect 高亮，顶部有可搜索语言下拉框与复制按钮（复制后短暂显示勾号），语言修改可撤销并写回 Markdown；块级代码随正文按固定比例缩放，用于预览与 PDF 导出。代码块头部另有折叠按钮，默认展开，折叠后仅保留语言与复制工具栏；状态不写入 Markdown，PDF 导出始终完整。
-- **Mermaid 图表**：`mermaid` 围栏由 Rust 引擎 `merman` 在后台解析与布局为 SVG，`resvg` 光栅化为可缩放预览，同一 SVG 直接写入 PDF；默认图表预览，可就地切换源码，保存仍为 Markdown 围栏。支持缩放与平移，不引入 JS、WebView 或在线服务；兼容范围受 Rust 引擎限制，详见 [Markdown 写作提示](FOLIO_MARKDOWN.md#mermaid-图表)。悬停图表右上角「查看大图」（阅读模式单击、编辑模式双击）可打开独立查看器：滚轮缩放、拖拽平移、双击在适应窗口与 100% 间切换、`Esc` 关闭。
-- **数学语法**：原生支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，点击块级公式可在弹窗中就地编辑 LaTeX 正文（无需分隔符）。支持分式、根式、上下标、重音、字体与颜色，以及 `matrix` / `pmatrix` / `bmatrix` / `cases` / `array`、`align` / `gather` / `multline` / `equation`（含 `\tag`、`\label`、`\ref`）及星号无编号版本；完整语法与不支持项见 [LaTeX 支持边界](LATEX_SUPPORT_BOUNDARIES.md) 与 [扩展指南](LATEX_EXTENSION_GUIDE.md)。
+- **Mermaid 图表**：使用 `mermaid` 围栏，悬停后点击「查看大图」可缩放和平移，按 `Esc` 关闭。图表在本地渲染，保存时保留 Markdown 围栏，导出 PDF 使用同一份 SVG。详见 [Mermaid 写作提示](docs/guide/FOLIO_MARKDOWN.md#mermaid-图表)。
+- **数学语法**支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`。点击块级公式可直接编辑正文，无需填写分隔符。矩阵、多行公式、编号与引用的写法见[公式支持范围](docs/guide/LATEX_SUPPORT_BOUNDARIES.md)。
 - **HTML 表格**：Markdown 中粘贴或手写原生 `<table>`（`thead` / `tbody` / `tfoot`、`td` / `th`、`rowspan` / `colspan`、`text-align`）在视觉模式下原生渲染为可编辑单元格；单元格内容按与正文相同的 Markdown 解析（`**加粗**`、`` `代码` ``、链接、`$...$` 公式等）并随正文导出到矢量 PDF；双击单元格编辑时原始 HTML 标签被转义，不可渲染的 `script` / `style` 文本被剔除但源文件完整保留以便往返。
 - **任务列表**：`- [x]` 已完成项以删除线显示，源文本仍保持 GFM 任务列表语法。
 - **emoji**：输入 `:` 加关键词调出 emoji 快捷插入（约 150 条，离线数据），斜杠菜单也有“表情符号”项；插入的是普通 Unicode 文本。
@@ -74,6 +85,11 @@
 - **快捷插链**：视觉模式输入 `[[` 唤起补全，可按文件名或 `#标题` 搜索项目内文档（`[[#标题]]` 只搜本文标题），`↑↓` 选择、`Enter` 插入相对路径 Markdown 链接；同名或路径相近的文件按匹配度排序，链接替换单步可撤销。
 - **反向链接与自动重构**：Markdown 链接、图片与引用定义写入 `.folio/metadata.sqlite3` 的 `markdown_links` 索引，与画布反链合并在顶栏反链按钮中列出；点击文档条目跳到源文件的对应行。项目内重命名或移动文件 / 文件夹会自动改写受影响文档的引用路径（外部修改过的文档会跳过并提示），删除与恢复同步更新反链索引。
 - **剪贴板图像与 SVG**：视觉 / 源码模式 `Ctrl+V` 检测到图像或 SVG 文本（如 draw.io「Copy as SVG」）时，自动落盘到 `images/<文档名>/` 并插入 `![图片](<相对路径>)`；png / jpg / webp / gif / svg 原样保存，bmp / tiff / ico / pnm 转为 PNG。打开图片文件进入查看器：`Ctrl+滚轮` 以光标为锚点缩放，`Ctrl+=` / `Ctrl+-` 缩放，`Ctrl+0` 适应窗口，`Ctrl+1` 实际大小，滚轮上下平移、拖拽移动、双击切换 100%。
+
+</details>
+
+<details>
+<summary>PDF、HTML、Draw.io、导出与终端</summary>
 
 ### 4\. PDF 预览与批注
 
@@ -102,6 +118,11 @@
 - 在“设置 → 终端”调整 shell、逐行启动参数与面板宽度；终端字体与字号在“设置 → 外观 → 字体”，即时应用到已有会话。
 - **右侧功能中心**：右侧面板可搜索功能、命令与文件（AI 助手、终端、PDF 预览、编译日志、打开文件、新建页面、偏好设置），集中显示编译 / AI / 终端的“运行中任务”；支持拖拽调宽、最大化 / 还原，并可在 AI 与终端等视图间切换。“新建页面”在右侧分屏创建 Markdown 页，可套用待办模板。
 
+</details>
+
+<details>
+<summary>本地知识库与 AI 助手</summary>
+
 ### 9\. 本地知识库与 PDF 管理器
 
 打开项目目录后可从右侧功能中心进入“知识库”。索引在后台增量同步，入口显示整理状态或命中徽标；添加、改名、移动或删除文档会同步更新索引与 PDF 管理器状态。
@@ -128,17 +149,16 @@
 - **工具桥接与扩展**：宿主与 Folio 通过统一的 `workspace_tool_request` / `workspace_tool_cancel` / `workspace_tool_response` 协议通信；新增工具的目录结构与打包规则见 [resources/pi-host/README.md](resources/pi-host/README.md)。
 - **内置写作技能**：宿主随包提供 `folio-markdown` 技能，让 AI 按 Folio 实际支持的 GFM、公式、颜色、折叠块与 Markdown 扩展写作；用户已安装同名技能时以用户版本为准。
 
+</details>
+
+<details>
+<summary>知识画布、图谱与数据库</summary>
+
 ### 11\. 原生知识画布
 
-项目内可新建 `.canvas` 文件，用节点与连线整理想法、建立文档之间的双向关联，内容随项目保存，无需在线服务。
+项目内可新建 `.canvas` 文件，摆放文字、图片和文档卡片。工具栏提供矩形、菱形、椭圆、箭头、直线和画笔，右下角可调整缩放或恢复到 100%。
 
-- **两种视图**：默认「自由画布」可任意摆放节点；一键切到「水平导图」或「垂直导图」树状布局，切换时保留手动摆放的位置。导图支持折叠 / 固定节点与自动布局，拖动节点可调整层级，循环层级会被拒绝。
-- **节点与连线**：文本、文件 / 链接、纯图片与分组卡片，六色标记、可缩放；从节点四边拖出连线（按住 `Shift` 画实线层级连线），端点可拖拽重连，也能反向或切换实线 / 虚线。
-- **与文档双向跳转**：把 Markdown 选中文字或 PDF 批注「发送到画布」生成带原文锚点的节点；点击节点角标或双击节点跳回原文标题 / 引用 / PDF 页与批注，打开文档时标题栏的反链入口又能跳回引用它的画布节点。文件移动后锚点自动跟随。
-- **编辑与导航**：双击空白新建节点，双击文本节点就地编辑，`Tab` 添加子节点、`Enter` 添加同级节点、`F2` 编辑、`Ctrl+A` 全选，支持框选与多选，`Ctrl+Z` / `Ctrl+Y` 撤销重做（最多 100 步）。右键 / 中键拖动或按住空格拖动平移，`Ctrl+滚轮` 以光标为中心缩放，右下角可一键适应窗口或恢复 100%。
-- **插入图片**：`Ctrl+V` 粘贴剪贴板图片，或从本地插入 PNG / JPG / WebP / GIF / SVG，以纯图卡片显示。
-- **导出**：工具栏可导出为同目录的 PDF / SVG / PNG 伴生文件；有选中节点时只导出选中节点及其连线，否则导出整张画布。
-- **AI 协作**：可让 AI 读取、创建、批量修改画布并自动布局；批量修改在一次撤销步骤内完成并校验版本，由内置 `folio-canvas` 技能指导，无需审批。
+从 Markdown 选区或 PDF 批注发送到画布后，可以通过卡片返回原文。画布支持导出 SVG、PNG 和 PDF。新版画布的 AI 读写与自动布局仍在计划中。
 
 ### 12\. 知识图谱
 
@@ -162,6 +182,11 @@
 - **视图筛选与列头快捷筛选**：顶部工具栏支持持久化的多条件筛选（AND/OR）、多级排序、分组与字段显隐，配合 `Ctrl+F` 表内搜索与底栏统计（总数 / 已填 / 未填 / 求和 / 均值 / 最小 / 最大）；点击任意列头还可使用独立的会话级「快捷筛选」（各列严格取交集叠加，不污染 `.base`），按多选（支持「全部 / 任一」切换）、枚举、布尔三态、动态日期预设、数字区间与文本包含分类过滤，工具栏提供一键清空计数徽章。
 - **视图内新建**：点击底部「新建笔记」可在当前视图或对应分组下直接创建 Markdown 文档并自动填充初始 Frontmatter 属性。
 
+</details>
+
+<details>
+<summary>个性化设置</summary>
+
 ### 14\. 个性化设置
 
 设置分为“外观（字体 / 主题 / 视图）”“快捷键”“终端”“API 服务”，改动即时应用并落盘：
@@ -174,9 +199,14 @@
 - **API 服务**：百度翻译 APP ID / API Key（划词翻译在 Google 不可用时回退百度）；AI 网关 Base URL、标题模型 ID、Exa / 千帆 API Key，详见第 10 节 AI 助手。
 - **本地知识库（RAG）与 PaddleOCR**：可配置 PaddleOCR Token、`llama-server` 路径，以及 Embedding / Rerank 的 URL 与 GGUF 路径；默认端口为 18101 / 18102，默认模型为 Qwen3-Embedding / Reranker-0.6B，空闲 300 秒释放。向量和重排服务只在 AI 检索需要时按需拉起（嵌入后端仅在确有文本待向量化时启动或加载），人类关键词检索不需要它们。Windows 上对自动管理、回环地址下的受支持 Qwen3 GGUF 模型，Embedding / Rerank 优先走进程内原生 CUDA PTX Tensor Core 推理，条件不满足时回退到 `llama-server` 子进程，仍按配置的空闲时间释放。
 
+</details>
+
 ---
 
 ## ⌨️ 常用快捷键
+
+<details>
+<summary>查看默认按键与适用范围</summary>
 
 以下为**常用默认值**；工作区与 Markdown 快捷键可在“设置 → 快捷键”中修改（`src/model.rs` 的 `SHORTCUT_DEFS`），文件树、LaTeX 编辑器、表格与查看器内的固定手势在对应功能说明中列出。工作区快捷键在终端 TUI 内不拦截，但 AI 面板与终端开关在终端聚焦时仍可用（见下表）。
 
@@ -220,71 +250,44 @@
 | 表格内 `Ctrl + Alt + ↑ / ↓` | 在上方 / 下方插入行 |
 | PDF 预览内双击 | 反向 SyncTeX 跳回源码（编译预览或项目主 PDF） |
 
+</details>
+
 ---
 
 ## 构建与运行
 
-### 桌面版（Windows）
-
-前置环境：
-
-1. **操作系统**：Windows 10 / 11（x86_64）。
-2. **Rust 工具链**：`edition = 2024` 需 Rust 1.85+；构建脚本把链接器设为 `gcc`，因此必须安装 **GNU 工具链（`stable-x86_64-pc-windows-gnu`）与 MinGW-w64**（`gcc` 在 `PATH` 中），MSVC 工具链不适用。
-3. **WebView2 Runtime**：HTML 预览与离线 draw.io 绘图面板依赖系统 WebView2（Win11 通常已内置），打包脚本会一并带上 `WebView2Loader.dll`。
-4. **TeX Live**（可选）：整篇 `.tex` 编译需要本机 TeX Live；可选安装 `texlab` 增强补全、悬停与跳转（未安装时使用内置纯 Rust 内核）。纯 Markdown 编辑、预览与 PDF 导出无需安装。
-5. **AI 助手**（可选功能、打包必需）：系统 `node >= 22.19.0` 在 `PATH` 中，`uv` 可用（`uv venv --python 3.12` 准备隔离的网页抓取环境）；运行时须保留系统 Node 与创建虚拟环境用的 Python 基础解释器。先运行 `scripts/setup-ai.ps1`，否则 AI 面板会提示宿主依赖未安装，`package.ps1` 也会拒绝打包。
-6. **文档选页渲染**（可选）：Word / PPT 的选页预览需要本机 Microsoft Office；运行 `scripts/install-document-renderers.ps1` 把脚本装入 Magpie 技能库（默认 `%USERPROFILE%\.config\magpie\library\skills`）。
-7. **本地知识库**（可选）：向量和重排需要自行准备兼容 `llama-server` 与 Qwen3-Embedding / Reranker GGUF 模型。扫描 PDF 精修和聊天文档 OCR 直连 PaddleOCR-VL Jobs API，可在「设置 → API 服务」配置 Token，也可沿用本机 Pi 的 PaddleOCR AI Studio Token。仓库只内置 tokenizer 与许可证，不打包模型权重。纯关键词检索和 PDF 快速解析无需配置这些服务。
-8. **draw.io 资源**：直接使用仓库内置的 `resources/drawio/`。升级流程见 [架构与开发指南](ARCHITECTURE.md#修改渲染或导出)。
+在 Windows 10 / 11 x64 上准备 Rust GNU 工具链和 MinGW-w64，确保 `gcc` 在 PATH 中。在仓库根目录运行
 
 ```powershell
-# Windows GNU 日常开发和端到端验收默认使用快速构建（首次需编译依赖）
 pwsh -NoProfile -File .\scripts\fast-release.ps1 -Run
-
-# 准备独立验收包时只构建，不启动
-pwsh -NoProfile -File .\scripts\fast-release.ps1
-
-# 验证正式版行为或性能时以 Release 运行（产物 target\release\folio-gpui-prototype.exe）
-cargo run --release
-
-# 一键：编译 + 打包 + 建桌面快捷方式 + 注册文件关联 + 启动
-.\编译并更新桌面.cmd
-
-# 生成发行包并更新稳定目录（可加 -Launch 启动、-SkipBuild 跳过编译）
-pwsh -NoProfile -File .\scripts\package.ps1
-
-# 安装 AI 宿主依赖（AI 面板或打包前必须）；-InstallBrowser 安装动态抓取用的 Chromium
-.\scripts\setup-ai.ps1
-# 可选：安装 PDF/Word/PPT 选页渲染脚本到本机 Magpie 技能库
-.\scripts\install-document-renderers.ps1
-# 启动稳定目录中的 Folio（参数透传，如 --open <path>）
-.\启动 Folio.cmd
 ```
 
-**端到端验收**默认使用 `target\fast-release\folio-gpui-prototype.exe`。准备独立验收包时，一并复制同目录的 `WebView2Loader.dll`，并按验收场景附上所需资源和样例。快速构建脚本仅为主程序关闭 ThinLTO 并使用 Rust 自带的 LLD，直接运行 `cargo run --profile fast-release` 不包含这两项优化。
+Markdown 写作和导出 PDF 无需 TeX Live。编译 `.tex` 需安装 TeX Live。使用 AI 或打包前先运行 `scripts/setup-ai.ps1`。
 
-**正式发布和发行包验收**沿用下方的打包流程。快速构建使用独立缓存，正式 Release 的配置与编译耗时基线保持不变。参见[编译耗时与复测方法](docs/fast-release.md)。
-
-`scripts/package.ps1` 会把可执行文件、`WebView2Loader.dll`、图标、字体与许可证打包到带时间戳的 `dist\releases\Folio-<时间>\`，同时更新稳定目录 `dist\Folio\`，并在桌面创建“Folio GPUI”快捷方式。它还会把 `pi-host/`（含 `node_modules`、`.venv` 与内置技能）和 `drawio/` 离线资源复制到发布与稳定目录，因此打包前必须先跑 `setup-ai.ps1` 并确保 `resources/drawio/` 存在（缺失则拒绝打包）；`-KeepRunning` 可在 Folio 仍运行时跳过关闭检查。文件关联只注册当前用户，可用 `scripts/register-file-associations.ps1 -Unregister` 撤销。
-
-### 测试
-
-```powershell
-cargo test                       # 主程序单元测试与集成测试
-cargo test --manifest-path crates/folio-latex-core/Cargo.toml --target-dir target
-cargo test --manifest-path crates/folio-rag/Cargo.toml --target-dir target
-cargo test --manifest-path crates/folio-canvas/Cargo.toml --target-dir target
-npm test --prefix resources/pi-host   # AI 宿主 JSONL 协议、标签 / 批注 / 编译 / draw.io / RAG / 图谱工具（受控 OpenAI 兼容服务）
-```
-
-Rust 测试覆盖折叠标注的 Markdown 往返与输入规则、主题/自定义配色持久化、块级代码随正文缩放、字符计数规则与缓冲更新、Front Matter 的字节级往返与首块位置约束，图谱模型、筛选与力导向布局，以及批注的 Markdown / PDF 定位、歧义拒绝与越界路径防护；`folio-latex-core` 覆盖编译诊断、补全、导航、跨文件重命名、SyncTeX、智能编辑与折叠，`folio-rag` / `folio-inference` 覆盖分块、索引、混合检索、重排、摘要与查询编码，`folio-canvas` / `folio-pdf` 覆盖画布场景与历史、PDF 文本与目录。数据库查询（筛选、排序、目录 LCA 树序、快捷筛选与相对时间）等另有 `cargo test --bin folio-gpui-prototype database::query` 等二进制单元测试；其余独立 crate（`folio-pdf`、`folio-pdf-viewer`、`folio-inference` 等）同样用 `cargo test --manifest-path crates/<name>/Cargo.toml --target-dir target` 运行。AI 宿主测试覆盖多会话并行、实时快照、项目隔离、标题与删除保护、联网工具选项与取消，以及标签 / 批注 / RAG / 图谱工具的请求—应答往返与会话隔离，不使用固定等待。宿主流式协议性能可用 `node scripts/pi-host-stream-benchmark.mjs` 测量。打包脚本本身不运行测试。
+[环境配置与打包](docs/development/build.md) · [按模块验证](docs/development/verification.md)
 
 ---
 
 ## 📌 说明
 
 - **自用分享**：按个人写作与排版习惯搭建，主要满足日常 LaTeX 编译与 Markdown 记笔记需求。
-- **数据存储**：配置保存在 `%APPDATA%\folio-gpui`（可用 `FOLIO_USER_DATA` 覆盖），含 `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、构建中间产物与预览缓存 `builds/`、废纸篓与 WebView2 缓存；AI 对话原文由 Pi JSONL 管理，项目文件树永久忽略 `.pi/`；PDF 荧光与批注在目标目录下的 `.folio/pdf-marks.json`；标签库、非 Markdown 数据库属性与知识库 PDF OCR 忽略记录为项目下的 `.folio/metadata.sqlite3`（默认空间在 `~/.Folio/.folio/`，独立文件在应用数据目录 `loose-metadata.sqlite3`），Markdown 链接与画布反链索引（`markdown_links` / `canvas_links`）也在该库，知识图谱直接读取这两张表与文件树，不额外保存图谱数据；项目知识库索引在 `.folio/rag.sqlite3`，OCR 产物在 `.folio/pdf-cache/<sha256>/`，派生清单在 `.folio/derived-pdfs.json` 与 `.folio/derived-markdowns.json`；粘贴图片保存在文档目录 `images/<文档名>/`；文档源文件与编译出的 PDF 留在项目本地目录，TeX 编译的 `.aux` / `.log` / `.synctex` 等中间产物在应用数据目录的 `builds/` 下，不改动用户文件结构。
+文档和编译出的 PDF 留在项目目录。应用配置默认保存在 `%APPDATA%\folio-gpui`，可用 `FOLIO_USER_DATA` 指定独立目录。
+
+<details>
+<summary>查看配置、索引、批注与缓存位置</summary>
+
+| 位置 | 内容 |
+| --- | --- |
+| 应用数据目录 | `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、废纸篓与 WebView2 缓存 |
+| 应用数据目录的 `builds/` | 预览缓存和 TeX 编译产生的 `.aux`、`.log`、`.synctex` 等中间文件 |
+| 项目下的 `.folio/metadata.sqlite3` | 标签、非 Markdown 数据库属性、PDF OCR 忽略记录、Markdown 与画布反链索引。图谱直接读取索引和文件树 |
+| 项目下的 `.folio/` | 知识库索引 `rag.sqlite3`、OCR 产物 `pdf-cache/<sha256>/`、派生清单 `derived-pdfs.json` 和 `derived-markdowns.json` |
+| 目标目录下的 `.folio/pdf-marks.json` | PDF 荧光与批注 |
+| 文档目录下的 `images/<文档名>/` | 粘贴的图片 |
+
+默认空间使用 `~/.Folio/.folio/`，独立文件的元数据使用应用数据目录下的 `loose-metadata.sqlite3`。AI 对话原文由 Pi JSONL 管理，项目文件树忽略 `.pi/`。
+
+</details>
+
 - **隐私**：划词翻译会把选中文本发送给 Google（或其百度回退）服务；AI 助手会把输入、附件与选区发送到所配置的网关及启用的联网搜索服务，Exa/千帆凭证只经私有环境变量传给宿主。知识库的扫描 PDF 精确解析会在显式触发后把文档内容发送到配置的 PaddleOCR 服务；本地向量模型路径由用户配置，按需启动。启用前请确认这符合你对相关内容的处理要求。
-- **参考文档**：Markdown 写作提示见 [FOLIO_MARKDOWN.md](FOLIO_MARKDOWN.md)，数学公式支持范围见 [LATEX_SUPPORT_BOUNDARIES.md](LATEX_SUPPORT_BOUNDARIES.md) 与 [LATEX_EXTENSION_GUIDE.md](LATEX_EXTENSION_GUIDE.md)，LaTeX 编辑、编译诊断与 SyncTeX 见 [folio-latex-core 使用指导](crates/folio-latex-core/README.md)，验收边界见 [LaTeX 能力承诺与验收手册](docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md)。开发从 [ARCHITECTURE.md](ARCHITECTURE.md) 开始，前端布局与动效经验见 [FrontExperience.md](FrontExperience.md)，仓库协作约定见 [AGENTS.md](AGENTS.md)。
 

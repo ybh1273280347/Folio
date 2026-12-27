@@ -33,11 +33,11 @@ flowchart LR
 | 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs)、[model.rs](src/model.rs) | 管理项目配置、当前空间和已保存的导航会话。`Project::root_path` 是项目根路径的统一投影，Workspace 的 `canonical_project_root` 统一提供需要磁盘边界判断的规范根路径，调用方不直接从 `folder` 字段重新构造路径。空间菜单切换时先建立监听，最近离开的三个目录空间可复用内存中的文件树快照。恢复文档后后台核对目录和反链，文件树版本变化时重扫，避免覆盖本地操作。构建、图谱、标签、数据库、反链、回收站和 workspace tools 均通过这些项目路径入口获得根路径。 |
 | 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断。TeX 入口包括主文件选择、编译目标、批量编译、项目登记和工具参数校验，统一使用 `files::is_tex`。该模块同时负责路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
-| 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件树拖放与数据库搬移共享文档模块的搬移入口；`files` 负责目标预检和禁止覆盖的实际移动，文档模块迁移已打开草稿、窗格和引用。 |
+| 文件树、选区、筛选和回收站 | [workspace/file_tree/](src/workspace/file_tree/) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件树拖放与数据库搬移共享文档模块的搬移入口。`files` 负责目标预检和禁止覆盖的实际移动，文档模块迁移已打开草稿、窗格和引用。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，窗格查找与替换由 [pane/search.rs](src/markdown/pane/search.rs) 管理，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [crates/folio-markdown-editor](crates/folio-markdown-editor/)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[folio-svg](crates/folio-svg/src/lib.rs)、[svg](src/svg/mod.rs) | 公式排版和图表各自维护渲染生命周期。folio-svg 提供字节清理、兼容预处理、字体匹配、光栅化和预乘 BGRA 转换。应用加载并缓存系统和画布字体，构造 GPUI 预览图像。 |
-| 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
+| 原生知识画布 | [folio-canvas](crates/folio-canvas/src/lib.rs)、[canvas/](src/canvas/)、[canvas_links.rs](src/workspace/documents/canvas_links.rs) | 引擎管理场景、历史和导出，画布窗格管理交互与绘制，Workspace 协调共享草稿、文件移动、文档跳转和反链刷新。 |
 | 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs)、[workspace/tools/database.rs](src/workspace/tools/database.rs) | `database` 管理 `.base`、查询、表格、属性存储和文案。查询层负责筛选候选和视图查询。[workspace/database.rs](src/workspace/database.rs) 接入文档生命周期；AI 工具调用 `database` 的模型与查询契约，写入 `.base` 时由文档模块复核磁盘版本并保护已打开的草稿。 |
 | 知识图谱 | [workspace/graph.rs](src/workspace/graph.rs)、[workspace/tools/graph.rs](src/workspace/tools/graph.rs)、[folio-graph](crates/folio-graph/src/lib.rs) | 窗格与 AI 工具共用[项目取数](src/graph/project.rs)和无窗口计算引擎。Workspace 维护全局与局部窗格，协调刷新和文档跳转。[窗格](src/graph/pane/)负责 GPUI 绘制、命中和交互，[工具协议](src/graph/query.rs)负责参数、错误和结果呈现。 |
 | PDF | [folio-pdf](crates/folio-pdf/src/lib.rs)、[folio-pdf-viewer](crates/folio-pdf-viewer/src/lib.rs)、[PdfPane](src/pdf/pane.rs) | 无窗口引擎负责解析与解密、目录与链接、文字排版、选区、高亮轮廓和 BGRA 光栅化。批注、知识库和 AI 引用直接依赖引擎。查看器负责 GPUI 图像转换、页面虚拟化和交互，仅依赖引擎与共享 UI 等下层库。窗格提供主题、文案、当前文档的问题标记，处理查看器事件，协调批注、AI、翻译和画布。 |
@@ -46,7 +46,7 @@ flowchart LR
 | 标签、批注与撤销 | [tags/](src/tags/)、[annotations/](src/annotations/) | 标签查询、变更与撤销规则由 `tags` 管理。批注记录、定位和文件搬移由 `annotations` 管理。Workspace 与面板负责把结果反映到文件树、编辑区或阅读区。 |
 | 知识库索引、搜索与 PDF 精修 | [rag/](src/rag/)、[workspace/panels/kb.rs](src/workspace/panels/kb.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | [ProjectIndex](src/rag/project_index.rs) 为侧栏任务和 AI 工具提供重建、索引状态与 PDF 精修入口；AI 查询可按需首次建索引，侧栏查询只读取已有索引快照。查询可叠加打开的 Markdown 草稿，但不把草稿写入索引。Workspace 提供项目及草稿快照，并管理请求取消、面板进度和结果发布。 |
 | AI 会话、工具和取消 | [ai/](src/ai/)、[workspace/tools/](src/workspace/tools/)、[pi-host/](resources/pi-host/) | Rust AI 层负责面板、会话视图和消息路由，[composer](src/ai/composer.rs) 管理发送确认与草稿恢复。Node 负责 Pi 会话和工具注册。Workspace 工具模块持有待完成的请求，按通道分派；项目切换时取消旧知识库请求，不把其结果发布到新项目的面板。 |
-| 设置、主题、文案与终端 | [model.rs](src/model.rs)、[preferences.rs](src/preferences.rs)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | `AppSettings` 定义默认值和显示范围。`storage` 负责旧设置迁移，界面和快捷操作使用相同范围，Workspace 应用变更并同步各面板。[theme.rs](src/theme.rs) 将设置投影到全局主题。[i18n/](src/i18n/) 与 [terminal/](src/terminal/) 分别负责文案和终端生命周期。 |
+| 设置、主题、文案与终端 | [model.rs](src/model.rs)、[preferences/](src/preferences/)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | `AppSettings` 定义默认值和显示范围。`storage` 负责旧设置迁移，界面和快捷操作使用相同范围，Workspace 应用变更并同步各面板。[theme.rs](src/theme.rs) 将设置投影到全局主题。[i18n/](src/i18n/) 与 [terminal/](src/terminal/) 分别负责文案和终端生命周期。 |
 
 新增代码先按行为归属现有模块。模块目录收纳同一功能的实现、状态和测试。顶层共享组件服务于实际存在的多个调用方。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
 
@@ -54,7 +54,7 @@ flowchart LR
 
 ## 依赖方向
 
-拆分记录和阶段验收见[三阶段 crate 拆分与交接](docs/CRATE_EXTRACTION_PLAN.md)。
+拆分记录和阶段验收见[三阶段 crate 拆分与交接](docs/history/CRATE_EXTRACTION_PLAN.md)。
 
 - [folio-properties](crates/folio-properties/src/lib.rs) 仅依赖 serde 和 serde_json。Markdown 属性区、数据库、Workspace 和 AI 工具直接使用同一套 `PropertySchema`、`PropertyType`、`SelectOption` 和值类型。[YAML 模块](crates/folio-properties/src/yaml.rs) 只处理 YAML 内容与换行约定，负责解析、局部写入和类型转换。日期选择器和属性控件留在应用。
 - [Markdown 同步](src/markdown/frontmatter/sync.rs) 通过编辑器唯一的 [split_frontmatter](crates/folio-markdown-editor/src/import.rs) 取得围栏、YAML 和正文，负责保留 BOM、拼接文档及合并标签增量。数据库扫描通过此入口读取整篇 Markdown 的属性。标签名称匹配、去重与分配仍由应用处理，无法安全识别的 tags 不自动覆盖。
@@ -79,7 +79,7 @@ flowchart LR
 | 数据 | 权威来源与写入入口 |
 | --- | --- |
 | 文档与草稿 | 文档保存于原路径。[DocumentBuffer](src/workspace/documents/buffer.rs) 持有当前草稿、已保存快照和外部冲突，统一处理保存、磁盘同步和删除。[workspace/documents.rs](src/workspace/documents.rs) 统一项目文档和独立文件的版本化读写。前台与 AI 编译共用 [批量保存](src/workspace/documents/save_batch.rs)。前台按顺序保存并在首次失败时停止，AI 编译在任何写入前拒绝已知冲突或删除。Markdown 批注通过文档模块取得草稿快照并在提交时复核，保存成功同时提交共享正文和磁盘版本。数据库和知识库通过文档模块取得仍有对应文件的未保存草稿；删除后的草稿保留给编辑与退出提示，但不进入查询。 |
-| Markdown 编辑事务 | 可视编辑器在 [SourceDocument](crates/folio-markdown-editor/src/source.rs) 保存原始 Markdown 和语法范围。命令提交时更新源码与编辑投影，撤销历史共享各版 Rope。窗格在同一轮 GPUI 事件中向工作区发布不可变源码快照。源码视图编辑也发布最新文本。保存、构建和获取草稿不再要求窗格生成 Markdown。详见[源码编辑和验收](docs/MARKDOWN_SOURCE.md)。 |
+| Markdown 编辑事务 | 可视编辑器在 [SourceDocument](crates/folio-markdown-editor/src/source.rs) 保存原始 Markdown 和语法范围。命令提交时更新源码与编辑投影，撤销历史共享各版 Rope。窗格在同一轮 GPUI 事件中向工作区发布不可变源码快照。源码视图编辑也发布最新文本。保存、构建和获取草稿不再要求窗格生成 Markdown。详见[源码编辑和验收](docs/development/MARKDOWN_SOURCE.md)。 |
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
@@ -95,7 +95,7 @@ flowchart LR
 
 ### 新增一种文档或编辑能力
 
-1. 从 [files.rs](src/files.rs) 与 [workspace/documents.rs](src/workspace/documents.rs) 检查文件分类、打开方式、标签页及阅读分栏的入口。涉及持久化文本时沿用文档缓冲、版本冲突和文件移动流程。类型创建入口在 [workspace/file_tree.rs](src/workspace/file_tree.rs)。
+1. 从 [files.rs](src/files.rs) 与 [workspace/documents.rs](src/workspace/documents.rs) 检查文件分类、打开方式、标签页及阅读分栏的入口。涉及持久化文本时沿用文档缓冲、版本冲突和文件移动流程。类型创建入口在 [workspace/file_tree/](src/workspace/file_tree/)。
 2. 界面交互放到拥有该面板的模块。若行为属于 Markdown 块模型、输入或通用选择，优先在 vendored 编辑器的已有接口处实现，然后由 Folio 接入。
 3. 用正常打开或编辑入口检查作用范围，特别是已打开文档与磁盘外部变化、保存后重新打开，以及适用时的阅读分栏。
 
@@ -103,8 +103,8 @@ flowchart LR
 
 ### 修改原生知识画布
 
-1. 将节点、连线、锚点和视图切换规则放在 [canvas/model.rs](src/canvas/model.rs)。树结构以节点的 `parentId` 为准，改挂父节点时同步更新对应的层级边。批量操作先在独立文档快照上执行并检查循环层级，成功后一次提交。
-2. [canvas/pane.rs](src/canvas/pane.rs) 管理鼠标交互和选区，[canvas/history.rs](src/canvas/history.rs) 保存画布撤销历史。键盘和菜单删除共用同一个撤销事务入口。手动编辑与 AI 修改通过 Workspace 写回共享草稿，同步标签页和阅读分栏。[canvas/layout.rs](src/canvas/layout.rs) 先测量可见子树的跨度，再据此放置节点。自由视图切入树视图时保存手摆坐标，切回时恢复。
+1. 文件格式和图元修改从 [scene](crates/folio-canvas/src/scene/) 进入。文档引用由 [anchor](crates/folio-canvas/src/anchor.rs) 表达，撤销、重做和历史路径迁移由 [History](crates/folio-canvas/src/history.rs) 管理。
+2. [画布窗格](src/canvas/board/) 负责交互与绘制。修改工具时同时核对[工具栏](src/canvas/board/chrome.rs)和[输入处理](src/canvas/board/input.rs)，确认共享草稿和撤销历史同步更新。
 3. 文档跳转和文件移动从 [canvas_links.rs](src/workspace/documents/canvas_links.rs) 接入。修改引用要同时核对打开的草稿、已保存的画布和 [反链索引](src/canvas/index.rs)。项目内文档锚点使用项目相对路径，图片的相对路径以画布所在目录为基准。
 
 ### 修改渲染或导出
@@ -125,38 +125,13 @@ flowchart LR
 
 Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理。[tool-result.mjs](resources/pi-host/tools/tool-result.mjs) 定义模型结果与 Pi 会话详情的封装。标签审批凭据放在会话详情中，供 Folio 恢复。
 
-知识画布工具的参数定义在 [canvas-tools.mjs](resources/pi-host/tools/workspace/canvas-tools.mjs)，通过 `canvas` 通道进入 [workspace/tools/canvas.rs](src/workspace/tools/canvas.rs)。修改已有画布前先读取 `revision`，批量编辑和布局均可传入 `expected_revision`。修改打开的画布时，Workspace 在回复前同步更新共享草稿，整批修改进入对应画布窗格的一步撤销。修改关闭的画布时，写入前复核磁盘版本。
+知识画布的 [Pi 工具定义](resources/pi-host/tools/workspace/canvas-tools.mjs) 仍在仓库中。[Rust 处理入口](src/workspace/tools/canvas.rs) 对非取消请求返回 `canvas_ai_pending_phase4`。后续接入范围见[画布 AI 路线图](docs/development/CANVAS_AI_ROADMAP.md)。
 
 ## 开发验证
 
-修改 Markdown 编辑器内核时，运行 `pwsh -NoProfile -File ./scripts/verify-markdown-editor.ps1`。性能改动加上 `-Benchmark`，同时检查长文档连续输入期间每次发布的快照。参见[编辑器内核防回归](docs/MARKDOWN_SOURCE.md#编辑器内核防回归)。
+从[模块验证清单](docs/development/verification.md)选取本次改动涉及的检查。修改 Markdown 内核时遵循[源码与快照验收要求](docs/development/MARKDOWN_SOURCE.md#编辑器内核防回归)。启动、后台任务或大对象分配涉及的资源归属和回收时机见[内存管理经验](docs/development/MemoryExperience.md)。
 
-涉及启动、后台任务或大对象分配时，参考 [Folio 内存管理经验](MemoryExperience.md) 确定资源归属、回收时机和验证口径。
-
-```powershell
-# 桌面编译检查
-cargo check --locked --bin folio-gpui-prototype
-cargo test --locked --test architecture_boundaries
-
-# 按改动选择对应的行为用例
-cargo test --locked -p folio-properties --lib
-cargo test --locked --bin folio-gpui-prototype -- markdown::frontmatter:: database::
-cargo test --locked -p folio-graph --lib
-cargo test --locked --bin folio-gpui-prototype graph::
-node --test resources/pi-host/test/graph-tools.test.mjs
-cargo test --locked --bin folio-gpui-prototype annotations::tests
-cargo test --locked --test fold_callouts
-cargo test --locked --bin folio-gpui-prototype appearance_tests
-cargo test --locked --bin folio-gpui-prototype char_count_tests
-cargo test --locked --bin folio-gpui-prototype workspace::documents::
-cargo test --locked --bin folio-gpui-prototype drawio::file::tests
-cargo test --locked --bin folio-gpui-prototype canvas
-node --test resources/pi-host/test/canvas-tools.test.mjs
-node --test resources/pi-host/test/database-tools.test.mjs
-node --test resources/pi-host/test/drawio-plugin.test.mjs
-```
-
-构建前置条件和打包命令见 [README](README.md#构建与运行)。共享文档保存、批注写回和大纲交互可用 [桌面验收步骤与样例](docs/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) 复验。涉及 WebView、文件选区或 PDF 的改动，自动化通过后用独立的 `FOLIO_USER_DATA` 和临时文件走一次相关桌面入口。安装包或编译缓存属于本地生成产物，源码提交只包含运行所需资源、依赖清单和可复用的验证样例。
+[构建与打包](docs/development/build.md) · [桌面验收步骤与样例](docs/development/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) · [更多专题](docs/README.md)
 
 ## 核心代码维护顺序
 
