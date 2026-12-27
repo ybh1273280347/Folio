@@ -35,6 +35,7 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'target\release\folio-gpui-p
 $webview2Loader = Get-ChildItem -Path (Join-Path $projectDirectory 'target\release\build\webview2-com-sys-*\out\x64\WebView2Loader.dll') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $webview2Loader) { throw 'WebView2Loader.dll not found in target\release\build.' }
 Copy-Item -LiteralPath $webview2Loader.FullName -Destination (Join-Path $destination 'WebView2Loader.dll') -Force
+& "$PSScriptRoot/stage-ocr.ps1" -OutputDirectory $destination
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\icon.ico') -Destination $destination
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\LICENSE-MIT') -Destination (Join-Path $destination 'LaTeX-Rust-LICENSE-MIT.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\NOTICE') -Destination (Join-Path $destination 'LaTeX-Rust-NOTICE.txt')
@@ -83,6 +84,7 @@ foreach ($drawioDestination in @((Join-Path $destination 'drawio'), (Join-Path $
 $null = New-Item -ItemType Directory -Path $stableDirectory -Force
 Copy-Item -LiteralPath $executable -Destination $stableExecutable -Force
 Copy-Item -LiteralPath $webview2Loader.FullName -Destination (Join-Path $stableDirectory 'WebView2Loader.dll') -Force
+Copy-Item "$destination/ocr" $stableDirectory -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\icon.ico') -Destination $stableDirectory -Force
 Copy-Item -LiteralPath (Join-Path $destination 'Qwen3-Embedding-LICENSE.txt') -Destination $stableDirectory -Force
 $null = & (Join-Path $PSScriptRoot 'register-file-associations.ps1') -ExecutablePath $stableExecutable

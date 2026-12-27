@@ -456,6 +456,7 @@ pub struct PdfStrings {
     pub add_note: &'static str,
     pub copy: &'static str,
     pub translate: &'static str,
+    pub recognize: &'static str,
     pub ask_ai: &'static str,
     pub send_to_canvas: &'static str,
     pub add_bookmark: &'static str,
@@ -516,6 +517,11 @@ pub enum PdfEvent {
         page: usize,
         erase_rects: Vec<NormRect>,
         box_rect: Option<NormRect>,
+    },
+    RecognizeSelection {
+        image: Arc<RenderImage>,
+        region: NormRect,
+        anchor: gpui::Point<gpui::Pixels>,
     },
     TranslateSelection {
         text: String,
