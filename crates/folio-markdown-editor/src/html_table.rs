@@ -412,6 +412,7 @@ fn render_grid(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    const COLUMN_FLOOR: f32 = 160.;
     let colors = &gpui_kit::base::Theme::global(cx).tokens.colors;
     let outline = colors.border;
     let divider = colors.divider;
@@ -427,7 +428,11 @@ fn render_grid(
         // across all tracks a cell spans. Zero-minimum tracks ignore it.
         .grid_cols_min_content(table.columns)
         .grid_rows_min_content(table.rows)
-        .when(!document, |this| this.min_w_full())
+        // ScrollHandle measures the grid box, not the tracks overflowing it.
+        // Include both 1px edges so the last column is reachable at the limit.
+        .when(!document, |grid| {
+            grid.min_w_full().w(px(COLUMN_FLOOR * f32::from(table.columns) + 2.))
+        })
         .children(table.cells.iter().enumerate().map(|(index, cell)| {
             let id = ("html-cell", cell.id.map_or(index as u64, BlockId::as_u64));
             div()
@@ -438,7 +443,7 @@ fn render_grid(
                 .when(!document, |this| {
                     // A spanning cell contributes its own minimum to the total,
                     // while individual columns get floors from their own cells.
-                    this.min_w(px(160.))
+                    this.min_w(px(COLUMN_FLOOR))
                 })
                 .relative()
                 .overflow_hidden()
