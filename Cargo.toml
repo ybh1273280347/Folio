@@ -36,6 +36,7 @@ folio-pdf = { path = "crates/folio-pdf" }
 folio-pdf-viewer = { path = "crates/folio-pdf-viewer" }
 folio-rag = { path = "crates/folio-rag" }
 folio-graph = { path = "crates/folio-graph" }
+folio-properties = { path = "crates/folio-properties" }
 folio-svg = { path = "crates/folio-svg" }
 folio-ui = { path = "crates/folio-ui" }
 pdf-inspector = "1.27.0"

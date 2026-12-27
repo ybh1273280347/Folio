@@ -15,10 +15,10 @@ use gpui_kit::{
 };
 
 use super::DatabasePane;
+use folio_properties::{CellValue, FrontMatterValue, PropertySchema, PropertyType};
 use crate::{
-    database::model::{CellValue, ColumnKey, PropertySchema, PropertyType, RowHeight},
+    database::model::{ColumnKey, RowHeight},
     i18n::database as i18n_db,
-    markdown::frontmatter::FrontMatterValue,
     theme::palette as active_palette,
     ui::{RADIUS, SPACING},
 };

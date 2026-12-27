@@ -1,6 +1,7 @@
 use crate::i18n::{BiText, Locale, locale};
+use folio_properties::PropertyType;
 use crate::database::{
-    model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType},
+    model::{BuiltInColumn, ColumnStat, FilterOp},
     query::DatePreset,
 };
 

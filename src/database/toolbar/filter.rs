@@ -13,12 +13,13 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::PropertyType;
 use crate::{
     database::{
         cell_editor::{column_icon, column_label, render_colored_pill},
         model::{
             BuiltInColumn, ColumnKey, FilterCondition, FilterLogic, FilterOp, FilterValue,
-            PropertyType, file_kind_key,
+            file_kind_key,
         },
         pane::{DatabasePane, DbType, DropdownItem},
     },

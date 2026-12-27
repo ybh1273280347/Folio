@@ -8,11 +8,11 @@ use std::{
 use chrono::{Duration, Local, NaiveDate};
 
 use super::model::{
-    BaseDocument, BaseView, BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow,
-    FilterCondition, FilterLogic, FilterOp, PropertyType, SortRule, format_number,
+    BaseDocument, BaseView, BuiltInColumn, ColumnKey, ColumnStat, DocumentRow,
+    FilterCondition, FilterLogic, FilterOp, SortRule,
     row_matches_source,
 };
-use crate::markdown::frontmatter::FrontMatterValue;
+use folio_properties::{CellValue, FrontMatterValue, PropertyType, format_number};
 
 use crate::files::FileKind;
 
@@ -927,9 +927,10 @@ pub fn default_properties_for_new_row(
 mod tests {
     use super::*;
     use crate::{
-        database::model::{FilterGroup, FilterValue, PropertySchema},
+        database::model::{FilterGroup, FilterValue},
         files::FileKind,
     };
+    use folio_properties::{PropertySchema, SelectOption};
 
     fn sample_rows() -> Vec<DocumentRow> {
         vec![
@@ -1069,9 +1070,9 @@ mod tests {
             label: None,
             ty: PropertyType::Select,
             options: vec![
-                crate::database::model::SelectOption { value: "待读".into(), color: 0 },
-                crate::database::model::SelectOption { value: "精读中".into(), color: 1 },
-                crate::database::model::SelectOption { value: "已读".into(), color: 2 },
+                SelectOption { value: "待读".into(), color: 0 },
+                SelectOption { value: "精读中".into(), color: 1 },
+                SelectOption { value: "已读".into(), color: 2 },
             ],
         });
         doc.sync_discovered_properties(&rows);

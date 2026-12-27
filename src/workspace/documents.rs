@@ -549,7 +549,7 @@ impl Documents {
         !self.base_panes.is_empty()
     }
 
-    pub(super) fn apply_base_schema(&self, schema: &crate::database::model::PropertySchema, cx: &mut App) {
+    pub(super) fn apply_base_schema(&self, schema: &folio_properties::PropertySchema, cx: &mut App) {
         for pane in self.base_panes.values() {
             pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
         }

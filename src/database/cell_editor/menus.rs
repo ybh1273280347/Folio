@@ -9,9 +9,10 @@ use gpui_kit::{
 };
 
 use super::{column_label, property_type_icon};
+use folio_properties::PropertyType;
 use crate::{
     database::{
-        model::{ColumnKey, ColumnStat, PropertyType},
+        model::{ColumnKey, ColumnStat},
         pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem},
     },
     i18n::database as i18n_db,

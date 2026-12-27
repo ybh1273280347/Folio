@@ -19,10 +19,9 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::{CellValue, PropertySchema, PropertyType};
 use super::{
-    model::{
-        BuiltInColumn, CellValue, ColumnKey, DocumentRow, PropertySchema, PropertyType,
-    },
+    model::{BuiltInColumn, ColumnKey, DocumentRow},
     pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType},
     query::{format_relative_date_str, format_relative_timestamp_ms},
 };

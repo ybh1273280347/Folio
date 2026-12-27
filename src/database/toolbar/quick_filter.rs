@@ -12,10 +12,11 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::PropertyType;
 use crate::{
     database::{
         cell_editor::render_colored_pill,
-        model::{BuiltInColumn, ColumnKey, PropertyType},
+        model::{BuiltInColumn, ColumnKey},
         pane::{DatabasePane, DbType},
         query::{ColumnQuickFilter, DatePreset, MultiFilterMode, quick_filter_choices},
     },

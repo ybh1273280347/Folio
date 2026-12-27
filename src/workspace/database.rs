@@ -10,15 +10,16 @@ use std::{
 
 use gpui_kit::*;
 
+use folio_properties::{CellValue, FrontMatterValue, PropertySchema};
 use super::Workspace;
 use crate::{
     database::{
         DatabaseEvent, DatabasePane,
-        model::{BaseDocument, CellValue, DocumentRow, PropertySchema, title_from_rel_path},
+        model::{BaseDocument, DocumentRow, title_from_rel_path},
         store,
     },
     files::{self, FileKind, ProjectFile},
-    markdown::frontmatter::{FrontMatterValue, build_new_markdown_with_frontmatter, remove_property_in_markdown, set_property_in_markdown},
+    markdown::frontmatter::{build_new_markdown_with_frontmatter, remove_property_in_markdown, set_property_in_markdown},
     storage,
 };
 
@@ -836,7 +837,7 @@ impl Workspace {
         self.mark_database_dirty(cx);
         if clean_ext != "md" && !properties.is_empty() {
             let changes: Vec<_> = properties.iter()
-                .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value, None)))
+                .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))
                 .collect();
             store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &changes)
                 .map_err(io::Error::other)?;

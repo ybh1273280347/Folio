@@ -30,8 +30,9 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::{CellValue, PropertySchema};
 use super::{
-    model::{BaseDocument, CellValue, ColumnKey, DocumentRow, FilterValue, PropertySchema},
+    model::{BaseDocument, ColumnKey, DocumentRow, FilterValue},
     query::{ColumnQuickFilter, MultiFilterMode, QueryResult},
 };
 use crate::{i18n::database as i18n_db, tags::Tag};

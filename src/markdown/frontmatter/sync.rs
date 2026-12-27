@@ -4,17 +4,11 @@ use std::collections::BTreeSet;
 
 use markdown_editor::split_frontmatter;
 
-use super::yaml::{
-    FrontMatterEntry, FrontMatterValue, format_yaml_scalar, parse_entries, remove_key_in_yaml,
-    set_list_in_yaml, set_text_value_in_yaml, toggle_bool_in_yaml, yaml_line_ending,
+use folio_properties::yaml::{
+    FrontMatterEntry, format_yaml_entry, is_empty_frontmatter_value, parse_entries,
+    remove_key_in_yaml, set_list_in_yaml, set_property_in_yaml, yaml_line_ending,
 };
-#[cfg(test)]
-use super::yaml::{
-    FieldType, append_key_in_yaml, convert_field_to_property_type_in_yaml,
-    convert_field_type_in_yaml, rename_key_in_yaml,
-};
-#[cfg(test)]
-use crate::database::model::PropertyType;
+use folio_properties::FrontMatterValue;
 
 pub(crate) fn extract_tags(source: &str) -> Option<Vec<String>> {
     let header = split_frontmatter(source)?;
@@ -28,14 +22,12 @@ pub(crate) fn extract_tags(source: &str) -> Option<Vec<String>> {
 }
 
 fn tags_from_value(value: &FrontMatterValue) -> Option<Vec<String>> {
-    let raw_items: Vec<&str> = match value {
-        FrontMatterValue::List(items) => items.iter().map(String::as_str).collect(),
-        FrontMatterValue::Text(text) => text.split(',').collect(),
-        FrontMatterValue::Bool(_) | FrontMatterValue::Raw(_) => return None,
-    };
+    if matches!(value, FrontMatterValue::Bool(_) | FrontMatterValue::Raw(_)) {
+        return None;
+    }
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
-    for item in raw_items {
+    for item in value.selection_values(true) {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;
@@ -48,21 +40,6 @@ fn tags_from_value(value: &FrontMatterValue) -> Option<Vec<String>> {
     Some(result)
 }
 
-pub(super) fn format_yaml_tag_item(tag: &str) -> String {
-    let needs_quote = tag.is_empty()
-        || tag.starts_with([' ', '\t', '-', '?', ':', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '[', '{'])
-        || tag.ends_with([' ', '\t'])
-        || tag.contains([',', '[', ']', '{', '}', '#', '\'', '"'])
-        || tag.chars().any(char::is_control)
-        || tag.contains(": ")
-        || matches!(tag.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "~");
-    if needs_quote {
-        serde_json::to_string(tag).expect("string can be JSON-quoted")
-    } else {
-        tag.to_owned()
-    }
-}
-
 /// Apply a tag operation to the YAML header, keeping other draft tags.
 /// Bootstrap a missing header from the full current assignment.
 pub(crate) fn update_tags_in_markdown(
@@ -70,10 +47,7 @@ pub(crate) fn update_tags_in_markdown(
     before: &[String],
     after: &[String],
 ) -> Option<String> {
-    let tags_line = |names: &[String]| {
-        let items: Vec<_> = names.iter().map(|tag| format_yaml_tag_item(tag)).collect();
-        format!("tags: [{}]", items.join(", "))
-    };
+    let tags_line = |names: &[String]| format_yaml_entry("tags", &FrontMatterValue::List(names.into()));
     let Some(header) = split_frontmatter(source) else {
         if after.is_empty() {
             return None;
@@ -135,44 +109,6 @@ pub(crate) fn update_tags_in_markdown(
     Some(format!("{}{yaml}{ending}{}{}", header.opening, header.closing, header.body))
 }
 
-fn is_empty_frontmatter_value(value: &FrontMatterValue) -> bool {
-    match value {
-        FrontMatterValue::Text(text) => text.trim().is_empty(),
-        FrontMatterValue::List(items) => items.is_empty(),
-        FrontMatterValue::Bool(_) => false,
-        FrontMatterValue::Raw(raw) => raw.trim().is_empty(),
-    }
-}
-
-fn format_yaml_entry(key: &str, value: &FrontMatterValue) -> String {
-    let formatted_key = format_yaml_tag_item(key);
-    match value {
-        FrontMatterValue::Bool(b) => {
-            format!("{formatted_key}: {}", if *b { "true" } else { "false" })
-        }
-        FrontMatterValue::List(items) => {
-            let formatted: Vec<_> = items.iter().map(|item| format_yaml_tag_item(item)).collect();
-            format!("{formatted_key}: [{}]", formatted.join(", "))
-        }
-        FrontMatterValue::Text(text) => {
-            let formatted = format_yaml_scalar(text);
-            if formatted.is_empty() {
-                format!("{formatted_key}:")
-            } else {
-                format!("{formatted_key}: {formatted}")
-            }
-        }
-        FrontMatterValue::Raw(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                format!("{formatted_key}:")
-            } else {
-                format!("{formatted_key}: {trimmed}")
-            }
-        }
-    }
-}
-
 /// Extract all top-level YAML Front Matter entries from a Markdown document.
 pub(crate) fn extract_properties(source: &str) -> Vec<FrontMatterEntry> {
     let Some(header) = split_frontmatter(source) else {
@@ -203,42 +139,8 @@ pub(crate) fn set_property_in_markdown(
         return Some(format!("{bom}---{newline}{line}{newline}---{newline}{newline}{body}"));
     };
 
-    let entries = parse_entries(header.yaml);
-    let existing = entries.iter().find(|entry| entry.key == key);
     let newline = yaml_line_ending(header.opening);
-    let yaml = if let Some(entry) = existing {
-        match value {
-            FrontMatterValue::Bool(next) => {
-                if matches!(entry.value, FrontMatterValue::Bool(curr) if curr == *next) {
-                    return None;
-                }
-                let toggled = toggle_bool_in_yaml(header.yaml, &entry.key, *next);
-                if toggled != header.yaml {
-                    toggled
-                } else {
-                    set_text_value_in_yaml(
-                        header.yaml,
-                        &entry.key,
-                        if *next { "true" } else { "false" },
-                    )
-                }
-            }
-            FrontMatterValue::List(items) => set_list_in_yaml(header.yaml, &entry.key, items),
-            FrontMatterValue::Text(text) => set_text_value_in_yaml(header.yaml, &entry.key, text),
-            FrontMatterValue::Raw(raw) => set_text_value_in_yaml(header.yaml, &entry.key, raw),
-        }
-    } else {
-        if is_empty_frontmatter_value(value) {
-            return None;
-        }
-        let line = format_yaml_entry(key, value);
-        if header.yaml.is_empty() {
-            line
-        } else {
-            format!("{}{newline}{line}", header.yaml)
-        }
-    };
-
+    let yaml = set_property_in_yaml(header.yaml, key, value, newline)?;
     let ending = if header.yaml_ending.is_empty() {
         newline
     } else {
@@ -367,15 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn toggle_quoted_key_preserves_crlf_and_comment() {
-        let yaml = "\"出版: 正式\":  false  # 保留\r\ntitle: 明天\r\n";
-        assert_eq!(
-            toggle_bool_in_yaml(yaml, "出版: 正式", true),
-            "\"出版: 正式\":  true  # 保留\r\ntitle: 明天\r\n"
-        );
-    }
-
-    #[test]
     fn bidirectional_yaml_tags_sync() {
         let plain = "\u{feff}# Just a note\r\n\r\nBody\r\n";
         assert_eq!(extract_tags(plain), None);
@@ -439,31 +332,6 @@ mod tests {
         let source = "---\ntags: {primary: Rust}\n---\n";
         assert_eq!(extract_tags(source), None);
         assert_eq!(update_tags_in_markdown(source, &[], &["new".into()]), None);
-    }
-
-    #[test]
-    fn inline_yaml_row_mutations_preserve_other_fields() {
-        let yaml = "name: folio\npublished: false\ntags: [Rust, GPUI]";
-        assert_eq!(
-            set_text_value_in_yaml(yaml, "name", "folio-next"),
-            "name: folio-next\npublished: false\ntags: [Rust, GPUI]"
-        );
-        assert_eq!(
-            rename_key_in_yaml(yaml, "name", "title"),
-            "title: folio\npublished: false\ntags: [Rust, GPUI]"
-        );
-        assert_eq!(
-            convert_field_type_in_yaml(yaml, "published", FieldType::Text),
-            "name: folio\npublished: \"false\"\ntags: [Rust, GPUI]"
-        );
-        assert_eq!(
-            remove_key_in_yaml(yaml, "published"),
-            "name: folio\ntags: [Rust, GPUI]"
-        );
-        assert_eq!(
-            append_key_in_yaml(yaml, "aliases", true),
-            "name: folio\npublished: false\ntags: [Rust, GPUI]\naliases: []"
-        );
     }
 
     #[test]
@@ -548,35 +416,6 @@ mod tests {
         assert_eq!(
             md,
             "---\nstatus: 待读\ndone: false\n---\n\n# Paper A\n"
-        );
-    }
-
-    #[test]
-    fn converts_yaml_fields_across_all_seven_property_types() {
-        let yaml = "status: 待读\nrating: 4.5\ndue: 2026-12-06\ndone: false\ntopics: [LLM, Rust]";
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "status", PropertyType::MultiSelect),
-            "status: [待读]\nrating: 4.5\ndue: 2026-12-06\ndone: false\ntopics: [LLM, Rust]"
-        );
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "done", PropertyType::Text),
-            "status: 待读\nrating: 4.5\ndue: 2026-12-06\ndone: \"false\"\ntopics: [LLM, Rust]"
-        );
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "status", PropertyType::Number),
-            "status:\nrating: 4.5\ndue: 2026-12-06\ndone: false\ntopics: [LLM, Rust]"
-        );
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "rating", PropertyType::Number),
-            yaml
-        );
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "due", PropertyType::Date),
-            yaml
-        );
-        assert_eq!(
-            convert_field_to_property_type_in_yaml(yaml, "topics", PropertyType::Select),
-            "status: 待读\nrating: 4.5\ndue: 2026-12-06\ndone: false\ntopics: LLM, Rust"
         );
     }
 }
