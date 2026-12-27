@@ -1,6 +1,6 @@
 //! SQLite storage layer using WAL, FTS5 trigram, and statically linked sqlite-vec.
 
-use super::chunker::ChunkDraft;
+use folio_rag::chunker::ChunkDraft;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     collections::{HashMap, HashSet},

@@ -1,0 +1,9 @@
+[package]
+name = "folio-rag"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+folio-inference = { path = "../folio-inference" }
+serde = { version = "1.0.229", features = ["derive"] }

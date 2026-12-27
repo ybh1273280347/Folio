@@ -2616,6 +2616,7 @@ dependencies = [
  "folio-markdown-editor",
  "folio-pdf",
  "folio-pdf-viewer",
+ "folio-rag",
  "folio-ui",
  "gpui-kit",
  "gpui-webview",
@@ -2705,6 +2706,14 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+]
+
+[[package]]
+name = "folio-rag"
+version = "0.1.0"
+dependencies = [
+ "folio-inference",
+ "serde",
 ]
 
 [[package]]

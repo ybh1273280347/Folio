@@ -3,7 +3,7 @@
 use super::{
     AccuratePdfMode, DirtyDocument, RagConfig, RagError, ReindexReport, SearchHit, SearchRequest,
     SearchResponse, SubSearchType,
-    chunker::{chunk_annotations, chunk_text_document},
+    extract::chunk_annotations,
     client::{EmbeddingClient, RerankClient},
     doc_kind, ocr,
     store::{RagStore, ScoredChunk, is_near_duplicate, path_matches_filters},
@@ -17,6 +17,7 @@ use crate::{
     files::sha256_hex,
     storage,
 };
+use folio_rag::chunker::chunk_text_document;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
@@ -213,7 +214,7 @@ pub fn sync_project(
                     .map_err(|e| RagError::new("store_error", e))?;
                 updated_files += 1;
             } else {
-                match super::chunker::extract_and_chunk_pdf_with_pages(rel_path, &bytes) {
+                match super::extract::extract_and_chunk_pdf_with_pages(rel_path, &bytes) {
                     Ok((extracted, pages)) => {
                         ocr::write_pages_cache(&ocr::cache_dir(root, &content_hash), &pages, None)
                             .map_err(|e| RagError::new("io_error", e))?;
@@ -1394,7 +1395,8 @@ fn build_snippet(chunk_text: &str, terms: &[String]) -> (String, Option<std::ops
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rag::{SubSearch, chunker::ChunkDraft};
+    use crate::rag::SubSearch;
+    use folio_rag::chunker::ChunkDraft;
     use tempfile::tempdir;
 
     #[test]

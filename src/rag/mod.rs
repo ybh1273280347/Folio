@@ -1,6 +1,6 @@
 //! Personal knowledge-base RAG engine backed by SQLite (FTS5 + sqlite-vec) and local llama-server.
 
-pub mod chunker;
+mod extract;
 pub mod client;
 pub mod ocr;
 pub mod pipeline;
@@ -167,16 +167,7 @@ pub struct CachedPdfInfo {
     pub markdown_cache: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfPageMarkdown {
-    pub page: usize,
-    pub markdown: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub needs_ocr: bool,
-}
+pub use folio_rag::PdfPageMarkdown;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

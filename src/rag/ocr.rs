@@ -6,13 +6,14 @@ pub use document::parse_document;
 
 use super::{
     AccuratePdfMode, PdfPageMarkdown, PdfReadResult, RagConfig, RagError,
-    chunker::{chunk_pdf_pages, chunk_text_document, extract_pdf_pages},
+    extract::extract_pdf_pages,
     client::Endpoint,
     store::{PdfLibraryItem, RagStore},
 };
 use crate::export_provenance::record_derived_markdown;
 use crate::files::sha256_hex;
 use crate::http::{self, RequestOptions};
+use folio_rag::chunker::{ExtractedDocument, chunk_pdf_pages, chunk_text_document};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -306,7 +307,7 @@ pub fn load_cached_pdf(
     root: &Path,
     rel_path: &str,
     content_hash: &str,
-) -> Option<super::chunker::ExtractedDocument> {
+) -> Option<ExtractedDocument> {
     let dir = cache_dir(root, content_hash);
     if let Some(pages) = read_cached_pages_file(&dir) {
         let summary = summarize_pages(&pages);
