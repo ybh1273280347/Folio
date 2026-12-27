@@ -911,12 +911,25 @@ impl Render for ChatPane {
                 let Some((image, _)) = self.overlay.as_ref() else {
                     return root;
                 };
-                let viewport = window.viewport_size();
+                let panel = self.quote_bounds.get().size;
+                let limit = 0.88;
+                let border = px(1.);
                 let card = div()
                     .relative()
+                    .when_some(image.clone().use_render_image(window, cx), |card, decoded| {
+                        let size = decoded.size(0).map(|d| Pixels::from(u32::from(d)));
+                        let available = panel.map(|d| d * limit - border * 2.);
+                        let scale = (available.width / size.width)
+                            .min(available.height / size.height)
+                            .clamp(0., 1.);
+                        card.w(size.width * scale + border * 2.)
+                            .h(size.height * scale + border * 2.)
+                    })
+                    .max_w(relative(limit))
+                    .max_h(relative(limit))
                     .rounded(RADIUS.card)
                     .overflow_hidden()
-                    .border_1()
+                    .border(border)
                     .border_color(palette.card_border())
                     .bg(palette.elevated_surface())
                     .shadow(palette.modal_shadow())
@@ -924,8 +937,8 @@ impl Render for ChatPane {
                     .child(
                         img(image.clone())
                             .id("ai-image-preview")
-                            .max_w(viewport.width * 0.88)
-                            .max_h(viewport.height * 0.88)
+                            .size_full()
+                            .rounded(RADIUS.card - border)
                             .object_fit(ObjectFit::Contain),
                     )
                     .child(
