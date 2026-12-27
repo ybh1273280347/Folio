@@ -4,7 +4,7 @@
 
 | 阶段 | 分支 | 当前进度 | 完成标志 |
 | --- | --- | --- | --- |
-| 1 · SVG | `refactor/svg` | 实施中 | 渲染库独立，预览与导出验收通过 |
+| 1 · SVG | `refactor/svg` | 代码与快速构建已完成，待桌面验收 | 渲染库独立，预览与导出验收通过 |
 | 2 · 图谱 | 建议 `refactor/graph` | 待开始 | 图计算脱离项目取数，窗格和工具行为不变 |
 | 3 · 属性 | 建议 `refactor/properties` | 待开始 | Markdown 和数据库共用同一属性契约，存储与草稿验收通过 |
 
@@ -12,7 +12,7 @@
 
 1. 先看 `git status --short --branch`、`git log -8 --oneline`、[开发约定](../AGENTS.md) 和 [架构指南](../ARCHITECTURE.md)。检查前一阶段的提交是否已经进入本地 main。若仍待验收，先接续该阶段，不在其分支上叠加新阶段。
 2. 每阶段从更新后的 main 在当前目录开一个分支。按下列顺序分批提交，迁移调用方后删除旧实现。不要复制契约、保留临时转发层或新建通用 core。同步更新架构指南与本表。
-3. 对所在 crate 运行定向用例。根目录是应用包，独立库可用 `cargo test --manifest-path crates/<名称>/Cargo.toml --target-dir target <过滤词>`。应用侧用 `cargo test --locked --bin folio-gpui-prototype <过滤词>`，按现有用例选择过滤词。新增 path 依赖后同步根 Cargo.lock。
+3. 对所在 crate 运行定向用例。新增 path 依赖后同步根 Cargo.lock。根目录用 `cargo test --locked -p <库名> <过滤词>` 和 `cargo test --locked --bin folio-gpui-prototype <过滤词>`，按现有用例选择过滤词。
 4. 用 `pwsh -NoProfile -File .\scripts\fast-release.ps1` 构建，将 exe、同目录 WebView2Loader.dll、隔离数据目录和预设样例一起交付。记录实际通过的检查、未验证项和验收包位置。桌面验收通过后才保留历史合入 main。远端推送单独处理。
 
 ## 阶段一 · folio-svg
@@ -22,6 +22,16 @@
 1. 从原 `src/svg/{compat,fonts,mod}.rs` 提取清理、CSS 与 foreignObject 兼容处理、字体映射和回退、usvg 配置、Pixmap 与预乘 BGRA。应用缓存字体库，按原路径加载系统和画布字体，构造 RenderImage。
 2. 迁移 [查看器](../src/image/viewer.rs)、灯箱、剪贴板、Mermaid、LaTeX 插图预览及画布的重复实现。保留查看器 0.25 分桶、8 倍上限、过期任务检查和原错误语义。画布资源上限 2048，画布 PNG 上限 4096，两者最多放大 2 倍。LaTeX 保留原独立比例。SVG 原文、PNG 和 PDF 分别走原输出路径。
 3. 核对剪贴板尾零、中文回退、透明色与红蓝通道、复杂富文本提示、缩放、Markdown 图片与 Mermaid、Draw.io 以及画布导出。确认 PDF 矢量路径未被预览上限截断。
+
+**交接记录**　实现入口见 [folio-svg](../crates/folio-svg/src/lib.rs)、[应用装配](../src/svg/mod.rs)、[画布资源](../crates/folio-canvas/src/assets.rs) 和 [画布导出](../crates/folio-canvas/src/export.rs)。新库 5 个用例、画布导出 1 个用例和应用 12 个用例通过，快速构建通过。根目录复跑命令如下。
+
+```pwsh
+cargo test --locked -p folio-svg -j 3
+cargo test --locked -j 3 -p folio-canvas -p folio-gpui-prototype --lib --bin folio-gpui-prototype svg
+pwsh -NoProfile -File .\scripts\fast-release.ps1
+```
+
+本机运行 `target\acceptance\svg-stage1\Start.cmd`。启动脚本只为验收进程设置 FOLIO_USER_DATA。项目路径指向本机当前检出目录，样例与构建产物位于被 Git 忽略的 target 下，清理前请保留该目录。按 `sample/01-Check.md` 对照大幅 SVG、Mermaid、画布、Draw.io、复杂富文本及 TeX 插图。尚未实际操作桌面，需确认上述显示与导出结果后再合并。
 
 ## 阶段二 · folio-graph
 

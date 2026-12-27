@@ -1,19 +1,8 @@
 //! Shared SVG font database and `usvg` fallback resolver across Mermaid,
 //! draw.io, image viewing, and PDF export pipelines.
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-pub(crate) fn usvg_options() -> usvg::Options<'static> {
-    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-        let mut database = usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        let canvas_font_dirs = folio_canvas::fonts::standard_font_dirs(Some(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts").as_path(),
-        ));
-        folio_canvas::fonts::load_into_usvg_db(&canvas_font_dirs, &mut database);
-        configure_generic_families(&mut database);
-        Arc::new(database)
-    });
-
+pub fn usvg_options(fonts: Arc<usvg::fontdb::Database>) -> usvg::Options<'static> {
     let default_font_selector = usvg::FontResolver::default_font_selector();
     let default_fallback_selector = usvg::FontResolver::default_fallback_selector();
 
@@ -39,8 +28,8 @@ pub(crate) fn usvg_options() -> usvg::Options<'static> {
         },
         ..Default::default()
     };
-    options.font_family = default_sans_family_name(&FONTS).to_owned();
-    options.fontdb = FONTS.clone();
+    options.font_family = default_sans_family_name(&fonts).to_owned();
+    options.fontdb = fonts;
     options
 }
 
@@ -67,7 +56,7 @@ fn default_sans_family_name(db: &usvg::fontdb::Database) -> &'static str {
     "sans-serif"
 }
 
-fn configure_generic_families(db: &mut usvg::fontdb::Database) {
+pub fn configure_generic_families(db: &mut usvg::fontdb::Database) {
     for candidate in ["Microsoft YaHei", "Segoe UI", "Arial", "PingFang SC"] {
         if has_family(db, candidate) {
             db.set_sans_serif_family(candidate);

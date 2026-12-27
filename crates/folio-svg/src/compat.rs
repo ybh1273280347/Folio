@@ -737,7 +737,10 @@ mod tests {
         assert!(!normalized.contains('"'));
         assert!(!normalized.contains('\''));
 
-        let opts = crate::svg::usvg_options();
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        crate::configure_generic_families(&mut db);
+        let opts = crate::usvg_options(std::sync::Arc::new(db));
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40"><text x="10" y="24" font-family="{normalized}" font-size="14px">Hello 世界</text></svg>"#
         );

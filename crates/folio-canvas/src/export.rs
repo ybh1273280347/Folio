@@ -189,18 +189,8 @@ pub fn export_to_file(
 
 pub fn svg_to_png(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>, String> {
     let tree = usvg::Tree::from_str(svg, usvg_options).map_err(|e| format!("SVG parse: {e}"))?;
-    let size = tree.size();
-    let max_dim = 4096.0f32;
-    let scale = (2.0f32).min(max_dim / size.width().max(size.height()).max(1.0));
-    let pw = (size.width() * scale).ceil().clamp(1.0, max_dim) as u32;
-    let ph = (size.height() * scale).ceil().clamp(1.0, max_dim) as u32;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)
+    let pixmap = folio_svg::rasterize_pixmap(&tree, 2.0, 4096.0)
         .ok_or_else(|| "Pixmap allocation failed".to_owned())?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
     pixmap.encode_png().map_err(|e| format!("PNG encode: {e}"))
 }
 

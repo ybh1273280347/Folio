@@ -29,7 +29,6 @@ const MUTED: u32 = 0x787774;
 const ZOOM_STEP: f32 = 1.2;
 const LINE_SCROLL_PX: f32 = 36.0;
 const FIT_PADDING: f32 = 48.0;
-const MAX_SVG_RASTER_DIM: f32 = 4096.0;
 
 pub struct ImagePane {
     path: PathBuf,
@@ -164,7 +163,7 @@ impl ImagePane {
         };
 
         if self.is_svg {
-            let preprocessed = crate::svg::preprocess_svg_bytes(&bytes);
+            let preprocessed = folio_svg::preprocess_svg_bytes(&bytes);
             self.has_complex_rich_text = preprocessed.has_complex_rich_text;
             let options = crate::svg::usvg_options();
             match usvg::Tree::from_data(&preprocessed.bytes, &options) {
@@ -274,10 +273,7 @@ impl ImagePane {
         let Some(tree) = self.svg_tree.clone() else {
             return;
         };
-        let Some((nw, nh)) = self.natural_size else {
-            return;
-        };
-        let max_density = (MAX_SVG_RASTER_DIM / nw.max(nh)).min(8.0);
+        let max_density = folio_svg::bounded_raster_density(&tree, 8.0, crate::svg::PREVIEW_LIMIT);
         // Quantize density to 0.25 steps so smooth wheel zooming stays responsive and cache-friendly.
         let target_density = ((display_scale.max(0.25) * 4.0).ceil() / 4.0).min(max_density);
         let bucket = (target_density * 100.0).round() as u32;
@@ -295,7 +291,7 @@ impl ImagePane {
             let source = tree.clone();
             let rendered = cx
                 .background_executor()
-                .spawn(async move { rasterize_svg_tree(&tree, target_density) })
+                .spawn(async move { crate::svg::rasterize_tree(&tree, target_density) })
                 .await;
             let _ = pane.update(cx, |pane, cx| {
                 pane.svg_rendering = false;
@@ -307,16 +303,16 @@ impl ImagePane {
                     return;
                 }
                 match rendered {
-                    Ok(image) => {
+                    Some(image) => {
                         if let Some((_, old)) = pane.svg_rendered.replace((bucket, image)) {
                             pane.pending_drops.push(old);
                         }
                         pane.load_error = None;
                     }
-                    Err(err) => {
+                    None => {
                         pane.svg_failed_bucket = Some(bucket);
                         if pane.svg_rendered.is_none() {
-                            pane.load_error = Some(err);
+                            pane.load_error = Some("Failed to allocate SVG bitmap".to_owned());
                         }
                     }
                 }
@@ -710,31 +706,6 @@ fn gpui_format_for_ext(ext: &str) -> Option<ImageFormat> {
         "gif" => Some(ImageFormat::Gif),
         _ => None,
     }
-}
-
-fn rasterize_svg_bgra(tree: &usvg::Tree, density: f32) -> Result<(u32, u32, Vec<u8>), String> {
-    let size = tree.size();
-    let pixel_width = (size.width() * density).ceil().max(1.0) as u32;
-    let pixel_height = (size.height() * density).ceil().max(1.0) as u32;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(pixel_width, pixel_height)
-        .ok_or_else(|| "Failed to allocate SVG bitmap".to_owned())?;
-    resvg::render(
-        tree,
-        resvg::tiny_skia::Transform::from_scale(density, density),
-        &mut pixmap.as_mut(),
-    );
-    let mut bytes = pixmap.take();
-    for pixel in bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Ok((pixel_width, pixel_height, bytes))
-}
-
-fn rasterize_svg_tree(tree: &Arc<usvg::Tree>, density: f32) -> Result<Arc<RenderImage>, String> {
-    let (w, h, bytes) = rasterize_svg_bgra(tree, density)?;
-    let buffer = image::RgbaImage::from_raw(w, h, bytes)
-        .ok_or_else(|| "Invalid SVG pixel buffer".to_owned())?;
-    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 pub(super) fn decode_static_raster_bgra(bytes: &[u8]) -> Result<image::RgbaImage, String> {

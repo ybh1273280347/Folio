@@ -1,0 +1,11 @@
+[package]
+name = "folio-svg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+resvg = "0.47.0"
+roxmltree = "0.20.0"
+ttf-parser = "0.25.1"
+usvg = { version = "0.47.0", features = ["system-fonts", "text"] }

@@ -48,17 +48,9 @@ pub(crate) fn decode_thumbnail_blocking(path: &Path) -> Option<(Arc<RenderImage>
         let scale = (MAX_W as f32 / sz.width().max(1.0))
             .min(MAX_H as f32 / sz.height().max(1.0))
             .clamp(0.25, 2.0);
-        let w = (sz.width() * scale).ceil().max(1.0) as u32;
-        let h = (sz.height() * scale).ceil().max(1.0) as u32;
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-        let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
-        // tiny-skia is premultiplied RGBA; convert to BGRA for GPUI RenderImage.
-        let mut raw = pixmap.take();
-        for px in raw.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
-        let buf = image::RgbaImage::from_raw(w, h, raw)?;
+        let pixmap = folio_svg::rasterize_pixmap(&tree, scale, f32::INFINITY)?;
+        let (w, h) = (pixmap.width(), pixmap.height());
+        let buf = image::RgbaImage::from_raw(w, h, folio_svg::into_bgra(pixmap))?;
         let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
         return Some((img, w, h));
     }

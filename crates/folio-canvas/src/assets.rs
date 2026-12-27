@@ -68,16 +68,6 @@ pub fn probe_image_dimensions(path: &Path) -> Option<(f64, f64)> {
 
 fn rasterize_svg(bytes: &[u8]) -> Option<image::RgbaImage> {
     let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
-    let size = tree.size();
-    let max_dim = 2048.0f32;
-    let scale = (2.0f32).min(max_dim / size.width().max(size.height()).max(1.0));
-    let w = (size.width() * scale).ceil().clamp(1.0, max_dim) as u32;
-    let h = (size.height() * scale).ceil().clamp(1.0, max_dim) as u32;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    image::RgbaImage::from_raw(w, h, pixmap.take())
+    let pixmap = folio_svg::rasterize_pixmap(&tree, 2.0, 2048.0)?;
+    image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take())
 }
