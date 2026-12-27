@@ -1165,6 +1165,23 @@ impl Render for MarkdownPane {
                     menu
                 };
                 let has_selection = !visual_editor.read(cx).selection().is_collapsed();
+                let menu = if let Some(command) = visual_editor.read(cx).model().html_cell_command() {
+                    let editor = visual_editor.clone();
+                    let label = match command {
+                        EditorCommand::MergeHtmlCells => crate::i18n::markdown::MERGE_CELLS,
+                        EditorCommand::SplitHtmlCell => crate::i18n::markdown::SPLIT_CELL,
+                        _ => unreachable!(),
+                    };
+                    menu.item(crate::ui::FolioMenuItem::new(label.get())
+                        .on_click(move |_, window, cx| {
+                            editor.update(cx, |editor, cx| {
+                                let _ = editor.run(command.clone(), cx);
+                                editor.focus(window, cx);
+                            });
+                        })).separator()
+                } else {
+                    menu
+                };
                 let cut_editor = visual_editor.clone();
                 let copy_editor = visual_editor.clone();
                 let paste_editor = visual_editor.clone();

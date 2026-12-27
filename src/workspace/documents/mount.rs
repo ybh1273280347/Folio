@@ -1511,6 +1511,9 @@ impl Workspace {
                 MarkdownEvent::OpenImageLightbox { doc_dir, uri } => {
                     app.open_image_lightbox(doc_dir.clone(), uri.clone(), window, cx);
                 }
+                MarkdownEvent::TablePasteMismatch => {
+                    app.report(crate::i18n::markdown::TABLE_PASTE_MISMATCH.get(), cx);
+                }
                 MarkdownEvent::OpenTableLightbox { markdown } => {
                     app.open_table_lightbox(markdown.clone(), window, cx);
                 }

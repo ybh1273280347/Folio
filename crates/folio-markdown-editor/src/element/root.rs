@@ -643,6 +643,19 @@ impl Element for EditorRoot {
                     let focus = entity.read(cx).focus_handle.clone();
                     window.focus(&focus, cx);
                     cx.stop_propagation();
+                } else if hitbox.is_hovered(window) {
+                    let editor = entity.read(cx);
+                    let position = editor.frame.borrow().hit_test(event.position);
+                    if let Some(pos) = position
+                        && matches!(editor.model.doc.kind(pos.block), Some(super::kind::BlockKindData::HtmlTableCell(_)))
+                        && editor.frame.borrow().cell_boxes.get(&pos.block).is_some_and(|b| b.contains(&event.position))
+                        && !editor.model.selected_cells().is_some_and(|rows| rows.iter().flatten().any(|&id| id == pos.block))
+                        && !matches!(editor.model.selection(), crate::BlockSelection::Text { head, .. } if head.block == pos.block)
+                    {
+                        entity.update(cx, |editor, cx| {
+                            editor.set_selection(crate::BlockSelection::caret(pos), cx).expect("hit-tested cell");
+                        });
+                    }
                 }
                 return;
             }

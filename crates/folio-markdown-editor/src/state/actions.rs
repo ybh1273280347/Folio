@@ -734,8 +734,9 @@ impl BlockEditorState {
         if self.model.whole_columns_selected() {
             return Some(crate::TableEdit::RemoveColumn);
         }
-        let (_, rows, _) = self.model.table_span()?;
-        (*rows.start() > 0).then_some(crate::TableEdit::RemoveRow)
+        let (table, rows, _) = self.model.table_span()?;
+        (*rows.start() > 0 || matches!(self.model.doc.kind(table), Some(BlockKindData::HtmlTable(_))))
+            .then_some(crate::TableEdit::RemoveRow)
     }
     pub(crate) fn on_toggle_bold(
         &mut self,

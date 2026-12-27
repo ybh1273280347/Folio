@@ -277,8 +277,12 @@ impl RenderOnce for EditorToolbar {
                             .on_click(move |_, window, cx| run(&state, command.clone(), window, cx))
                     };
                     menu.item(item(
-                        "Table",
+                        "Markdown table",
                         EditorCommand::InsertTable { rows: 3, cols: 3 },
+                    ))
+                    .item(item(
+                        "HTML table",
+                        EditorCommand::InsertHtmlTable { rows: 3, cols: 3 },
                     ))
                     .item(item(
                         "Code block",

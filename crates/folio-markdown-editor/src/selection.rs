@@ -141,7 +141,9 @@ impl EditorDocument {
 
     pub(crate) fn first_leaf_in(&self, id: BlockId) -> BlockPosition {
         let mut current = id;
-        while let Some(first) = self.children(current).first() {
+        while let Some(first) = self.children(current).iter().find(|&&child| {
+            !matches!(self.kind(child), Some(BlockKindData::HtmlTableRow(_))) || !self.children(child).is_empty()
+        }) {
             current = *first;
         }
         BlockPosition::new(current, 0)
@@ -149,7 +151,9 @@ impl EditorDocument {
 
     pub(crate) fn last_leaf_in(&self, id: BlockId) -> BlockPosition {
         let mut current = id;
-        while let Some(last) = self.children(current).last() {
+        while let Some(last) = self.children(current).iter().rfind(|&&child| {
+            !matches!(self.kind(child), Some(BlockKindData::HtmlTableRow(_))) || !self.children(child).is_empty()
+        }) {
             current = *last;
         }
         BlockPosition::new(current, self.leaf_len(current).unwrap_or(0))

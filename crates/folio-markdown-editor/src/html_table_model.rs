@@ -8,7 +8,7 @@ use gpui::{App, ParentElement as _, SharedString, TextAlign, Window, div};
 use gpui_kit::base::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
-    editor_host::{BlockNode, FlowPosition, TextMark},
+    editor_host::{BlockNode, ColumnAlign, FlowPosition, TextMark},
 };
 use html5ever::{
     Attribute, QualName, local_name, namespace_url, ns, serialize,
@@ -130,6 +130,30 @@ impl Grid {
             .iter()
             .find(|cell| cell.rows.contains(&row) && cell.columns.contains(&column))
             .map(|cell| cell.id)
+    }
+
+    /// Expand until no merged cell straddles the selection boundary.
+    pub(crate) fn rectangle(&self, anchor: BlockId, head: BlockId) -> Option<(Range<usize>, Range<usize>)> {
+        let a = self.cells.iter().find(|c| c.id == anchor)?;
+        let b = self.cells.iter().find(|c| c.id == head)?;
+        let mut rows = a.rows.start.min(b.rows.start)..a.rows.end.max(b.rows.end);
+        let mut cols = a.columns.start.min(b.columns.start)..a.columns.end.max(b.columns.end);
+        loop {
+            let before = (rows.clone(), cols.clone());
+            for cell in &self.cells {
+                if cell.rows.start < rows.end && cell.rows.end > rows.start
+                    && cell.columns.start < cols.end && cell.columns.end > cols.start
+                {
+                    rows.start = rows.start.min(cell.rows.start);
+                    rows.end = rows.end.max(cell.rows.end);
+                    cols.start = cols.start.min(cell.columns.start);
+                    cols.end = cols.end.max(cell.columns.end);
+                }
+            }
+            if before == (rows.clone(), cols.clone()) {
+                return Some(before);
+            }
+        }
     }
 
     /// Step past the current cell's entire span and skip holes in ragged rows.
@@ -337,9 +361,38 @@ fn import_content(
     extensions: &Arc<MarkdownExtensions>,
 ) -> InlineText {
     let children = element.children.borrow();
+    // Common OCR output wraps the entire value in a single formatting tag.
+    // Keep the original DOM for serialization until the user changes the value.
+    if let [wrapper] = children.as_slice()
+        && let NodeData::Element { attrs, .. } = &wrapper.data
+        && let [text] = wrapper.children.borrow().as_slice()
+        && let NodeData::Text { contents } = &text.data
+    {
+        use super::marks::{MarkChange, MarkKind};
+        let attrs = attrs.borrow();
+        let mark = match tag(wrapper) {
+            "b" | "strong" if attrs.is_empty() => Some(MarkChange::new().set(MarkKind::Bold)),
+            "i" | "em" if attrs.is_empty() => Some(MarkChange::new().set(MarkKind::Italic)),
+            "code" if attrs.is_empty() => Some(MarkChange::new().set(MarkKind::Code)),
+            "p" | "span" if attrs.is_empty() => Some(MarkChange::new()),
+            "a" if attrs.iter().all(|a| matches!(a.name.local.as_ref(), "href" | "title")) => {
+                let attr = |name: &str| attrs.iter().find(|a| a.name.local.as_ref() == name)
+                    .map(|a| SharedString::from(a.value.to_string()));
+                attr("href").map(|url| MarkChange::new().with_link(url, attr("title")))
+            }
+            _ => None,
+        };
+        if let Some(mark) = mark {
+            return InlineText::plain(&contents.borrow(), mark.apply(&TextMark::default()));
+        }
+    }
     let is_html = |child: &Handle| match &child.data {
         NodeData::Text { .. } => false,
-        NodeData::Element { attrs, .. } => tag(child) != "br" || !attrs.borrow().is_empty(),
+        NodeData::Element { attrs, .. } => {
+            !matches!(tag(child), "br" | "strong" | "em" | "s" | "del" | "mark" | "u")
+                || !attrs.borrow().is_empty()
+                || child.children.borrow().iter().any(|node| !matches!(node.data, NodeData::Text { .. }))
+        }
         _ => true,
     };
     if !children.iter().any(is_html) {
@@ -513,8 +566,15 @@ fn serialize_node(node: &Handle, include_node: bool) -> String {
 /// Serialize the live rows and cells into the original HTML tree so wrappers,
 /// group order, attributes and unrelated children survive document edits.
 pub(crate) fn write(doc: &EditorDocument, table: BlockId, source: &Source) -> String {
+    write_region(doc, table, source, None)
+}
+
+pub(crate) fn write_region(
+    doc: &EditorDocument, table: BlockId, source: &Source,
+    region: Option<(usize, &[Vec<BlockId>])>,
+) -> String {
     let rows = doc.children(table);
-    let unchanged = rows.len() == source.rows.len()
+    let unchanged = region.is_none() && rows.len() == source.rows.len()
         && rows.iter().zip(&source.rows).all(|(&id, original)| {
             let cells = doc.children(id);
             id == original.id
@@ -535,15 +595,20 @@ pub(crate) fn write(doc: &EditorDocument, table: BlockId, source: &Source) -> St
     let original_rows: Vec<_> = groups.iter().flat_map(group_rows).collect();
     let original_cells: Vec<_> = original_rows.iter().map(row_cells).collect();
     let mut rendered_groups = vec![Vec::new(); groups.len()];
-    for &id in rows {
+    for (index, &id) in rows.iter().enumerate() {
+        let cells = if let Some((start, region)) = region {
+            let Some(selected) = index.checked_sub(start).and_then(|r| region.get(r)) else { continue };
+            selected.as_slice()
+        } else {
+            doc.children(id)
+        };
         let row = row_kind(doc, id);
         let row_node = if let Some(original) = row.original {
             original_rows[original].clone()
         } else {
             fresh_element(local_name!("tr"))
         };
-        let cells = doc
-            .children(id)
+        let cells = cells
             .iter()
             .map(|&id| {
                 let cell = cell_kind(doc, id);
@@ -565,6 +630,26 @@ pub(crate) fn write(doc: &EditorDocument, table: BlockId, source: &Source) -> St
                 }
                 if previous.is_none_or(|(_, kind, _)| kind.colspan != cell.colspan) {
                     set_span(&cell_node, local_name!("colspan"), cell.colspan);
+                }
+                let default = if cell.header { TextAlign::Center } else { TextAlign::Left };
+                if previous.map_or(default, |(_, kind, _)| kind.align) != cell.align {
+                    let NodeData::Element { attrs, .. } = &cell_node.data else { unreachable!() };
+                    let mut attrs = attrs.borrow_mut();
+                    attrs.retain(|attr| attr.name.local != local_name!("align"));
+                    if let Some(style) = attrs.iter_mut().find(|a| a.name.local == local_name!("style")) {
+                        let kept = style.value.split(';').filter(|s| !s.split_once(':')
+                            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("text-align")))
+                            .collect::<Vec<_>>().join(";");
+                        style.value = kept.into();
+                    }
+                    attrs.push(Attribute {
+                        name: QualName::new(None, ns!(), local_name!("align")),
+                        value: match cell.align {
+                            TextAlign::Center => "center",
+                            TextAlign::Right => "right",
+                            _ => "left",
+                        }.into(),
+                    });
                 }
                 if previous.is_none_or(|(_, _, value)| value != inline) {
                     cell_node.children.replace(serialize_inline(inline));
@@ -682,6 +767,226 @@ fn empty_cell(header: bool) -> DetachedBlock {
 }
 
 impl BlockEditorModel {
+    /// Paste only into complete, matching cells. A partial write into a merged
+    /// region would overwrite the same destination more than once.
+    pub(crate) fn paste_html_region(&mut self, text: &str) -> Result<bool, CommandError> {
+        let Some((table, head)) = self.current_cell() else { return Ok(false) };
+        if !matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return Ok(false);
+        }
+        let mut values = Vec::new();
+        if html_table::starts_with_html_block(text) {
+            let Ok((source, _)) = super::import::parse_document(text, self.doc.extensions.clone()) else {
+                return Ok(false);
+            };
+            let &[id] = source.children(source.root) else { return Ok(false) };
+            if !matches!(source.kind(id), Some(BlockKindData::HtmlTable(_))) { return Ok(false); }
+            for cell in Grid::new(&source, id).cells {
+                values.push((cell.rows, cell.columns, source.inline(cell.id).unwrap().clone()));
+            }
+        } else if text.contains('\t') {
+            for (r, row) in text.lines().enumerate() {
+                for (c, value) in row.split('\t').enumerate() {
+                    values.push((r..r + 1, c..c + 1, InlineText::plain(value, TextMark::default())));
+                }
+            }
+        } else {
+            return Ok(false);
+        }
+        let grid = Grid::new(&self.doc, table);
+        let anchor = match self.selection() {
+            BlockSelection::Cells { anchor, .. } => *anchor,
+            _ => head,
+        };
+        let (rows, cols) = grid.rectangle(anchor, head).unwrap();
+        let targets: std::collections::HashMap<_, _> = grid.cells.iter()
+            .map(|cell| ((cell.rows.start, cell.columns.start), cell))
+            .collect();
+        let mut replacements = Vec::new();
+        for (r, c, value) in values {
+            let dest_rows = rows.start + r.start..rows.start + r.end;
+            let dest_cols = cols.start + c.start..cols.start + c.end;
+            let Some(cell) = targets.get(&(dest_rows.start, dest_cols.start))
+                .filter(|cell| cell.rows == dest_rows && cell.columns == dest_cols) else {
+                return Err(CommandError::TablePasteMismatch);
+            };
+            replacements.push((cell.id, value));
+        }
+        self.transact(EditOrigin::Paste, |tx| {
+            for (id, value) in replacements {
+                let len = tx.doc.inline(id).unwrap().len();
+                tx.replace_text(id, 0..len, value)?;
+            }
+            Ok(Some(BlockSelection::caret(BlockPosition::new(head, 0))))
+        })?;
+        Ok(true)
+    }
+
+    /// A row cannot leave its HTML section or cut a vertical span.
+    pub(crate) fn html_row_movable(&self, table: BlockId, from: usize, slot: usize) -> bool {
+        let grid = Grid::new(&self.doc, table);
+        let target = slot - usize::from(slot > from);
+        row_kind(&self.doc, grid.rows[from]).group == row_kind(&self.doc, grid.rows[target]).group
+            && !grid.cells.iter().any(|cell| {
+                (cell.rows.contains(&from) && cell.rows.len() > 1)
+                    || (cell.rows.start < slot && slot < cell.rows.end)
+            })
+    }
+
+    pub(crate) fn move_html_column(&mut self, table: BlockId, from: usize, slot: usize) -> Result<bool, CommandError> {
+        let grid = Grid::new(&self.doc, table);
+        if from >= grid.columns || slot > grid.columns || slot == from || slot == from + 1 {
+            return Ok(false);
+        }
+        let mut moves = Vec::new();
+        for (r, &row) in grid.rows.iter().enumerate() {
+            let Some(cell) = grid.cells.iter().find(|c| c.rows.contains(&r) && c.columns.contains(&from)) else {
+                return Ok(false);
+            };
+            if cell.columns.len() > 1 {
+                if (cell.columns.start..=cell.columns.end).contains(&slot) { continue; }
+                return Ok(false);
+            }
+            if grid.cells.iter().any(|c| c.rows.contains(&r) && c.columns.start < slot && slot < c.columns.end)
+                || (slot > 0 && grid.at(r, slot - 1).is_none())
+            {
+                return Ok(false);
+            }
+            if cell.rows.start == r {
+                let index = grid.cells.iter().filter(|c| c.rows.start == r && c.columns.start < slot && c.id != cell.id).count();
+                moves.push((row, cell.id, index));
+            }
+        }
+        if moves.is_empty() { return Ok(false); }
+        self.transact(EditOrigin::Command("table_move_column"), |tx| {
+            for (row, id, index) in moves {
+                tx.move_block(id, row, index)?;
+            }
+            Ok(None)
+        })?;
+        Ok(true)
+    }
+
+    pub(crate) fn html_column_align(&self, table: BlockId, col: usize) -> Option<ColumnAlign> {
+        let grid = Grid::new(&self.doc, table);
+        let mut values = grid.cells.iter().filter(|c| c.columns.len() == 1 && c.columns.start == col)
+            .map(|c| cell_kind(&self.doc, c.id).align);
+        let first = values.next()?;
+        Some(if values.all(|v| v == first) {
+            match first {
+                TextAlign::Center => ColumnAlign::Center,
+                TextAlign::Right => ColumnAlign::Right,
+                _ => ColumnAlign::Left,
+            }
+        } else {
+            ColumnAlign::None
+        })
+    }
+
+    pub(crate) fn align_html_columns(&mut self, table: BlockId, cols: Range<usize>, align: ColumnAlign) -> Result<bool, CommandError> {
+        let grid = Grid::new(&self.doc, table);
+        let mut changed = false;
+        self.transact(EditOrigin::Command("html_table_align"), |tx| {
+            for cell in grid.cells.iter().filter(|c| c.columns.start >= cols.start && c.columns.end <= cols.end) {
+                let mut data = cell_kind(tx.doc, cell.id).clone();
+                let next = match align {
+                    ColumnAlign::Center => TextAlign::Center,
+                    ColumnAlign::Right => TextAlign::Right,
+                    ColumnAlign::None if data.header => TextAlign::Center,
+                    _ => TextAlign::Left,
+                };
+                if data.align != next {
+                    data.align = next;
+                    tx.set_kind(cell.id, BlockKindData::HtmlTableCell(data))?;
+                    changed = true;
+                }
+            }
+            Ok(None)
+        })?;
+        Ok(changed)
+    }
+
+    /// The context menu and command dispatch use the same structural checks.
+    pub fn html_cell_command(&self) -> Option<super::command::EditorCommand> {
+        use super::command::EditorCommand;
+        let (table, head) = self.current_cell()?;
+        if !matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return None;
+        }
+        let grid = Grid::new(&self.doc, table);
+        let anchor = match self.selection() {
+            BlockSelection::Cells { anchor, .. } => *anchor,
+            _ => head,
+        };
+        let (rows, cols) = grid.rectangle(anchor, head)?;
+        if anchor == head {
+            return (rows.len() > 1 || cols.len() > 1).then_some(EditorCommand::SplitHtmlCell);
+        }
+        let group = row_kind(&self.doc, grid.rows[rows.start]).group;
+        let area: usize = grid.cells.iter()
+            .filter(|c| rows.contains(&c.rows.start) && cols.contains(&c.columns.start))
+            .map(|c| c.rows.len() * c.columns.len()).sum();
+        (cols.len() <= 1000 && area == rows.len() * cols.len()
+            && row_kind(&self.doc, grid.rows[rows.end - 1]).group == group)
+            .then_some(EditorCommand::MergeHtmlCells)
+    }
+
+    pub(crate) fn merge_html_cells(&mut self) -> Result<bool, CommandError> {
+        if !matches!(self.html_cell_command(), Some(super::command::EditorCommand::MergeHtmlCells)) {
+            return Ok(false);
+        }
+        let (_, rows, cols) = self.table_span().unwrap();
+        let mut cells = self.selected_cells().unwrap().into_iter().flatten();
+        let first = cells.next().unwrap();
+        let mut data = cell_kind(&self.doc, first).clone();
+        data.rowspan = rows.count();
+        data.colspan = cols.count();
+        self.transact(EditOrigin::Command("merge_html_cells"), |tx| {
+            let mut content = tx.doc.inline(first).unwrap().clone();
+            let old_len = content.len();
+            for id in cells {
+                let value = tx.doc.inline(id).unwrap();
+                if !value.is_empty() {
+                    if !content.is_empty() {
+                        content.push(InlineText::plain("\n", TextMark::default()));
+                    }
+                    content.push(value.clone());
+                }
+                tx.remove_block(id)?;
+            }
+            tx.set_kind(first, BlockKindData::HtmlTableCell(data))?;
+            tx.replace_text(first, 0..old_len, content)?;
+            Ok(Some(BlockSelection::caret(BlockPosition::new(first, 0))))
+        })?;
+        Ok(true)
+    }
+
+    pub(crate) fn split_html_cell(&mut self) -> Result<bool, CommandError> {
+        if !matches!(self.html_cell_command(), Some(super::command::EditorCommand::SplitHtmlCell)) {
+            return Ok(false);
+        }
+        let (table, id) = self.current_cell().unwrap();
+        let grid = Grid::new(&self.doc, table);
+        let cell = grid.cells.iter().find(|c| c.id == id).unwrap();
+        let mut data = cell_kind(&self.doc, id).clone();
+        data.rowspan = 1;
+        data.colspan = 1;
+        let header = data.header;
+        self.transact(EditOrigin::Command("split_html_cell"), |tx| {
+            tx.set_kind(id, BlockKindData::HtmlTableCell(data))?;
+            for r in cell.rows.clone() {
+                let at = grid.cells.iter().filter(|c| c.rows.start == r
+                    && c.columns.start <= cell.columns.start).count();
+                let count = cell.columns.len() - usize::from(r == cell.rows.start);
+                if count > 0 {
+                    tx.insert(grid.rows[r], at, (0..count).map(|_| empty_cell(header)).collect())?;
+                }
+            }
+            Ok(Some(BlockSelection::caret(BlockPosition::new(id, 0))))
+        })?;
+        Ok(true)
+    }
+
     /// Adjust only the tracks affected by the command. Reparenting a
     /// surviving rowspan preserves both its contents and its editor identity.
     pub(crate) fn edit_html_table(
@@ -689,6 +994,15 @@ impl BlockEditorModel {
         table: BlockId,
         line: TableLine,
         edit: TableEdit,
+    ) -> Result<bool, CommandError> {
+        if let (TableLine::Column(c), TableEdit::SetColumnAlign(align)) = (line, edit) {
+            return self.align_html_columns(table, c..c + 1, align);
+        }
+        self.edit_html_lines(table, line, edit, 1)
+    }
+
+    pub(crate) fn edit_html_lines(
+        &mut self, table: BlockId, line: TableLine, edit: TableEdit, count: usize,
     ) -> Result<bool, CommandError> {
         let Some(BlockKindData::HtmlTable(source)) = self.doc.kind(table) else {
             return Ok(false);
@@ -704,11 +1018,14 @@ impl BlockEditorModel {
                 TableEdit::AddColumnLeft | TableEdit::AddColumnRight | TableEdit::RemoveColumn
             )
         );
-        if !valid {
+        if !valid || match line {
+            TableLine::Row(r) => r >= grid.rows.len(),
+            TableLine::Column(c) => c >= grid.columns,
+        } {
             return Ok(false);
         }
-        if matches!((line, edit), (TableLine::Row(_), TableEdit::RemoveRow) if grid.rows.len() == 1)
-            || matches!((line, edit), (TableLine::Column(_), TableEdit::RemoveColumn) if grid.columns == 1)
+        if matches!((line, edit), (TableLine::Row(_), TableEdit::RemoveRow) if grid.rows.len() == count)
+            || matches!((line, edit), (TableLine::Column(_), TableEdit::RemoveColumn) if grid.columns == count)
         {
             self.set_selection(BlockSelection::Blocks {
                 anchor: table,
@@ -759,18 +1076,21 @@ impl BlockEditorModel {
                     tx.insert(table, at, vec![row])?;
                 }
                 (TableLine::Row(r), TableEdit::RemoveRow) => {
+                    let removed = r..r + count;
                     for cell in grid
                         .cells
                         .iter()
-                        .filter(|cell| cell.rows.contains(&r) && cell.rows.len() > 1)
+                        .filter(|cell| cell.rows.start < removed.end && cell.rows.end > r)
                     {
+                        let overlap = cell.rows.end.min(removed.end) - cell.rows.start.max(r);
+                        if overlap == cell.rows.len() { continue; }
                         let mut data = cell_kind(tx.doc, cell.id).clone();
                         if data.rowspan != 0 {
-                            data.rowspan = cell.rows.len() - 1;
+                            data.rowspan = cell.rows.len() - overlap;
                             tx.set_kind(cell.id, BlockKindData::HtmlTableCell(data))?;
                         }
-                        if cell.rows.start == r {
-                            let target = grid.rows[r + 1];
+                        if removed.contains(&cell.rows.start) {
+                            let target = grid.rows[removed.end];
                             let at = tx
                                 .doc
                                 .children(target)
@@ -788,7 +1108,7 @@ impl BlockEditorModel {
                             tx.move_block(cell.id, target, at)?;
                         }
                     }
-                    tx.remove_block(grid.rows[r])?;
+                    tx.remove(table, removed)?;
                 }
                 (TableLine::Column(c), TableEdit::AddColumnLeft | TableEdit::AddColumnRight) => {
                     let at = c + usize::from(edit == TableEdit::AddColumnRight);
@@ -828,12 +1148,13 @@ impl BlockEditorModel {
                     }
                 }
                 (TableLine::Column(c), TableEdit::RemoveColumn) => {
-                    for cell in grid.cells.iter().filter(|cell| cell.columns.contains(&c)) {
-                        if cell.columns.len() == 1 {
+                    for cell in grid.cells.iter().filter(|cell| cell.columns.start < c + count && cell.columns.end > c) {
+                        let overlap = cell.columns.end.min(c + count) - cell.columns.start.max(c);
+                        if cell.columns.len() == overlap {
                             tx.remove_block(cell.id)?;
                         } else {
                             let mut data = cell_kind(tx.doc, cell.id).clone();
-                            data.colspan -= 1;
+                            data.colspan -= overlap;
                             tx.set_kind(cell.id, BlockKindData::HtmlTableCell(data))?;
                         }
                     }
@@ -841,11 +1162,16 @@ impl BlockEditorModel {
                 _ => unreachable!(),
             }
             let next = Grid::new(tx.doc, table);
+            let line = match (line, edit) {
+                (TableLine::Row(r), TableEdit::AddRowBelow) => TableLine::Row(r + 1),
+                (TableLine::Column(c), TableEdit::AddColumnRight) => TableLine::Column(c + 1),
+                _ => line,
+            };
             let target = match line {
                 TableLine::Row(r) => next
                     .cells
                     .iter()
-                    .find(|cell| cell.rows.contains(&r.min(next.rows.len() - 1))),
+                    .find(|cell| cell.rows.start == r.min(next.rows.len() - 1)),
                 TableLine::Column(c) => next.cells.iter().find(|cell| {
                     cell.columns
                         .contains(&c.min(next.columns.saturating_sub(1)))

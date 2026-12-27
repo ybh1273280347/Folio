@@ -880,6 +880,12 @@ impl RenderOnce for BlockEditor {
                                                 .child(code)
                                                 .into_any_element()
                                         }
+                                        BlockNode::Custom { node, .. } if node.name() == super::html_table::NAME => {
+                                            div().relative().w_full()
+                                                .child(inner_node.render(c_ix, c_flow, &node_cx, window, cx))
+                                                .children(super::table_ui::controls(&self.state, child_id, window, cx))
+                                                .into_any_element()
+                                        }
                                         BlockNode::Table(_) => {
                                             let foldable = {
                                                 let st = self.state.read(cx);
@@ -1615,6 +1621,12 @@ impl RenderOnce for BlockEditor {
                             .child(code)
                             .into_any_element()
                     }
+                    (_, BlockNode::Custom { node, .. }) if node.name() == super::html_table::NAME => {
+                        div().relative().w_full()
+                            .child(live_node.render(node_ix, flow, &node_cx, window, cx))
+                            .children(super::table_ui::controls(&self.state, unit.id, window, cx))
+                            .into_any_element()
+                    }
                     (_, BlockNode::Table(_)) => {
                         let table_id = unit.id;
                         let foldable = {
@@ -2023,6 +2035,10 @@ impl RenderOnce for BlockEditor {
                 };
                 let font_px = typography.font_size.to_pixels(window.rem_size()) * font_scale;
                 let table_block = s.update(cx, |state, _| state.project_block(card.table));
+                let html = table_block.as_ref().and_then(|b| b.nodes.iter().find_map(|n| match n {
+                    BlockNode::Custom { node, .. } => node.data::<super::html_table::HtmlTable>(),
+                    _ => None,
+                }));
                 let table_node = table_block.as_ref().and_then(|b| {
                     b.nodes.iter().find_map(|n| match n {
                         BlockNode::Table(tbl) => Some(tbl),
@@ -2041,6 +2057,13 @@ impl RenderOnce for BlockEditor {
                             window,
                             cx,
                         )
+                    } else if let Some(cell) = html.and_then(|table| table.cells.iter().find(|cell| {
+                        cell.rows.start as usize == r_ix + 1 && cell.columns.start as usize == c_ix + 1
+                    })) {
+                        let nodes: Vec<_> = cell.blocks.iter().collect();
+                        div().children(nodes.iter().enumerate().map(|(i, node)| {
+                            node.render(i, FlowPosition::at(&nodes, i, i + 1 == nodes.len()), &node_cx, window, cx)
+                        })).into_any_element()
                     } else {
                         div().into_any_element()
                     }

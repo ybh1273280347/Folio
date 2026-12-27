@@ -15,6 +15,9 @@ impl BlockEditorModel {
     }
 
     pub(super) fn paste_block_markdown(&mut self, text: &str, own: bool) -> Result<bool, CommandError> {
+        if self.paste_html_region(text)? {
+            return Ok(true);
+        }
         // Single-line text is normally plain. Let the importer recognize
         // inline atoms and raw HTML blocks such as tables on one line.
         if !own

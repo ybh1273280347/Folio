@@ -260,10 +260,7 @@ impl BlockEditorState {
             self.model.doc.kind(menu.table),
             Some(super::kind::BlockKindData::HtmlTable(_))
         ) {
-            return match item {
-                MenuItem::Edit(TableEdit::SetColumnAlign(_)) => Err("HTML 表格保留单元格的对齐属性"),
-                _ => Ok(()),
-            };
+            return Ok(());
         }
         match (menu.line, item) {
             (TableLine::Row(0), MenuItem::Edit(TableEdit::RemoveRow)) => Err("表头行不可删除"),
@@ -281,6 +278,7 @@ impl BlockEditorState {
             Some(super::kind::BlockKindData::Table { aligns }) => {
                 Some(aligns.get(c).copied().unwrap_or_default())
             }
+            Some(super::kind::BlockKindData::HtmlTable(_)) => self.model.html_column_align(menu.table, c),
             _ => None,
         }
     }
@@ -543,13 +541,6 @@ impl BlockEditorState {
         let Some((table, line, grip)) = self.table_grip_hit(at) else {
             return false;
         };
-        if matches!(
-            self.model.doc.kind(table),
-            Some(super::kind::BlockKindData::HtmlTable(_))
-        ) {
-            self.open_table_menu(table, line, grip, cx);
-            return true;
-        }
         self.end_composition();
         self.close_table_menu(cx);
         let slot = match line {
@@ -1274,7 +1265,7 @@ pub(crate) fn controls(
         editor.model.doc.kind(table),
         Some(super::kind::BlockKindData::Table { .. })
     );
-    let foldable = editor.content_folding && editor.model.doc.children(table).len() > 1;
+    let foldable = is_markdown_table && editor.content_folding && editor.model.doc.children(table).len() > 1;
     let show_copy =
         editor.is_table_active_for_controls(table) || controls_hovered || copied;
     if !foldable && !show_copy {
@@ -1322,7 +1313,7 @@ pub(crate) fn controls(
                 }),
         )
     };
-    let preview_button = is_markdown_table.then(|| {
+    let preview_button = {
         let editor = state.clone();
         folio_ui::with_folio_tooltip(
             ("preview-table-md-tip", table_key),
@@ -1349,7 +1340,7 @@ pub(crate) fn controls(
                     });
                 }),
         )
-    });
+    };
 
     let hover_tools = tools.clone();
     let controls = div()
@@ -1369,7 +1360,7 @@ pub(crate) fn controls(
         .border_color(theme.border.opacity(0.65))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(show_copy, |row| {
-            row.child(copy_button).children(preview_button)
+            row.child(copy_button).child(preview_button)
         });
     Some(if foldable {
         div()

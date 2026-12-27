@@ -94,6 +94,7 @@ pub enum MarkdownEvent {
         doc_dir: PathBuf,
         uri: String,
     },
+    TablePasteMismatch,
     OpenTableLightbox {
         markdown: SharedString,
     },
@@ -1182,6 +1183,7 @@ impl MarkdownPane {
                         uri: url.to_string(),
                     });
                 }
+                BlockEditorEvent::TablePasteMismatch => cx.emit(MarkdownEvent::TablePasteMismatch),
                 BlockEditorEvent::TablePreviewRequested { markdown } => {
                     pane.dismiss_link_hover(cx);
                     cx.emit(MarkdownEvent::OpenTableLightbox {
