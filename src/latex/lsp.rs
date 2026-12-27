@@ -62,7 +62,12 @@ pub(crate) fn attach_latex_lsp(
             .as_ref()
             .map_or(1, |r| r.start.line + 1);
         if let Some(rel) = uri_str.strip_prefix("folio-latex:///") {
-            on_open_location(rel.to_string(), line_1based, window, cx);
+            // show_document runs inside the source editor's update. A jump can update it again.
+            let open = on_open_location.clone();
+            let path = rel.to_owned();
+            window.defer(cx, move |window, cx| {
+                open(path, line_1based, window, cx);
+            });
             return true;
         }
         false
