@@ -195,6 +195,8 @@ pub const PDF_PAGE_JUMP_TIP: BiText = BiText::new(
 );
 pub const PDF_ZOOM_OUT: BiText = BiText::new("缩小 (⌘−)", "Zoom out (⌘−)");
 pub const PDF_FIT_PAGE: BiText = BiText::new("适应页面", "Fit page");
+pub const PDF_TWO_PAGE: BiText = BiText::new("双页翻阅", "Two-page view");
+pub const PDF_CONTINUOUS: BiText = BiText::new("连续滚动", "Continuous scrolling");
 pub const PDF_ZOOM_IN: BiText = BiText::new("放大 (⌘+)", "Zoom in (⌘+)");
 pub const PDF_ACTUAL_SIZE: BiText = BiText::new("实际大小 100% (⌘0)", "Actual size 100% (⌘0)");
 pub const PDF_PREV_MATCH: BiText = BiText::new("上一处匹配 (⇧⏎ / ⌘⇧G)", "Previous match (⇧⏎ / ⌘⇧G)");

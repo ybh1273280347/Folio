@@ -14,7 +14,7 @@ impl Render for PdfView {
             if !self.dims.is_empty() && (vw <= 1.0 || vh <= 1.0) {
                 waiting_for_initial_fit = true;
             } else if (vw - self.fit_viewport.0).abs() > 1.0 || (vh - self.fit_viewport.1).abs() > 1.0 {
-                self.apply_fit(cx);
+                self.apply_fit(self.current_page_index(), cx);
             }
         }
         let outline_progress = gpui_kit::base::transition_with_status(
@@ -53,7 +53,17 @@ impl Render for PdfView {
 
         let total = self.dims.len();
         let page_width = self.page_width();
-        let current = current_page(&self.dims, page_width, f32::from(-self.scroll.offset().y));
+        let current = self.current_page_index();
+        let paired = self.spread.is_some();
+        let turn = self.turn.and_then(|(start, forward)| {
+            let t = start.elapsed().as_secs_f32() / 0.22;
+            (t < 1.).then_some((forward, (1. - t).powi(3)))
+        });
+        if turn.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.turn = None;
+        }
 
         // Page slots are *direct* children of the scroll container (assembled below), so
         // `ScrollHandle::bounds_for_item(i)` yields page `i`'s real laid-out bounds —
@@ -64,9 +74,17 @@ impl Render for PdfView {
             a: if style.is_dark { 0.14 } else { 0.06 },
             ..style.border
         };
-        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(self.dims.len());
-        for (i, dim) in self.dims.iter().enumerate() {
-            let disp_h = display_height(*dim, page_width);
+        // The two outer pages stay underneath the moving sheet, painted last.
+        let count = if turn.is_some() { 3 } else if paired { 2 } else { total };
+        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(count);
+        for index in 0..count {
+            let i = if let Some((forward, _)) = turn {
+                let middle = current + usize::from(!forward);
+                [middle - 1, middle + 1, middle][index]
+            } else {
+                self.spread.unwrap_or(0) + index
+            };
+            let disp_h = display_height(self.dims[i], page_width);
             let slot = div()
                 .relative()
                 .cursor(if self.pan_drag.is_some() {
@@ -798,6 +816,16 @@ impl Render for PdfView {
             } else {
                 slot
             };
+            let slot = if let Some((forward, remaining)) = turn && index == 2 {
+                let vp = self.scroll.bounds().size;
+                let left = (f32::from(vp.width) - 2. * page_width - PAGE_GAP) / 2.;
+                let fraction = if forward { remaining } else { 1. - remaining };
+                slot.absolute()
+                    .left(px(left + (page_width + PAGE_GAP) * fraction))
+                    .top(px((f32::from(vp.height) - disp_h) / 2.))
+            } else {
+                slot
+            };
             slots.push(slot.into_any_element());
         }
 
@@ -807,6 +835,7 @@ impl Render for PdfView {
         // click 100% -> reset to 100%), with compact PDF page nav beside it.
         let counter_label = match &self.page_input {
             Some(buf) => format!("{buf}| / {total}"),
+            None if paired => format!("{}–{} / {total}", current + 1, current + 2),
             None => format!("{} / {total}", current + 1),
         };
         let editing = self.page_input.is_some();
@@ -832,6 +861,34 @@ impl Render for PdfView {
             .gap(px(2.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .when(total > 1, |bar| {
+                bar.child(
+                    self.icon_control("pdf-two-page", IconName::BookOpen, paired)
+                        .size(px(22.))
+                        .rounded(px(5.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let page = this.current_page_index();
+                            this.spread = if this.spread.is_some() {
+                                None
+                            } else {
+                                Some(page.min(this.dims.len() - 2))
+                            };
+                            this.turn = None;
+                            this.page_input = None;
+                            this.page_wheel_accum = 0.;
+                            this.scroll.set_offset(point(px(0.), px(0.)));
+                            this.fit = Some(FitMode::Page);
+                            this.apply_fit(page, cx);
+                            this.go_to_page(page, cx);
+                            window.focus(&this.focus, cx);
+                        }))
+                        .folio_tooltip("pdf-viewport", self.tip_text(if paired {
+                            self.strings.continuous
+                        } else {
+                            self.strings.two_page
+                        })),
+                ).child(capsule_sep())
+            })
             .child(
                 div()
                     .id("pdf-page-nav-zone")
@@ -844,16 +901,7 @@ impl Render for PdfView {
                         if ev.modifiers.control {
                             return;
                         }
-                        if matches!(ev.touch_phase, gpui::TouchPhase::Ended) {
-                            this.page_wheel_accum = 0.0;
-                            cx.stop_propagation();
-                            return;
-                        }
-                        match wheel_page_step(ev.delta, &mut this.page_wheel_accum) {
-                            step if step > 0 => this.next_page(cx),
-                            step if step < 0 => this.prev_page(cx),
-                            _ => {}
-                        }
+                        this.turn_with_wheel(ev, cx);
                         cx.stop_propagation();
                     }))
                     .child(
@@ -1159,6 +1207,8 @@ impl Render for PdfView {
                     return;
                 }
                 match key {
+                    "right" if this.spread.is_some() => this.next_page(cx),
+                    "left" if this.spread.is_some() => this.prev_page(cx),
                     "pagedown" => this.next_page(cx),
                     "pageup" => this.prev_page(cx),
                     "home" => this.go_to_page(0, cx),
@@ -1466,8 +1516,8 @@ impl Render for PdfView {
                 .scrollbar_metrics()
                 .map(|m| m.max_scroll)
                 .unwrap_or_else(|| f32::from(self.scroll.max_offset().y).max(0.0));
-            let show_top = viewport_h > 1.0 && scroll_y > viewport_h * 0.5;
-            let show_bottom = viewport_h > 1.0 && max_scroll - scroll_y > viewport_h * 0.5;
+            let show_top = !paired && viewport_h > 1.0 && scroll_y > viewport_h * 0.5;
+            let show_bottom = !paired && viewport_h > 1.0 && max_scroll - scroll_y > viewport_h * 0.5;
 
             let make_jump_btn =
                 |id: &'static str, icon: IconName, tip_text: &'static str| {
@@ -1559,8 +1609,17 @@ impl Render for PdfView {
                     // (not nested) so each page is a tracked scroll item —
                     // `point_to_page` reads real bounds via `bounds_for_item`.
                     .flex()
-                    .flex_col()
-                    .items_center()
+                    .when(!paired, |s| s.flex_col().items_center())
+                    .when(paired, |s| {
+                        let vp = self.scroll.bounds().size;
+                        let width = 2. * page_width + PAGE_GAP;
+                        let height = display_height(self.dims[current], page_width)
+                            .max(display_height(self.dims[current + 1], page_width));
+                        s.flex_row()
+                            .when(width <= f32::from(vp.width), |s| s.justify_center())
+                            .when(height + 2. * PAGE_PAD_Y <= f32::from(vp.height), |s| s.items_center())
+                            .when(height + 2. * PAGE_PAD_Y > f32::from(vp.height), |s| s.items_start())
+                    })
                     .gap(px(PAGE_GAP))
                     .py(px(PAGE_PAD_Y))
                     // Scrolling doesn't re-run render on its own; notify so
@@ -1574,6 +1633,9 @@ impl Render for PdfView {
                                     this.zoom * (delta * 0.001).exp(),
                                     cx,
                                 );
+                                cx.stop_propagation();
+                            } else if this.spread.is_some() {
+                                this.turn_with_wheel(ev, cx);
                                 cx.stop_propagation();
                             } else {
                                 cx.notify();

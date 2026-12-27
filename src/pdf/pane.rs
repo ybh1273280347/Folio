@@ -116,6 +116,8 @@ fn pdf_strings() -> PdfStrings {
         page_jump_tip: PDF_PAGE_JUMP_TIP.get(),
         zoom_out: PDF_ZOOM_OUT.get(),
         fit_page: PDF_FIT_PAGE.get(),
+        two_page: PDF_TWO_PAGE.get(),
+        continuous: PDF_CONTINUOUS.get(),
         zoom_in: PDF_ZOOM_IN.get(),
         actual_size: PDF_ACTUAL_SIZE.get(),
         prev_match: PDF_PREV_MATCH.get(),

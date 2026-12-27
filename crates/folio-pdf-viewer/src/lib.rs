@@ -450,6 +450,8 @@ pub struct PdfStrings {
     pub page_jump_tip: &'static str,
     pub zoom_out: &'static str,
     pub fit_page: &'static str,
+    pub two_page: &'static str,
+    pub continuous: &'static str,
     pub zoom_in: &'static str,
     pub actual_size: &'static str,
     pub prev_match: &'static str,
@@ -571,6 +573,9 @@ pub struct PdfView {
     outline_tab_selection: SharedSelectionIndicator<OutlineMode>,
     document_generation: u64,
     scroll: ScrollHandle,
+    /// Left page of a horizontal pair. None keeps the continuous column.
+    spread: Option<usize>,
+    turn: Option<(std::time::Instant, bool)>,
     /// While the scrollbar thumb is being dragged: the pointer's vertical offset (px)
     /// from the thumb's top at grab time, so the thumb tracks the cursor. `None` when
     /// not dragging the scrollbar.
@@ -746,6 +751,8 @@ impl PdfView {
             outline_tab_selection: SharedSelectionIndicator::default(),
             document_generation: 0,
             scroll: ScrollHandle::new(),
+            spread: None,
+            turn: None,
             scrollbar_drag: None,
             pan_drag: None,
             fit: Some(FitMode::Page),
@@ -810,6 +817,8 @@ impl PdfView {
         self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
         self.dims = prepared.dims;
+        self.spread = self.spread.filter(|_| n >= 2).map(|i| i.min(n - 2));
+        self.turn = None;
         self.outline = prepared.toc;
         self.links = prepared.links;
         self.pending_drops
@@ -845,7 +854,7 @@ impl PdfView {
         self.unlock_failed = false;
         if self.fit.is_some() {
             self.fit_viewport = (0.0, 0.0);
-            self.apply_fit(cx);
+            self.apply_fit(self.current_page_index(), cx);
         }
         cx.emit(PdfEvent::LockChanged);
         cx.notify();
@@ -975,20 +984,24 @@ impl PdfView {
     /// re-render crisp at the new scale; their current bitmaps stay on screen
     /// (rescaled) until the fresh ones land, so nothing blanks.
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.turn = None;
         // A manual zoom takes over from any active fit mode.
         self.fit = None;
         self.apply_zoom(zoom, cx);
     }
 
     fn apply_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let z = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let min = if self.spread.is_some() { 0.05 } else { MIN_ZOOM };
+        let z = zoom.clamp(min, MAX_ZOOM);
         if (z - self.zoom).abs() < 0.001 {
             return;
         }
         let anchor = self.current_page_index();
         self.zoom = z;
         self.generation = self.generation.wrapping_add(1);
-        self.go_to_page(anchor, cx);
+        if self.spread.is_none() {
+            self.go_to_page(anchor, cx);
+        }
         cx.notify();
     }
 
@@ -999,14 +1012,14 @@ impl PdfView {
     /// [`set_zoom`]: Self::set_zoom
     pub fn fit_page(&mut self, cx: &mut Context<Self>) {
         self.fit = Some(FitMode::Page);
-        self.apply_fit(cx);
+        self.apply_fit(self.current_page_index(), cx);
         cx.notify();
     }
 
     /// Compute + apply the zoom for the active fit mode against the current
     /// viewport. No-op before first layout (render re-applies once bounds are
     /// known) or with no fit active.
-    fn apply_fit(&mut self, cx: &mut Context<Self>) {
+    fn apply_fit(&mut self, page: usize, cx: &mut Context<Self>) {
         let Some(FitMode::Page) = self.fit else {
             return;
         };
@@ -1019,10 +1032,18 @@ impl PdfView {
             return;
         }
         self.fit_viewport = (vw, vh);
+        if let Some(left) = self.spread {
+            let height = display_height(self.dims[left], PAGE_WIDTH)
+                .max(display_height(self.dims[left + 1], PAGE_WIDTH));
+            let width_fit = (vw - PAGE_GAP - 2.0 * PAGE_PAD_Y) / (2.0 * PAGE_WIDTH);
+            let height_fit = (vh - 2.0 * PAGE_PAD_Y) / height;
+            self.apply_zoom(width_fit.min(height_fit), cx);
+            return;
+        }
         let avail_w = (vw - SCROLLBAR_W - 6.0).max(50.0);
         let (pw, ph) = self
             .dims
-            .get(self.current_page_index())
+            .get(page)
             .copied()
             .filter(|(w, h)| *w > 0.0 && *h > 0.0)
             .unwrap_or((612.0, 792.0));
@@ -1054,7 +1075,16 @@ impl PdfView {
         let i = index.min(self.dims.len() - 1);
         // ScrollHandle uses laid-out child bounds, avoiding page-height rounding drift
         // on long PDFs and keeping outline, link, thumbnail, and page-number jumps aligned.
-        self.scroll.scroll_to_top_of_item(i);
+        if let Some(left) = self.spread {
+            let next = i.min(self.dims.len() - 2);
+            self.turn = (left.abs_diff(next) == 1 && self.fit.is_some())
+                .then(|| (std::time::Instant::now(), next > left));
+            self.spread = Some(next);
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.apply_fit(next, cx);
+        } else {
+            self.scroll.scroll_to_top_of_item(i);
+        }
         cx.notify();
     }
 
@@ -1064,7 +1094,7 @@ impl PdfView {
             return;
         }
         let i = index.min(self.dims.len() - 1);
-        self.scroll.scroll_to_top_of_item(i);
+        self.go_to_page(i, cx);
         self.flash = Some(i);
         self.flash_gen = self.flash_gen.wrapping_add(1);
         let token = self.flash_gen;
@@ -1134,7 +1164,7 @@ impl PdfView {
             .fold(f32::INFINITY, f32::min)
             .clamp(0.0, 1.0);
 
-        self.scroll.scroll_to_top_of_item(idx);
+        self.go_to_page(idx, cx);
         let disp_h = display_height(self.dims[idx], self.page_width());
         let vp_h = f32::from(self.scroll.bounds().size.height);
         let target_in_page = top_y * disp_h;
@@ -1248,6 +1278,18 @@ impl PdfView {
         !self.outline.is_empty()
     }
 
+    fn turn_with_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        if matches!(ev.touch_phase, gpui::TouchPhase::Ended) {
+            self.page_wheel_accum = 0.;
+            return;
+        }
+        match wheel_page_step(ev.delta, &mut self.page_wheel_accum) {
+            1 => self.next_page(cx),
+            -1 => self.prev_page(cx),
+            _ => {}
+        }
+    }
+
     /// Go to the next page.
     pub fn next_page(&mut self, cx: &mut Context<Self>) {
         self.go_to_page(self.current_page_index() + 1, cx);
@@ -1279,6 +1321,9 @@ impl PdfView {
     /// yet. Shared by `render` (to paint the thumb) and the drag handlers (to map the
     /// pointer back to a scroll offset), so they can't disagree.
     fn scrollbar_metrics(&self) -> Option<ScrollbarMetrics> {
+        if self.spread.is_some() {
+            return Self::scroll_handle_metrics(&self.scroll);
+        }
         if self.dims.is_empty() {
             return None;
         }
@@ -1452,8 +1497,23 @@ impl PdfView {
 
     /// The topmost visible page index for the current scroll position.
     fn current_page_index(&self) -> usize {
+        if let Some(left) = self.spread {
+            return left;
+        }
         let scroll_y = f32::from(-self.scroll.offset().y);
         current_page(&self.dims, self.page_width(), scroll_y)
+    }
+
+    fn raster_window(&self) -> (usize, usize) {
+        if let Some(left) = self.spread {
+            return (left.saturating_sub(MARGIN), (left + 1 + MARGIN).min(self.dims.len() - 1));
+        }
+        keep_window(
+            &self.dims,
+            self.page_width(),
+            f32::from(-self.scroll.offset().y),
+            f32::from(self.scroll.bounds().size.height),
+        )
     }
 
     /// Keep only the pages near the viewport rasterized: render missing / stale
@@ -1472,9 +1532,7 @@ impl PdfView {
 
         let page_width = self.page_width();
         let scale_factor = window.scale_factor();
-        let scroll_y = f32::from(-self.scroll.offset().y);
-        let viewport_h = f32::from(self.scroll.bounds().size.height);
-        let (start, end) = keep_window(&self.dims, page_width, scroll_y, viewport_h);
+        let (start, end) = self.raster_window();
         let generation = self.generation;
 
         // Extract the text layer (off-thread, cached) for visible pages that need it:
@@ -1504,7 +1562,7 @@ impl PdfView {
         // Decide what to (re-)render and what to evict. A visible page renders if it
         // has no bitmap or a stale-generation one; it keeps showing the old bitmap
         // meanwhile. An off-window page drops its bitmap.
-        let focus_page = current_page(&self.dims, page_width, scroll_y);
+        let focus_page = self.current_page_index();
         let mut to_render: Option<usize> = None;
         for (i, slot) in self.pages.iter_mut().enumerate() {
             if (start..=end).contains(&i) {
@@ -1536,12 +1594,7 @@ impl PdfView {
                 if this.generation != generation {
                     return;
                 }
-                let (s, e) = keep_window(
-                    &this.dims,
-                    this.page_width(),
-                    f32::from(-this.scroll.offset().y),
-                    f32::from(this.scroll.bounds().size.height),
-                );
+                let (s, e) = this.raster_window();
                 let Some(slot) = this.pages.get_mut(i) else {
                     return; // The view released its page slots.
                 };

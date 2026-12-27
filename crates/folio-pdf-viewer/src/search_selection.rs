@@ -303,8 +303,13 @@ impl PdfView {
             return;
         }
         let page = page.min(self.dims.len() - 1);
+        if self.spread.is_some() {
+            self.go_to_page(page, cx);
+        }
         let pw = self.page_width();
-        let page_top = if page == 0 {
+        let page_top = if self.spread.is_some() {
+            PAGE_PAD_Y
+        } else if page == 0 {
             0.0
         } else {
             page_top_y(&self.dims, pw, page)
@@ -323,7 +328,7 @@ impl PdfView {
             });
         let y = rect.map_or(page_top, |rect| {
             let height = display_height(self.dims[page], pw);
-            (page_top_y(&self.dims, pw, page) + rect.y * height - 48.0).max(0.0)
+            (page_top.max(PAGE_PAD_Y) + rect.y * height - 48.0).max(0.0)
         });
         self.scroll.set_offset(point(px(0.0), px(-y)));
         // Flash, then clear after a beat (unless a newer reveal supersedes this one).
@@ -451,6 +456,9 @@ impl PdfView {
         if self.matches.is_empty() {
             return None;
         }
+        if let Some(left) = self.spread {
+            return Some(self.matches.iter().position(|m| m.page >= left).unwrap_or(0));
+        }
         let pw = self.page_width();
         let scroll_y = f32::from(-self.scroll.offset().y).max(0.0);
         let idx = self.matches.iter().position(|m| {
@@ -496,9 +504,17 @@ impl PdfView {
         let page = m.page.min(self.dims.len() - 1);
         let ry = m.rects.first().map(|r| r.y).unwrap_or(0.0);
         let rh = m.rects.first().map(|r| r.h).unwrap_or(0.0);
+        let page_top = if let Some(left) = self.spread {
+            if page != left && (page != left + 1 || self.fit.is_none()) {
+                self.go_to_page(page, cx);
+            }
+            PAGE_PAD_Y
+        } else {
+            page_top_y(&self.dims, self.page_width(), page)
+        };
         let pw = self.page_width();
         let disp_h = display_height(self.dims[page], pw);
-        let top = page_top_y(&self.dims, pw, page) + ry * disp_h;
+        let top = page_top + ry * disp_h;
         let bottom = top + rh * disp_h;
         let scroll_y = f32::from(-self.scroll.offset().y).max(0.0);
         let viewport_h = f32::from(self.scroll.bounds().size.height).max(1.0);
@@ -518,9 +534,14 @@ impl PdfView {
     /// unscrolled frame, so the cursor is shifted by the scroll offset to match.
     /// (`markup` feature.)
     pub(super) fn point_to_page(&self, pos: gpui::Point<gpui::Pixels>) -> Option<(usize, NormPoint)> {
+        if self.turn.is_some() {
+            return None;
+        }
         let probe_x = f32::from(pos.x) - f32::from(self.scroll.offset().x);
         let probe = f32::from(pos.y) - f32::from(self.scroll.offset().y);
-        for i in 0..self.dims.len() {
+        let first = self.spread.unwrap_or(0);
+        let count = if self.spread.is_some() { 2 } else { self.dims.len() };
+        for i in 0..count {
             let Some(cb) = self.scroll.bounds_for_item(i) else {
                 continue;
             };
@@ -529,8 +550,11 @@ impl PdfView {
             if h > 0.0 && probe >= top && probe < top + h {
                 let left = f32::from(cb.origin.x);
                 let w = f32::from(cb.size.width).max(1.0);
+                if self.spread.is_some() && !(left..left + w).contains(&probe_x) {
+                    continue;
+                }
                 return Some((
-                    i,
+                    first + i,
                     NormPoint {
                         x: ((probe_x - left) / w).clamp(0.0, 1.0),
                         y: ((probe - top) / h).clamp(0.0, 1.0),
@@ -548,7 +572,8 @@ impl PdfView {
         pos: gpui::Point<gpui::Pixels>,
         target_page: usize,
     ) -> Option<NormPoint> {
-        let cb = self.scroll.bounds_for_item(target_page)?;
+        let slot = target_page.checked_sub(self.spread.unwrap_or(0))?;
+        let cb = self.scroll.bounds_for_item(slot)?;
         let h = f32::from(cb.size.height);
         if h <= 0.0 {
             return None;
