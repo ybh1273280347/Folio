@@ -197,14 +197,13 @@ fn estimate_block_px(
             (40.0 + 28.0 + (code_lines as f32) * code_lh + gap).min(12000.0)
         }
         BlockKindData::FrontMatter { .. } => 44.0 + gap,
-        BlockKindData::Table { .. } => {
+        BlockKindData::Table { .. } | BlockKindData::HtmlTable(_) => {
             let rows = doc.children(id).len().max(1);
             if !fold_open(id) {
                 return 46.0 + gap;
             }
             42.0 + (rows.saturating_sub(1) as f32) * (line_height + 16.0) + gap
         }
-        BlockKindData::HtmlTable(_) => 160.0 + gap,
         BlockKindData::HorizontalRule => 24.0 + gap,
         BlockKindData::Break { .. } | BlockKindData::Definition { .. } => 0.0,
         BlockKindData::Custom => {

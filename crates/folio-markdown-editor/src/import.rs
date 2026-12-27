@@ -1463,7 +1463,7 @@ fn import_inline_node(node: &InlineNode, footnotes: Option<&FootnoteContext>) ->
 
 /// Preserve the source of footnotes and raw HTML as selectable atoms. HTML
 /// tables and divs get native rendering while retaining their HTML source.
-pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> MarkdownExtensions {
+pub fn preserve_source_extensions(extensions: MarkdownExtensions) -> MarkdownExtensions {
     use ::markdown::mdast::Node;
     use gpui::{App, Styled as _, Window, div};
     use gpui_kit::base::text::{InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView};

@@ -58,7 +58,7 @@ impl TableLightbox {
             id,
             markdown: normalized.into(),
             settings,
-            extensions,
+            extensions: markdown_editor::preserve_source_extensions(extensions),
             scroll_handle: ScrollHandle::new(),
             focus_handle,
             previous_focus,

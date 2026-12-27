@@ -88,6 +88,10 @@ pub enum EditorCommand {
         rows: usize,
         cols: usize,
     },
+    /// Insert a table that supports merged cells from creation.
+    InsertHtmlTable { rows: usize, cols: usize },
+    MergeHtmlCells,
+    SplitHtmlCell,
     /// Add or remove a row or column at the caret's cell.
     EditTable(super::table::TableEdit),
     SelectAll,
@@ -106,6 +110,7 @@ pub enum CommandError {
     /// The caret is in a block the spike cannot edit in place (code block,
     /// atom); Phase 4.
     NotEditable(BlockId),
+    TablePasteMismatch,
     Unsupported(&'static str),
     /// A step failed; the transaction was rolled back.
     Internal(String),
@@ -440,7 +445,10 @@ impl BlockEditorModel {
             EditorCommand::Indent | EditorCommand::Outdent if self.current_cell().is_some() => {
                 self.tab_cell(command == EditorCommand::Outdent)
             }
-            EditorCommand::InsertTable { rows, cols } => self.insert_table(rows, cols),
+            EditorCommand::InsertTable { rows, cols } => self.insert_table(rows, cols, false),
+            EditorCommand::InsertHtmlTable { rows, cols } => self.insert_table(rows, cols, true),
+            EditorCommand::MergeHtmlCells => self.merge_html_cells(),
+            EditorCommand::SplitHtmlCell => self.split_html_cell(),
             EditorCommand::EditTable(edit) => self.edit_table(edit),
             EditorCommand::Indent => self.indent(),
             EditorCommand::Outdent => self.outdent(),

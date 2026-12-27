@@ -12,7 +12,14 @@ pub const SLASH_TODO: BiText = BiText::new("任务待办", "To-do List");
 pub const SLASH_QUOTE: BiText = BiText::new("引用块", "Quote");
 pub const SLASH_DETAILS: BiText = BiText::new("可折叠区域", "Collapsible Section");
 pub const SLASH_CODE: BiText = BiText::new("代码块", "Code Block");
-pub const SLASH_TABLE: BiText = BiText::new("表格 (3×3)", "Table (3×3)");
+pub const SLASH_TABLE: BiText = BiText::new("Markdown 表格 (3×3)", "Markdown table (3×3)");
+pub const SLASH_HTML_TABLE: BiText = BiText::new("HTML 表格 (3×3)", "HTML table (3×3)");
+pub const MERGE_CELLS: BiText = BiText::new("合并单元格", "Merge cells");
+pub const SPLIT_CELL: BiText = BiText::new("拆分单元格", "Split cell");
+pub const TABLE_PASTE_MISMATCH: BiText = BiText::new(
+    "无法粘贴。请检查目标区域是否足够大，且合并单元格的位置与来源一致。",
+    "Cannot paste. Check that the target fits the copied area and has matching merged cells.",
+);
 pub const SLASH_MATH: BiText = BiText::new("数学公式块", "Math Block");
 pub const SLASH_DIVIDER: BiText = BiText::new("分割线", "Divider");
 pub const SLASH_COLUMNS_2: BiText = BiText::new("两栏布局", "2 Columns");

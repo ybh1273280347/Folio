@@ -412,12 +412,17 @@ fn render_grid(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let divider = gpui_kit::base::Theme::global(cx).tokens.colors.divider;
+    let colors = &gpui_kit::base::Theme::global(cx).tokens.colors;
+    let outline = colors.border;
+    let divider = colors.divider;
+    let header_fill = colors.surface_foreground.opacity(0.045);
     let render_context = crate::style::markdown_render_context(cx)
         .with_markdown_extensions(table.extensions.clone())
         .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
     div()
         .grid()
+        .border_1()
+        .border_color(outline)
         // Min-content tracks ask Taffy to allocate an intrinsic contribution
         // across all tracks a cell spans. Zero-minimum tracks ignore it.
         .grid_cols_min_content(table.columns)
@@ -439,16 +444,13 @@ fn render_grid(
                 .overflow_hidden()
                 .px(px(12.))
                 .py(px(7.))
-                .when(cell.rows.end <= table.rows as i16, |this| {
-                    this.border_b_1().border_color(if cell.header {
-                        divider
-                    } else {
-                        divider.opacity(0.5)
-                    })
-                })
+                // Draw each shared edge once, over the cell's actual span.
+                .border_color(divider)
+                .when(cell.rows.start > 1, |this| this.border_t_1())
+                .when(cell.columns.start > 1, |this| this.border_l_1())
                 .whitespace_normal()
                 .text_align(cell.align)
-                .when(cell.header, |this| this.font_weight(FontWeight::SEMIBOLD))
+                .when(cell.header, |this| this.bg(header_fill).font_weight(FontWeight::SEMIBOLD))
                 .children(window.with_id(id, |window| {
                     let nodes: Vec<_> = cell.blocks.iter().collect();
                     nodes

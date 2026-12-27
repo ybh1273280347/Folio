@@ -362,7 +362,9 @@ pub enum BlockEditorEvent {
         alt: Option<SharedString>,
         title: Option<SharedString>,
     },
-    /// Click on a Markdown table's expand/preview action button.
+    /// The incoming region would overwrite part of a merged cell or exceed the table.
+    TablePasteMismatch,
+    /// Click on a table's expand/preview action button.
     TablePreviewRequested {
         markdown: SharedString,
     },
@@ -1900,7 +1902,11 @@ impl BlockEditorState {
                 Some(start.union(&end))
             }
             BlockSelection::Cells { anchor, head } => {
-                // The opposite cell boxes span the full rectangle, including empty cells.
+                if self.model.html_cells_selected() {
+                    return self.model.selected_cells()?.into_iter().flatten()
+                        .filter_map(|id| frame.cell_boxes.get(&id).copied())
+                        .reduce(|bounds, next| bounds.union(&next));
+                }
                 let start = frame.cell_boxes.get(&anchor)?;
                 let end = frame.cell_boxes.get(&head)?;
                 Some(start.union(end))
@@ -2618,7 +2624,9 @@ impl BlockEditorState {
         let revision = self.model.revision();
         // Errors (e.g. typing into a code block, Phase 4) leave the document
         // untouched; the spike ignores them.
-        let _ = f(&mut self.model);
+        if let Err(CommandError::TablePasteMismatch) = f(&mut self.model) {
+            cx.emit(BlockEditorEvent::TablePasteMismatch);
+        }
         if self.model.revision() != revision {
             self.after_edit(origin, cx);
         } else {

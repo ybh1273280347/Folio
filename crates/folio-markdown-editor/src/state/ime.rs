@@ -62,6 +62,9 @@ pub(super) fn command_name(command: &EditorCommand) -> &'static str {
         EditorCommand::DeleteSelection => "delete_selection",
         EditorCommand::SetCodeBlock { .. } => "code_block",
         EditorCommand::InsertTable { .. } => "insert_table",
+        EditorCommand::InsertHtmlTable { .. } => "insert_html_table",
+        EditorCommand::MergeHtmlCells => "merge_html_cells",
+        EditorCommand::SplitHtmlCell => "split_html_cell",
         EditorCommand::EditTable(_) => "edit_table",
     }
 }

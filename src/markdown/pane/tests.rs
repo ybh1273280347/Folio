@@ -420,6 +420,101 @@ use super::{OutlineHeading, match_heading_index};
     }
 
     #[test]
+    fn html_table_paste_and_reorder_preserve_grouped_header_and_cell_metadata() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, ColumnAlign};
+        let source = concat!(
+            "<table><thead><tr><th colspan=\"2\">指标</th></tr></thead>",
+            "<tbody><tr><td style=\"color:red;text-align:left\">1</td><td>2</td></tr>",
+            "<tr><td>3</td><td>4</td></tr></tbody></table>"
+        );
+        let mut model = BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        let table = model.document().root().children().next().unwrap().id();
+        let first = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(first, 0))).unwrap();
+        assert!(model.paste_blocks("甲\t乙\r\n丙\t丁").unwrap());
+        assert!(model.set_table_column_align(table, 0, ColumnAlign::Right).unwrap());
+        assert!(!model.move_table_row(table, 0, 3).unwrap());
+        assert!(model.move_table_column(table, 0, 2).unwrap());
+        let saved = model.source();
+        assert!(saved.contains("<td>乙</td><td style=\"color:red\" align=\"right\">甲</td>"), "{saved}");
+        assert!(saved.contains("colspan=\"2\">指标"), "{saved}");
+        let reopened = BlockEditorModel::from_markdown(&saved, Default::default()).unwrap();
+        assert_eq!(reopened.document().leaves().last().unwrap().text(), Some("丙"));
+        assert!(model.undo());
+        assert!(model.undo());
+        assert!(model.undo());
+        assert_eq!(model.source(), source);
+    }
+
+    #[test]
+    fn html_table_paste_requires_complete_spans_and_preserves_editable_emphasis() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let source = "<table><tr><td>甲</td><td colspan=\"2\">乙</td></tr></table>";
+        let mut model = BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        assert!(model.paste_blocks("错\t误").is_err());
+        assert_eq!(model.source(), source);
+        assert!(model.paste_blocks("<table><tr><td><a href=\"https://example.org\">1</a></td><td colspan=\"2\"><strong>23</strong></td></tr></table>").unwrap());
+        assert_eq!(model.document().leaves().next().unwrap().text(), Some("1"));
+        let last = model.document().leaves().last().unwrap();
+        assert_eq!(last.text(), Some("23"));
+        model.set_selection(BlockSelection::caret(BlockPosition::new(last.id(), 1))).unwrap();
+        model.insert_text("0", EditOrigin::Typing).unwrap();
+        let reopened = BlockEditorModel::from_markdown(&model.source(), Default::default()).unwrap();
+        assert_eq!(reopened.document().leaves().last().unwrap().text(), Some("203"));
+        assert!(reopened.source().contains("https://example.org"));
+    }
+
+    #[test]
+    fn html_table_bulk_delete_keeps_surviving_rows_and_undo() {
+        use markdown_editor::{BlockEditorModel, BlockSelection, EditorCommand, TableEdit};
+        let source = concat!("<table><tr><td rowspan=\"3\">组</td><td>甲</td></tr>",
+            "<tr><td>乙</td></tr><tr><td>丙</td></tr><tr><td>尾</td><td>丁</td></tr></table>");
+        let mut model = BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        let ids: Vec<_> = model.document().leaves().map(|leaf| leaf.id()).collect();
+        model.set_selection(BlockSelection::Cells { anchor: ids[1], head: ids[2] }).unwrap();
+        assert!(model.run(EditorCommand::EditTable(TableEdit::RemoveRow)).unwrap());
+        assert_eq!(model.source(), "<table><tr><td>组</td><td>丙</td></tr><tr><td>尾</td><td>丁</td></tr></table>");
+        assert!(model.undo());
+        assert_eq!(model.source(), source);
+    }
+
+    #[test]
+    fn html_table_merged_selection_round_trips_as_one_edit() {
+        use super::{BlockEditorModel, BlockSelection, EditorCommand};
+        let source = "<table><tr><th rowspan=\"2\" data-k=\"id\">地区</th><th>一</th></tr><tr><td>二</td></tr></table>";
+        let mut model = BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        let ids: Vec<_> = model.document().leaves().map(|leaf| leaf.id()).collect();
+        model.set_selection(BlockSelection::Cells { anchor: ids[1], head: ids[0] }).unwrap();
+        assert_eq!(model.selected_cells().unwrap(), vec![vec![ids[0], ids[1]], vec![ids[2]]]);
+        assert!(model.run(EditorCommand::MergeHtmlCells).unwrap());
+        let merged = model.source().to_string();
+        assert!(merged.contains("地区<br>一<br>二"), "{merged}");
+        assert!(model.undo());
+        assert_eq!(model.source(), source);
+        assert!(model.redo());
+        assert_eq!(model.source(), merged);
+        let mut reopened = BlockEditorModel::from_markdown(&merged, Default::default()).unwrap();
+        assert!(reopened.run(EditorCommand::SplitHtmlCell).unwrap());
+        assert_eq!(reopened.document().leaves().count(), 4);
+        assert!(reopened.source().contains("data-k=\"id\""));
+    }
+
+    #[test]
+    fn html_table_creation_does_not_change_markdown_table_commands() {
+        use super::{BlockEditorModel, BlockSelection, EditorCommand};
+        let mut model = BlockEditorModel::from_markdown("", Default::default()).unwrap();
+        assert!(model.run(EditorCommand::InsertHtmlTable { rows: 2, cols: 2 }).unwrap());
+        assert!(model.source().starts_with("<table>"));
+        assert!(model.undo());
+        assert!(model.run(EditorCommand::InsertTable { rows: 2, cols: 2 }).unwrap());
+        let ids: Vec<_> = model.document().leaves().map(|leaf| leaf.id()).collect();
+        model.set_selection(BlockSelection::Cells { anchor: ids[0], head: ids[1] }).unwrap();
+        assert!(model.html_cell_command().is_none());
+        assert!(!model.run(EditorCommand::MergeHtmlCells).unwrap());
+        assert!(!model.source().contains("<table>"));
+    }
+
+    #[test]
     fn html_table_removing_first_row_keeps_the_surviving_merged_cell() {
         use super::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand, MarkdownExtensions};
         use markdown_editor::TableEdit;

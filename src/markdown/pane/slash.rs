@@ -91,9 +91,16 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         id: "table",
-        title: "表格 (3×3)",
+        title: "Markdown 表格 (3×3)",
         hint: "▦",
         keywords: &["table", "grid", "bg", "表格"],
+        icon: IconName::Table2,
+    },
+    SlashCommand {
+        id: "html-table",
+        title: "HTML 表格 (3×3)",
+        hint: "▦",
+        keywords: &["html", "table", "grid", "表格", "复杂", "合并"],
         icon: IconName::Table2,
     },
     SlashCommand {
@@ -196,6 +203,7 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "details" => crate::i18n::markdown::SLASH_DETAILS.get().to_owned(),
         "code" => crate::i18n::markdown::SLASH_CODE.get().to_owned(),
         "table" => crate::i18n::markdown::SLASH_TABLE.get().to_owned(),
+        "html-table" => crate::i18n::markdown::SLASH_HTML_TABLE.get().to_owned(),
         "math" => crate::i18n::markdown::SLASH_MATH.get().to_owned(),
         "divider" => crate::i18n::markdown::SLASH_DIVIDER.get().to_owned(),
         "columns2" => crate::i18n::markdown::SLASH_COLUMNS_2.get().to_owned(),
@@ -703,6 +711,7 @@ impl MarkdownPane {
             "quote" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::Blockquote), cx),
             "code" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::CodeBlock), cx),
             "table" => self.run_command(EditorCommand::InsertTable { rows: 3, cols: 3 }, cx),
+            "html-table" => self.run_command(EditorCommand::InsertHtmlTable { rows: 3, cols: 3 }, cx),
             "divider" => self.run_command(
                 EditorCommand::InsertBlock(BlockKind::HorizontalRule),
                 cx,

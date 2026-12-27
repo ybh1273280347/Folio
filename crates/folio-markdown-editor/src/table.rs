@@ -109,22 +109,31 @@ impl BlockEditorModel {
         Some((table_of(&self.doc, cell)?, cell))
     }
 
+    pub(crate) fn html_cells_selected(&self) -> bool {
+        matches!(self.selection(), BlockSelection::Cells { head, .. }
+            if matches!(self.doc.kind(*head), Some(BlockKindData::HtmlTableCell(_))))
+    }
+
     /// The cells of a `BlockSelection::Cells` rectangle, row by row.
     pub fn selected_cells(&self) -> Option<Vec<Vec<BlockId>>> {
         let BlockSelection::Cells { anchor, head } = self.selection() else {
             return None;
         };
         let table = table_of(&self.doc, *anchor)?;
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            let grid = super::html_table_model::Grid::new(&self.doc, table);
+            let (rows, cols) = grid.rectangle(*anchor, *head)?;
+            let mut selected = vec![Vec::new(); rows.len()];
+            for cell in grid.cells {
+                if rows.contains(&cell.rows.start) && cols.contains(&cell.columns.start) {
+                    selected[cell.rows.start - rows.start].push(cell.id);
+                }
+            }
+            return Some(selected);
+        }
         let (ar, ac) = cell_coords(&self.doc, table, *anchor)?;
         let (hr, hc) = cell_coords(&self.doc, table, *head)?;
         let grid = grid(&self.doc, table);
-        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
-            let grid = super::html_table_model::Grid::new(&self.doc, table);
-            let mut seen = std::collections::HashSet::new();
-            return Some((ar.min(hr)..=ar.max(hr)).map(|r| {
-                (ac.min(hc)..=ac.max(hc)).filter_map(|c| grid.at(r, c)).filter(|id| seen.insert(*id)).collect()
-            }).collect());
-        }
         Some(
             (ar.min(hr)..=ar.max(hr))
                 .map(|r| {
@@ -159,9 +168,19 @@ impl BlockEditorModel {
         Ok(true)
     }
 
-    /// The selected cells as a Markdown table (header = first selected row).
+    /// Preserve the source format and the merged cells of a copied region.
     pub(crate) fn cells_markdown(&self) -> Option<String> {
         let cells = self.selected_cells()?;
+        let (table, _) = self.current_cell()?;
+        if let Some(BlockKindData::HtmlTable(source)) = self.doc.kind(table) {
+            let (_, rows, cols) = self.table_span()?;
+            if rows.clone().count() == self.doc.children(table).len()
+                && cols.count() == super::html_table_model::Grid::new(&self.doc, table).columns
+            {
+                return Some(super::html_table_model::write(&self.doc, table, source));
+            }
+            return Some(super::html_table_model::write_region(&self.doc, table, source, Some((*rows.start(), &cells))));
+        }
         let cell_text = |id: &BlockId| {
             let inline = self.doc.inline(*id).cloned().unwrap_or_default();
             super::serialize::inline_markdown(&inline)
@@ -191,7 +210,8 @@ impl BlockEditorModel {
         };
         if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
             if !back && ix + 1 == cells.len() {
-                return self.exit_table();
+                let last = self.doc.children(table).len() - 1;
+                return self.edit_html_table(table, TableLine::Row(last), TableEdit::AddRowBelow);
             }
             if back && ix == 0 {
                 let leaves = self.doc.walk_leaves();
@@ -245,7 +265,7 @@ impl BlockEditorModel {
 
     /// Insert an empty `rows` × `cols` table (header row included) after the
     /// caret's top-level-sibling block, with the caret in its first cell.
-    pub(crate) fn insert_table(&mut self, rows: usize, cols: usize) -> Result<bool, CommandError> {
+    pub(crate) fn insert_table(&mut self, rows: usize, cols: usize, html: bool) -> Result<bool, CommandError> {
         let pos = self
             .caret()
             .ok_or(CommandError::Unsupported("block selection"))?;
@@ -253,12 +273,21 @@ impl BlockEditorModel {
             return Err(CommandError::Unsupported("table inside a table"));
         }
         let (rows, cols) = (rows.max(1), cols.max(1));
-        let table = DetachedBlock::container(
-            BlockKindData::Table {
-                aligns: vec![ColumnAlign::default(); cols],
-            },
-            (0..rows).map(|_| empty_row(cols)).collect(),
-        );
+        let table = if html {
+            let header = "<th></th>".repeat(cols);
+            let body = format!("<tr>{}</tr>", "<td></td>".repeat(cols)).repeat(rows - 1);
+            let source = format!("<table><tr>{header}</tr>{body}</table>");
+            super::import::import_markdown_blocks(&source, self.doc.extensions.clone())
+                .expect("generated HTML table")
+                .remove(0)
+        } else {
+            DetachedBlock::container(
+                BlockKindData::Table {
+                    aligns: vec![ColumnAlign::default(); cols],
+                },
+                (0..rows).map(|_| empty_row(cols)).collect(),
+            )
+        };
         let mut ids = Vec::new();
         table.ids(&mut ids);
         let first = ids[2];
@@ -289,6 +318,15 @@ impl BlockEditorModel {
         std::ops::RangeInclusive<usize>,
     )> {
         let (table, head) = self.current_cell()?;
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            let grid = super::html_table_model::Grid::new(&self.doc, table);
+            let anchor = match self.selection() {
+                BlockSelection::Cells { anchor, .. } => *anchor,
+                _ => head,
+            };
+            let (rows, cols) = grid.rectangle(anchor, head)?;
+            return Some((table, rows.start..=rows.end - 1, cols.start..=cols.end - 1));
+        }
         let (hr, hc) = cell_coords(&self.doc, table, head)?;
         let (ar, ac) = match self.selection() {
             BlockSelection::Cells { anchor, .. } => cell_coords(&self.doc, table, *anchor)?,
@@ -313,6 +351,9 @@ impl BlockEditorModel {
     /// The alignment of the column holding the selection head.
     pub fn column_align_at_caret(&self) -> Option<ColumnAlign> {
         let (table, _, cols) = self.table_span()?;
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return self.html_column_align(table, *cols.start());
+        }
         Some(
             aligns(&self.doc, table)
                 .get(*cols.start())
@@ -377,9 +418,14 @@ impl BlockEditorModel {
                 TableEdit::AddRowBelow => TableLine::Row(r1),
                 TableEdit::AddColumnLeft | TableEdit::RemoveColumn => TableLine::Column(c0),
                 TableEdit::AddColumnRight => TableLine::Column(c1),
-                TableEdit::SetColumnAlign(_) => return Ok(false),
+                TableEdit::SetColumnAlign(align) => return self.align_html_columns(table, c0..c1 + 1, align),
             };
-            return self.edit_html_table(table, line, edit);
+            let count = match (self.selection(), edit) {
+                (BlockSelection::Cells { .. }, TableEdit::RemoveRow) => rsel.count(),
+                (BlockSelection::Cells { .. }, TableEdit::RemoveColumn) => csel.count(),
+                _ => 1,
+            };
+            return self.edit_html_lines(table, line, edit, count);
         }
         let grid = grid(&self.doc, table);
         let rows = grid.len();
@@ -576,7 +622,7 @@ impl BlockEditorModel {
         from: usize,
         slot: usize,
     ) -> Result<bool, CommandError> {
-        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+        if !self.doc.kind(table).is_some_and(BlockKindData::is_table) {
             return Ok(false);
         }
         let row_ids = self.doc.children(table).to_vec();
@@ -589,6 +635,11 @@ impl BlockEditorModel {
             return Ok(false);
         }
         let moved_row = row_ids[from];
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_)))
+            && !self.html_row_movable(table, from, slot)
+        {
+            return Ok(false);
+        }
         let caret_in_table = self
             .current_cell()
             .is_some_and(|(t, _)| t == table);
@@ -611,6 +662,9 @@ impl BlockEditorModel {
         from: usize,
         slot: usize,
     ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return self.move_html_column(table, from, slot);
+        }
         if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
             return Ok(false);
         }
@@ -657,6 +711,9 @@ impl BlockEditorModel {
         table: BlockId,
         row: usize,
     ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return self.edit_html_table(table, TableLine::Row(row), TableEdit::RemoveRow);
+        }
         if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
             return Ok(false);
         }
@@ -692,6 +749,9 @@ impl BlockEditorModel {
         table: BlockId,
         col: usize,
     ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return self.edit_html_table(table, TableLine::Column(col), TableEdit::RemoveColumn);
+        }
         if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
             return Ok(false);
         }
@@ -751,6 +811,9 @@ impl BlockEditorModel {
         col: usize,
         align: ColumnAlign,
     ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            return self.align_html_columns(table, col..col + 1, align);
+        }
         if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
             return Ok(false);
         }
@@ -786,7 +849,12 @@ impl BlockEditorModel {
             return Ok(false);
         };
         if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
-            return self.cell_soft_break();
+            let grid = super::html_table_model::Grid::new(&self.doc, table);
+            if let Some(next) = grid.neighbour(cell, true, true) {
+                self.set_selection(BlockSelection::caret(BlockPosition::new(next, 0)))?;
+                return Ok(true);
+            }
+            return self.edit_html_table(table, TableLine::Row(grid.rows.len() - 1), TableEdit::AddRowBelow);
         }
         let Some((r, c)) = cell_coords(&self.doc, table, cell) else {
             return Ok(false);
