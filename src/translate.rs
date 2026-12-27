@@ -2,7 +2,7 @@
 use crate::{
     model::TranslateSettings,
     theme::color as rgb,
-    ui::{FolioTooltipExt as _, RADIUS, SPACING},
+    ui::{result_popover, RADIUS, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
@@ -12,8 +12,6 @@ use gpui_kit::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::form_urlencoded;
-
-const POPOVER_WIDTH: f32 = 368.0;
 
 impl gpui::Global for TranslateSettings {}
 
@@ -32,7 +30,6 @@ pub struct TranslateResult {
 }
 
 pub struct TranslatePopover {
-    ocr: bool,
     open: bool,
     provider: &'static str,
     source_text: String,
@@ -53,7 +50,6 @@ pub struct TranslatePopover {
 impl Default for TranslatePopover {
     fn default() -> Self {
         Self {
-            ocr: false,
             open: false,
             provider: "",
             source_text: String::new(),
@@ -92,41 +88,6 @@ impl TranslatePopover {
         self.task = Task::ready(());
     }
 
-    pub fn open_ocr<T: 'static>(
-        owner: &mut T,
-        task: Task<Result<String, String>>,
-        anchor: Point<Pixels>,
-        cx: &mut Context<T>,
-        get_mut: fn(&mut T) -> &mut TranslatePopover,
-    ) {
-        let pop = get_mut(owner);
-        let request_id = pop.request_id.wrapping_add(1);
-        *pop = Self {
-            ocr: true,
-            open: true,
-            loading: true,
-            anchor: Some(anchor),
-            request_id,
-            ..Self::default()
-        };
-        pop.task = cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |owner, cx| {
-                let pop = get_mut(owner);
-                if pop.request_id != request_id {
-                    return;
-                }
-                pop.loading = false;
-                match result {
-                    Ok(text) => pop.translated_text = text,
-                    Err(error) => pop.error = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        cx.notify();
-    }
-
     pub fn open_and_translate<T: 'static>(
         owner: &mut T,
         text: String,
@@ -141,7 +102,6 @@ impl TranslatePopover {
         let target_lang = default_target_lang(&trimmed);
         {
             let pop = get_mut(owner);
-            pop.ocr = false;
             pop.open = true;
             pop.provider = "";
             pop.source_text = trimmed;
@@ -324,12 +284,7 @@ impl TranslatePopover {
                     }))
             });
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(SPACING.inline)
-            .child(
+        let header = result_popover::header(
                 div()
                     .flex()
                     .items_center()
@@ -341,13 +296,9 @@ impl TranslatePopover {
                             .font_semibold()
                             .text_color(rgb(0x37352f))
                             .flex_shrink_0()
-                            .child(if self.ocr {
-                                crate::i18n::media::OCR_TITLE.get()
-                            } else {
-                                crate::i18n::media::TRANSLATE_TITLE.get()
-                            }),
+                            .child(crate::i18n::media::TRANSLATE_TITLE.get()),
                     )
-                    .when(!self.ocr, |s| s.child(
+                    .child(
                         div()
                             .px(SPACING.inset_compact)
                             .py(SPACING.inline_tight)
@@ -359,82 +310,37 @@ impl TranslatePopover {
                             .text_color(rgb(0x787774))
                             .truncate()
                             .child(lang_badge),
-                    )),
-            )
-            .child(
+                    ),
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .flex_shrink_0()
-                    .when(!self.ocr, |s| s.children(target_pills)
+                    .children(target_pills)
                     .child(
                         div()
                             .w(px(1.))
                             .h(px(14.))
                             .mx(SPACING.inline_tight)
                             .bg(gpui_kit::rgb(crate::theme::palette().divider)),
-                    ))
-                    .when(!self.ocr || !self.translated_text.is_empty(), |s| s.child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-copy")))
-                            .w(px(24.))
-                            .h(px(24.))
-                            .rounded(RADIUS.chip)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(if self.copied {
-                                rgb(0x1677ff)
-                            } else {
-                                rgb(0x5b5b58)
-                            })
-                            .hover(|s| s.bg(rgb(0xf2f3f5)))
-                            .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                            .folio_tooltip(
-                                "translate-popover",
-                                if self.ocr && self.copied {
-                                    crate::i18n::common::COPIED.get()
-                                } else if self.copied {
+                    )
+                    .child(
+                        result_popover::button(
+                                SharedString::from(format!("{id_prefix}-copy")),
+                                if self.copied { IconName::Check } else { IconName::Copy },
+                                if self.copied {
                                     crate::i18n::media::TRANSLATE_COPIED.get()
-                                } else if self.ocr {
-                                    crate::i18n::common::COPY.get()
                                 } else {
                                     crate::i18n::media::TRANSLATE_COPY.get()
                                 },
                             )
-                            .child(
-                                crate::ui::icon(if self.copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                })
-                                .w(px(13.))
-                                .h(px(13.)),
-                            )
+                            .when(self.copied, |s| s.text_color(rgb(0x1677ff)))
                             .on_click(cx.listener(move |owner, _, _, cx| {
                                 Self::copy_result(owner, cx, get_mut);
                             })),
-                    ))
+                    )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-close")))
-                            .w(px(24.))
-                            .h(px(24.))
-                            .rounded(RADIUS.chip)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(rgb(0x5b5b58))
-                            .hover(|s| s.bg(rgb(0xf2f3f5)))
-                            .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                            .folio_tooltip(
-                                "translate-popover",
+                        result_popover::button(
+                                SharedString::from(format!("{id_prefix}-close")),
+                                IconName::Close,
                                 crate::i18n::media::TRANSLATE_CLOSE_ESC.get(),
                             )
-                            .child(crate::ui::icon(IconName::Close).w(px(13.)).h(px(13.)))
                             .on_click(cx.listener(move |owner, _, _, cx| {
                                 get_mut(owner).dismiss();
                                 cx.notify();
@@ -473,29 +379,17 @@ impl TranslatePopover {
                     .child(crate::ui::scrollbar_vertical_popover(&source_scroll)),
             );
 
-        let body = div()
-            .relative()
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id_prefix}-body")))
-                    .max_h(px(260.))
-                    .overflow_y_scroll()
-                    .track_scroll(&body_scroll)
-                    .pr(px(16.))
-                    .flex()
-                    .flex_col()
-            .gap(SPACING.inline)
+        let body = result_popover::body(
+            SharedString::from(format!("{id_prefix}-body")),
+            &body_scroll,
+            div()
             .when(self.loading, |box_| {
                 box_.child(
                     div()
                         .py(SPACING.stack_tight)
                         .text_size(px(base_size))
                         .text_color(rgb(0x787774))
-                        .child(if self.ocr {
-                            crate::i18n::media::OCR_LOADING.get()
-                        } else {
-                            crate::i18n::media::TRANSLATE_LOADING.get()
-                        }),
+                        .child(crate::i18n::media::TRANSLATE_LOADING.get()),
                 )
             })
             .when(!self.loading && self.error.is_some(), |box_| {
@@ -513,7 +407,7 @@ impl TranslatePopover {
                                 .text_color(rgb(0xd93025))
                                 .child(err),
                         )
-                        .when(!self.ocr, |s| s.child(
+                        .child(
                             div().flex().child(
                                 crate::ui::button_secondary(
                                     SharedString::from(format!("{id_prefix}-retry")),
@@ -523,13 +417,10 @@ impl TranslatePopover {
                                     Self::run_request(owner, cx, get_mut);
                                 })),
                             ),
-                        )),
+                        ),
                 )
             })
                     .when(!self.loading && self.error.is_none(), |box_| {
-                        if self.ocr && self.translated_text.trim().is_empty() {
-                            return box_.child(crate::i18n::media::OCR_EMPTY.get());
-                        }
                         let req_id = self.request_id;
                 let target_lang = self.target_lang;
                 box_.child(
@@ -584,68 +475,19 @@ impl TranslatePopover {
                     )
                 })
             })
-        )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(crate::ui::scrollbar_vertical_popover(&body_scroll)),
-            );
+        );
 
-        let card = div()
-            .id(SharedString::from(format!("{id_prefix}-card")))
-            .w(px(POPOVER_WIDTH))
-            .max_h(px(420.))
-            .p(SPACING.inset)
-            .rounded(RADIUS.card)
-            .bg(rgb(0xffffff))
-            .border_1()
-            .border_color(rgb(0xe2e4e8))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(SPACING.inline)
+        let card = result_popover::card(id_prefix)
             .when_some(explicit_font, |s, f| s.font_family(f))
             .text_size(px(base_size))
-            .occlude()
             .on_hover(cx.listener(move |owner, hovered: &bool, _, _| {
                 get_mut(owner).hovered = *hovered;
             }))
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(header)
-            .when(!self.ocr, |s| s.child(source_box))
+            .child(source_box)
             .child(body);
 
-        let animated = crate::ui::popover_enter(
-            card,
-            SharedString::from(format!("{id_prefix}-pop")),
-            crate::ui::PopoverDirection::Down,
-        );
-        let host = match (self.anchor, pane_size) {
-            (Some(anchor), Some(size)) => {
-                let max_x = (size.width - px(POPOVER_WIDTH + 16.0)).max(px(16.0));
-                let max_y = (size.height - px(280.0)).max(px(16.0));
-                div()
-                    .absolute()
-                    .left(anchor.x.clamp(px(16.0), max_x))
-                    .top(anchor.y.clamp(px(16.0), max_y))
-                    .child(animated)
-                    .into_any_element()
-            }
-            // Without pane geometry, the caller supplies a window-space anchor.
-            (Some(anchor), None) => anchored()
-                .position(anchor + point(px(8.), px(8.)))
-                .child(animated)
-                .into_any_element(),
-            (None, _) => div()
-                .absolute()
-                .top(px(44.))
-                .right(px(20.))
-                .child(animated)
-                .into_any_element(),
-        };
-
-        Some(deferred(host).with_priority(2).into_any_element())
+        Some(result_popover::place(id_prefix, card, self.anchor, pane_size))
     }
 }
 

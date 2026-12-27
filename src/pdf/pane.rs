@@ -4,6 +4,7 @@
 use crate::{
     annotations::{self, AnnotationItem, AnnotationRect, HIGHLIGHT_COLORS},
     math::{MathDisplaySize, MathReady, MathRenderer},
+    ocr::{OcrEvent, OcrPopover},
     ui::{self, FolioTooltipExt as _},
 };
 use gpui::{MouseButton, Subscription};
@@ -58,6 +59,7 @@ pub struct PdfPane {
     pending_jump_page: Option<usize>,
     pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
+    ocr: Option<Entity<OcrPopover>>,
     _math: Entity<MathRenderer>,
     md_extensions: MarkdownExtensions,
     _subscriptions: Vec<Subscription>,
@@ -130,6 +132,17 @@ fn pdf_strings() -> PdfStrings {
 }
 
 impl PdfPane {
+    fn dismiss_selection_result(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ocr.take().is_none() && !self.translate.is_open() {
+            return false;
+        }
+        if self.translate.is_open() {
+            self.translate.dismiss();
+        }
+        cx.notify();
+        true
+    }
+
     pub fn path(&self) -> &std::path::Path { &self.path }
 
     pub(crate) fn set_questions(&mut self, questions: std::rc::Rc<Vec<crate::ai::Question>>, cx: &mut Context<Self>) {
@@ -299,6 +312,7 @@ impl PdfPane {
             pending_jump_page: None,
             pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
+            ocr: None,
             _math: math,
             md_extensions,
             _subscriptions: vec![sub, drawer_sub, math_sub],
@@ -521,11 +535,19 @@ impl PdfPane {
                         stride,
                     })
                 });
-                crate::translate::TranslatePopover::open_ocr(
-                    self, task, *anchor, cx, |this| &mut this.translate,
-                );
+                self.translate.dismiss();
+                let popover = cx.new(|cx| OcrPopover::new(*anchor, task, cx));
+                cx.subscribe(&popover, |this, _, event: &OcrEvent, cx| {
+                    match event {
+                        OcrEvent::Dismiss => this.ocr = None,
+                    }
+                    cx.notify();
+                }).detach();
+                self.ocr = Some(popover);
+                cx.notify();
             }
             PdfEvent::TranslateSelection { text, anchor } => {
+                self.ocr = None;
                 crate::translate::TranslatePopover::open_and_translate(
                     self,
                     text.clone(),
@@ -947,6 +969,7 @@ impl PdfPane {
             self.new_note = None;
             self.editing_drawer_annotation_id = None;
             self.translate.dismiss();
+            self.ocr = None;
             self.view_subscription = None;
             if let Some(view) = self.view.take() {
                 view.update(cx, |view, cx| view.release(window, cx));
@@ -1628,6 +1651,7 @@ impl Render for PdfPane {
                     .h_full()
                     .when_some(self.view.clone(), |area, view| area.child(view))
                     .children(self.render_active_annotation_popover(window, cx))
+                    .children(self.ocr.clone())
                     .children(self.translate.render(
                         "pdf-translate",
                         None,
@@ -1654,19 +1678,13 @@ impl Render for PdfPane {
                 if this.active_annotation.is_some() {
                     this.close_inline_mark(cx);
                 }
-                if this.translate.is_open() {
-                    this.translate.dismiss();
-                    cx.notify();
-                }
+                this.dismiss_selection_result(cx);
             }))
             .on_scroll(cx.listener(|this, _, _, cx| {
                 if this.active_annotation.is_some() && !this.editing_note {
                     this.close_inline_mark(cx);
                 }
-                if this.translate.is_open() {
-                    this.translate.dismiss();
-                    cx.notify();
-                }
+                this.dismiss_selection_result(cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -1676,10 +1694,8 @@ impl Render for PdfPane {
                         cx.stop_propagation();
                         return;
                     }
-                    if this.translate.is_open() {
-                        this.translate.dismiss();
+                    if this.dismiss_selection_result(cx) {
                         cx.stop_propagation();
-                        cx.notify();
                         return;
                     }
                 }

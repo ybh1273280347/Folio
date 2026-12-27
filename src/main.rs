@@ -22,6 +22,7 @@ mod math;
 mod math_layout;
 mod mermaid;
 mod model;
+mod ocr;
 mod pdf;
 mod preferences;
 mod rag;

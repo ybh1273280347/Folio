@@ -11,6 +11,7 @@ mod input;
 pub(crate) mod loading;
 mod menu;
 mod overlay;
+pub(crate) mod result_popover;
 mod surface;
 
 pub use approval::*;
