@@ -3,6 +3,9 @@ use std::path::Path;
 
 // Translate popover (src/translate.rs)
 pub const TRANSLATE_TITLE: BiText = BiText::new("翻译", "Translate");
+pub const OCR_TITLE: BiText = BiText::new("识别文字", "Recognize text");
+pub const OCR_LOADING: BiText = BiText::new("正在识别文字…", "Recognizing text…");
+pub const OCR_EMPTY: BiText = BiText::new("未识别到文字", "No text detected");
 pub const TRANSLATE_LOADING: BiText = BiText::new("正在翻译…", "Translating…");
 pub const TRANSLATE_COPIED: BiText = BiText::new("已复制译文", "Translation copied");
 pub const TRANSLATE_COPY: BiText = BiText::new("复制译文", "Copy translation");

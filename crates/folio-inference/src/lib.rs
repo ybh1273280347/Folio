@@ -1,4 +1,7 @@
-//! Shared Qwen3 input encoding and native Windows CUDA inference.
+//! Shared Qwen3 input encoding, CUDA inference and local image OCR.
+
+#[cfg(feature = "ocr")]
+pub mod ocr;
 
 #[cfg(windows)]
 pub mod cuda_engine;

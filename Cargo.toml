@@ -26,7 +26,7 @@ gpui-webview = "1.0.0"
 raw-window-handle = "0.6"
 wry = "0.57.3"
 folio-canvas = { path = "crates/folio-canvas" }
-folio-inference = { path = "crates/folio-inference" }
+folio-inference = { path = "crates/folio-inference", features = ["ocr"] }
 folio-latex-core = { path = "crates/folio-latex-core" }
 lsp-types = "0.97.0"
 folio-markdown-editor = { path = "crates/folio-markdown-editor", default-features = false }

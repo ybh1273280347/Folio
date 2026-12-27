@@ -93,6 +93,7 @@ fn pdf_strings() -> PdfStrings {
         add_note: PDF_ADD_NOTE.get(),
         copy: PDF_COPY.get(),
         translate: TRANSLATE_TITLE.get(),
+        recognize: OCR_TITLE.get(),
         ask_ai: PDF_ASK_AI.get(),
         send_to_canvas: PDF_SEND_TO_CANVAS.get(),
         add_bookmark: PDF_ADD_BOOKMARK.get(),
@@ -499,6 +500,30 @@ impl PdfPane {
                     cx.notify();
                 }
                 self.sync_highlights(cx);
+            }
+            PdfEvent::RecognizeSelection { image, region, anchor } => {
+                let image = image.clone();
+                let region = *region;
+                let task = cx.background_executor().spawn(async move {
+                    use folio_inference::ocr::{self, BgraView};
+                    // Read only the page bitmap, before selection and annotation overlays.
+                    let size = image.size(0);
+                    let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+                    let x = (region.x * w).floor() as usize;
+                    let y = (region.y * h).floor() as usize;
+                    let right = ((region.x + region.w) * w).ceil().min(w) as usize;
+                    let bottom = ((region.y + region.h) * h).ceil().min(h) as usize;
+                    let stride = w as usize * 4;
+                    ocr::recognize(BgraView {
+                        data: &image.as_bytes(0).unwrap()[y * stride + x * 4..],
+                        width: right - x,
+                        height: bottom - y,
+                        stride,
+                    })
+                });
+                crate::translate::TranslatePopover::open_ocr(
+                    self, task, *anchor, cx, |this| &mut this.translate,
+                );
             }
             PdfEvent::TranslateSelection { text, anchor } => {
                 crate::translate::TranslatePopover::open_and_translate(

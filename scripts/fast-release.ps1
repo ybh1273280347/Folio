@@ -13,6 +13,7 @@ try {
         -C lto=off -C "link-arg=-B$bin/" -C link-arg=-fuse-ld=lld
 
     $out = 'target/fast-release'
+    & "$PSScriptRoot/stage-ocr.ps1" -OutputDirectory $out
     $loader = Get-ChildItem "$out/build/webview2-com-sys*" -Filter WebView2Loader.dll -Recurse |
         Where-Object { $_.Directory.Name -eq 'x64' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1

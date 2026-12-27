@@ -419,7 +419,13 @@ impl Render for PdfView {
                     if !is_dragging && !rects.is_empty() {
                         let min_x = rects.iter().map(|r| r.x).fold(1.0_f32, f32::min);
                         let min_y = rects.iter().map(|r| r.y).fold(1.0_f32, f32::min);
-                        let est_pill_w = if has_text { 210.0 } else { 100.0 };
+                        let ocr_image = self.pages[i].image.clone().filter(|_| {
+                            is_box && box_rect.w > 0.0 && box_rect.h > 0.0
+                        });
+                        let mut est_pill_w = if has_text { 210.0 } else { 100.0 };
+                        if ocr_image.is_some() {
+                            est_pill_w += 32.0;
+                        }
                         let pill_left =
                             (min_x * page_width).clamp(8.0, (page_width - est_pill_w).max(8.0));
                         let pill_top = if min_y * disp_h > 46.0 {
@@ -509,6 +515,27 @@ impl Render for PdfView {
                                         );
                                     })),
                             )
+                            .when_some(ocr_image, |pill, image| {
+                                pill.child(
+                                    pill_btn(SharedString::from(format!("pdf-sel-ocr-{i}")), false)
+                                        .child(
+                                            Icon::default()
+                                                .data(include_bytes!("../assets/scan-text.svg"))
+                                                .size(px(14.0)),
+                                        )
+                                        .folio_tooltip("pdf-selection", self.tip_text(self.strings.recognize))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.emit(PdfEvent::RecognizeSelection {
+                                                image: image.clone(),
+                                                region: box_rect,
+                                                anchor: window.mouse_position(),
+                                            });
+                                            this.text_sel = None;
+                                            this.palette_open = false;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .when(has_text, |pill| {
                                 pill.child(
                                     pill_btn(
