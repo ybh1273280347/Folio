@@ -21,6 +21,11 @@ flowchart LR
     Workspace --> Graph["graph · 项目取数与图谱窗格"]
     Tools --> Graph
     Graph --> Engine["folio-graph · 快照、过滤、布局和查询"]
+    Workspace --> Database["database · 视图、查询与属性存储"]
+    Tools --> Database
+    Database --> Properties["folio-properties · 属性契约与 YAML 操作"]
+    Panels --> Properties
+    Tools --> Properties
 ```
 
 | 需求 | 从哪里进入 | 该模块负责什么 |
@@ -49,7 +54,11 @@ flowchart LR
 
 ## 依赖方向
 
-拆分进度、阶段验收和后续入口见[三阶段 crate 拆分与交接](docs/CRATE_EXTRACTION_PLAN.md)。
+拆分记录和阶段验收见[三阶段 crate 拆分与交接](docs/CRATE_EXTRACTION_PLAN.md)。
+
+- [folio-properties](crates/folio-properties/src/lib.rs) 仅依赖 serde 和 serde_json。Markdown 属性区、数据库、Workspace 和 AI 工具直接使用同一套 `PropertySchema`、`PropertyType`、`SelectOption` 和值类型。[YAML 模块](crates/folio-properties/src/yaml.rs) 只处理 YAML 内容与换行约定，负责解析、局部写入和类型转换。日期选择器和属性控件留在应用。
+- [Markdown 同步](src/markdown/frontmatter/sync.rs) 通过编辑器唯一的 [split_frontmatter](crates/folio-markdown-editor/src/import.rs) 取得围栏、YAML 和正文，负责保留 BOM、拼接文档及合并标签增量。数据库扫描通过此入口读取整篇 Markdown 的属性。标签名称匹配、去重与分配仍由应用处理，无法安全识别的 tags 不自动覆盖。
+- `FrontMatterValue` 表示 YAML 的文本、布尔、列表和原始结构。`CellValue` 表示可持久化和查询的单元格。扫描跳过 tags、原始结构与空值，保留未经 schema 转换的标量。查询和 AI 行输出通过 `DocumentRow::cell_value` 应用列类型，非法数字保留为文本。主动改列类型时，YAML 转换仍按原规则清空不匹配的数字或日期。AI 的 JSON 参数与结果映射只在 [workspace/tools/database.rs](src/workspace/tools/database.rs) 处理。
 
 - 应用和 [folio-canvas](crates/folio-canvas/src/assets.rs) 直接使用 folio-svg。调用方指定缩放和尺寸限制，画布资源、导出和 LaTeX 插图预览保留各自的策略。PNG 编码使用原始 Pixmap，GPUI 图像使用预乘 BGRA。矢量 PDF 直接使用解析树。
 
@@ -74,7 +83,9 @@ flowchart LR
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
-| 文档数据库与属性 | `.base` 视图定义以纯文本 JSON 保存于原路径，打开时走 `DocumentBuffer`。项目属性的类型和选项由 `project_property_schemas` 维护。Markdown 属性来自正文 YAML Frontmatter，`document_properties_cache` 缓存磁盘解析结果。PDF、Canvas 等非 Markdown 属性存于 `document_custom_properties`，项目与独立文件使用各自的元数据库。文件移入回收站后以条目 ID 关联，恢复时迁回目标路径，彻底删除时一并清理。 |
+| 视图与属性定义 | `.base` 视图定义以纯文本 JSON 保存于原路径，打开时走 `DocumentBuffer`。项目类型和选项以 `project_property_schemas` 为准。[Workspace](src/workspace/database.rs) 只从已有 `.base` 补入项目表中缺少的定义。 |
+| Markdown 属性与草稿 | 属性值来自正文 YAML。打开文档的写入走共享草稿，冲突或删除时拒绝数据库写回。关闭文档按磁盘版本保存。[扫描](src/database/store.rs) 优先读取有效草稿，只把磁盘解析结果写入 `document_properties_cache`。标签操作合并到 Markdown，正文中的 tags 经 [标签同步](src/workspace/tags/actions.rs) 更新 SQLite 分配。 |
+| 非 Markdown 属性与路径 | PDF、Canvas 等的属性值由 `document_custom_properties` 维护，项目与独立文件使用各自的元数据库。改名或移动由文档生命周期调用存储事务迁移路径。回收时属性与条目 ID 关联，恢复时迁回目标路径，彻底删除时清理该条目。 |
 | 元数据库与知识索引 | [storage](src/storage.rs) 定义项目与独立文件的元数据库位置，表结构由各功能模块维护。[项目索引模块](src/rag/project_index.rs) 将 PDF OCR 提醒的忽略记录保存在项目元数据库。[RagStore](crates/folio-rag/src/store.rs) 定义另一个可重建的 `.folio/rag.sqlite3`，供知识库、AI 查询和回收站共用。 |
 | AI 会话 | Pi JSONL 保存对话和会话名称。Folio 的 `ai-tabs.json` 与 `ai-session-metadata.json` 保存标签、置顶和标题来源等应用状态。面板切换只改变交互视图，运行中任务仍由原会话承接。 |
 | 构建产物、预览和缓存 | 成功的编译或导出发布 PDF，前台预览跟随成功结果。失败时保留上一份有效预览。PDF 页图、图表光栅图、导出布局和文件树索引可从源内容重建。 |
@@ -128,6 +139,8 @@ cargo check --locked --bin folio-gpui-prototype
 cargo test --locked --test architecture_boundaries
 
 # 按改动选择对应的行为用例
+cargo test --locked -p folio-properties --lib
+cargo test --locked --bin folio-gpui-prototype -- markdown::frontmatter:: database::
 cargo test --locked -p folio-graph --lib
 cargo test --locked --bin folio-gpui-prototype graph::
 node --test resources/pi-host/test/graph-tools.test.mjs
