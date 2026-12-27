@@ -9,7 +9,9 @@ pub(crate) const PATCH_SIZE: usize = 16;
 pub(crate) const SPATIAL_MERGE: usize = 2;
 pub(crate) const ALIGN_SIZE: usize = PATCH_SIZE * SPATIAL_MERGE; // 32
 pub(crate) const MIN_PIXELS: usize = 262_144;
-pub(crate) const MAX_PIXELS: usize = 4_194_304;
+// Resize to the actual ViT workspace budget before packing patches.
+pub(crate) const MAX_VIS_PATCHES: usize = 6144;
+const MAX_PIXELS: usize = MAX_VIS_PATCHES * PATCH_SIZE * PATCH_SIZE;
 pub(crate) const VIS_HIDDEN: usize = 1152;
 pub(crate) const VIS_POS_GRID: usize = 128; // 128 * 128 = 16384
 
@@ -138,9 +140,13 @@ pub(crate) fn preprocess_patches(image: BgraView<'_>) -> Result<(usize, usize, V
     if image.width == 0 || image.height == 0 {
         return Err("图像尺寸无效".to_owned());
     }
+    let row_bytes = image.width.checked_mul(4).ok_or("图像宽度溢出")?;
+    if image.stride < row_bytes {
+        return Err("图像步幅不足".to_owned());
+    }
     let min_bytes = (image.height - 1)
         .checked_mul(image.stride)
-        .and_then(|v| v.checked_add(image.width * 4))
+        .and_then(|v| v.checked_add(row_bytes))
         .ok_or_else(|| "图像步幅溢出".to_owned())?;
     if image.data.len() < min_bytes {
         return Err("图像缓冲区不足".to_owned());
@@ -317,6 +323,11 @@ impl Gpt2ByteDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fits_full_hd_crop_in_vit_workspace() {
+        assert_eq!(calc_target_size(1920, 1080), (1664, 928));
+    }
 
     #[test]
     fn target_sizes_match_llama_server_benchmark() {

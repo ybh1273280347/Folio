@@ -39,7 +39,7 @@ fn match_empty_caption(s: &str) -> Option<usize> {
     let rest = &s[open_end + 1..];
     let ws_len = rest.len() - rest.trim_start().len();
     let after_ws = &rest[ws_len..];
-    if after_ws.len() >= 10 && after_ws[..10].eq_ignore_ascii_case("</caption>") {
+    if after_ws.get(..10)?.eq_ignore_ascii_case("</caption>") {
         Some(open_end + 1 + ws_len + 10)
     } else {
         None
@@ -53,7 +53,13 @@ fn convert_simple_html_tables(s: &str) -> String {
         out.push_str(&s[cursor..tbl_start]);
         let table_html = &s[tbl_start..tbl_end];
         if let Some(md) = try_table_to_markdown(table_html) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str("\n\n");
+            }
             out.push_str(&md);
+            if tbl_end < s.len() && !s[tbl_end..].starts_with(['\r', '\n']) {
+                out.push_str("\n\n");
+            }
         } else {
             out.push_str(table_html);
         }
@@ -128,6 +134,11 @@ fn try_table_to_markdown(html: &str) -> Option<String> {
     }
 
     let mut md = String::new();
+    if lower.contains("<caption") {
+        let (start, end, _) = find_tag_inner(html, &lower, 0, "caption")?;
+        md.push_str(html[start..end].trim());
+        md.push_str("\n\n");
+    }
     for (r_idx, row) in rows.iter().enumerate() {
         md.push('|');
         for c in 0..cols {
@@ -171,22 +182,27 @@ fn find_tag_inner(html: &str, lower: &str, from: usize, tag: &str) -> Option<(us
 
 fn clean_cell(raw: &str) -> String {
     let mut text = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    let mut tag_buf = String::new();
-    for ch in raw.chars() {
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
         match ch {
             '<' => {
-                in_tag = true;
-                tag_buf.clear();
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                let t = tag_buf.trim().to_ascii_lowercase();
-                if t == "br" || t == "br/" || t == "br /" {
+                let Some((tag, rest)) = chars.as_str().split_once('>') else {
+                    text.push('<');
+                    continue;
+                };
+                let name = tag.trim_end_matches('/').trim_end();
+                let element = name.split_once(' ').map_or(name, |(key, _)| key);
+                if name.eq_ignore_ascii_case("br") {
                     text.push(' ');
+                    chars = rest.chars();
+                } else if !tag.contains('<')
+                    && (tag.starts_with('/') || rest.contains(&format!("</{element}>")))
+                {
+                    chars = rest.chars();
+                } else {
+                    text.push('<');
                 }
             }
-            _ if in_tag => tag_buf.push(ch),
             '\r' | '\n' => text.push(' '),
             '|' => text.push_str("\\|"),
             _ => text.push(ch),
@@ -219,10 +235,25 @@ mod tests {
     }
 
     #[test]
+    fn keeps_multibyte_caption_and_separates_table_from_prose() {
+        let input = "前文<table><caption>模型精度</caption><tr><th>指标</th></tr></table>后文";
+        assert_eq!(
+            format_ocr_output(input),
+            "前文\n\n模型精度\n\n| 指标 |\n| --- |\n\n后文"
+        );
+    }
+
+    #[test]
     fn preserves_merged_cell_html_table() {
         let input = "<table><tr><td rowspan=\"2\">数据集</td><td colspan=\"2\">精度</td></tr><tr><td>FP16</td><td>Q8_0</td></tr></table>";
         let got = format_ocr_output(input);
         assert_eq!(got, input);
+    }
+
+    #[test]
+    fn keeps_inequalities_next_to_inline_markup() {
+        let input = "<table><tr><td>x < 2<br>p<0.05</td></tr></table>";
+        assert_eq!(format_ocr_output(input), "| x < 2 p<0.05 |\n| --- |");
     }
 
     #[test]

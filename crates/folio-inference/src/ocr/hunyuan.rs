@@ -7,7 +7,7 @@
 use super::{
     BgraView,
     hunyuan_preproc::{
-        Gpt2ByteDecoder, PREFIX_TOKENS, STOP_TOKENS, SUFFIX_TOKENS, VIS_HIDDEN, VIS_POS_GRID,
+        Gpt2ByteDecoder, MAX_VIS_PATCHES, PREFIX_TOKENS, STOP_TOKENS, SUFFIX_TOKENS, VIS_HIDDEN, VIS_POS_GRID,
         interpolate_pos_embd, preprocess_patches,
     },
     hunyuan_ptx::build_hunyuan_ptx,
@@ -42,7 +42,6 @@ const DEC_EPS: f32 = 1e-5;
 const DEC_ROPE_BASE_RAW: f64 = 10_000.0;
 const DEC_ROPE_ALPHA: f64 = 1_000.0;
 
-const MAX_VIS_PATCHES: usize = 6144; // up to 1.57M pixels (e.g. 1536x1024)
 const MAX_MERGED_TOKS: usize = 1664; // (ow+1)*oh + 2
 const MAX_SEQ_LEN: usize = 2560;
 const MAX_GEN_TOKENS: usize = 1024;
@@ -69,6 +68,7 @@ unsafe extern "system" {
 
 struct CudaApi {
     lib: *mut c_void,
+    ctx: CuContext,
     cu_init: unsafe extern "system" fn(c_uint) -> CuResult,
     cu_device_get: unsafe extern "system" fn(*mut CuDevice, c_int) -> CuResult,
     cu_device_get_attribute: unsafe extern "system" fn(*mut c_int, c_int, CuDevice) -> CuResult,
@@ -109,7 +109,13 @@ unsafe impl Send for CudaApi {}
 
 impl Drop for CudaApi {
     fn drop(&mut self) {
-        unsafe { FreeLibrary(self.lib) };
+        unsafe {
+            // Also release partial allocations when engine construction fails.
+            if !self.ctx.is_null() {
+                (self.cu_ctx_destroy)(self.ctx);
+            }
+            FreeLibrary(self.lib);
+        }
     }
 }
 
@@ -133,6 +139,7 @@ impl CudaApi {
         }
         Ok(Self {
             lib,
+            ctx: std::ptr::null_mut(),
             cu_init: sym!("cuInit"),
             cu_device_get: sym!("cuDeviceGet"),
             cu_device_get_attribute: sym!("cuDeviceGetAttribute"),
@@ -341,7 +348,6 @@ struct Workspace {
 
 struct HunyuanEngine {
     api: CudaApi,
-    ctx: CuContext,
     _module: CuModule,
     k: Kernels,
     ws: Workspace,
@@ -377,13 +383,10 @@ unsafe impl Send for HunyuanEngine {}
 impl Drop for HunyuanEngine {
     fn drop(&mut self) {
         unsafe {
-            let _ = (self.api.cu_ctx_set_current)(self.ctx);
+            let _ = (self.api.cu_ctx_set_current)(self.api.ctx);
         }
         self.api.free(self.d_weights);
         self.api.free(self.ws.d_slab);
-        unsafe {
-            let _ = (self.api.cu_ctx_destroy)(self.ctx);
-        }
     }
 }
 
@@ -470,11 +473,17 @@ fn open_gguf(path: &Path, load_tokens: bool) -> Result<GgufFile, String> {
         let vtype = read_u32(&mut r)?;
         if key == "general.alignment" && vtype == 4 {
             alignment = read_u32(&mut r)? as u64;
+            if alignment == 0 {
+                return Err("GGUF alignment 不能为零".to_owned());
+            }
         } else if load_tokens && key == "tokenizer.ggml.tokens" && vtype == 9 {
             let et = read_u32(&mut r)?;
             let count = read_u64(&mut r)? as usize;
             if et != 8 {
                 return Err("tokenizer.ggml.tokens 不是字符串数组".to_owned());
+            }
+            if count != DEC_VOCAB {
+                return Err(format!("词表大小不匹配: {count}"));
             }
             tokens.reserve(count);
             for _ in 0..count {
@@ -588,7 +597,7 @@ impl HunyuanEngine {
             return Err(format!("词表大小不匹配: {}", text_gguf.tokens.len()));
         }
 
-        let api = CudaApi::load()?;
+        let mut api = CudaApi::load()?;
         CudaApi::check(unsafe { (api.cu_init)(0) }, "cuInit")?;
         let mut dev: CuDevice = 0;
         CudaApi::check(unsafe { (api.cu_device_get)(&mut dev, 0) }, "cuDeviceGet")?;
@@ -602,6 +611,7 @@ impl HunyuanEngine {
         }
         let mut ctx: CuContext = std::ptr::null_mut();
         CudaApi::check(unsafe { (api.cu_ctx_create)(&mut ctx, 0, dev) }, "cuCtxCreate")?;
+        api.ctx = ctx;
 
         let ptx_src = CString::new(build_hunyuan_ptx()).map_err(|e| e.to_string())?;
         let mut err_buf = vec![0u8; 16 * 1024];
@@ -624,9 +634,6 @@ impl HunyuanEngine {
             let log = CStr::from_bytes_until_nul(&err_buf)
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            unsafe {
-                let _ = (api.cu_ctx_destroy)(ctx);
-            }
             return Err(format!("HunyuanOCR PTX JIT 失败 ({res}): {log}"));
         }
 
@@ -963,7 +970,6 @@ impl HunyuanEngine {
 
         Ok(Self {
             api,
-            ctx,
             _module: module,
             k,
             ws,
@@ -1226,7 +1232,7 @@ impl HunyuanEngine {
 
     fn recognize_timed(&mut self, image: BgraView<'_>) -> Result<(String, [f64; 4]), String> {
         unsafe {
-            CudaApi::check((self.api.cu_ctx_set_current)(self.ctx), "cuCtxSetCurrent")?;
+            CudaApi::check((self.api.cu_ctx_set_current)(self.api.ctx), "cuCtxSetCurrent")?;
         }
         self.last_used = Instant::now();
         let t_pre0 = Instant::now();
