@@ -28,6 +28,7 @@ pub struct OcrPopover {
     extensions: MarkdownExtensions,
     markdown: SharedString,
     show_source: bool,
+    hovered: bool,
     scroll: ScrollHandle,
     copied: bool,
     _recognition: Task<()>,
@@ -76,11 +77,16 @@ impl OcrPopover {
             extensions,
             markdown: SharedString::default(),
             show_source: false,
+            hovered: false,
             scroll: ScrollHandle::new(),
             copied: false,
             _recognition: recognition,
             copy_feedback: Task::ready(()),
         }
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
     }
 }
 
@@ -179,7 +185,7 @@ impl Render for OcrPopover {
         );
         let card = result_popover::card("ocr")
             .w(px(432.).min(window.viewport_size().width - px(16.)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| this.hovered = *hovered))
             .child(header)
             .child(result_popover::body("ocr-body", &self.scroll, content));
         result_popover::place("ocr", card, Some(self.anchor), None)

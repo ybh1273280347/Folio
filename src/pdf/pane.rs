@@ -1685,7 +1685,10 @@ impl Render for PdfPane {
             .child(div().flex_1().min_w_0().h_full().child(viewer));
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.translate.is_hovered() {
+                // Let presses inside result cards bubble to GPUI's text selection layer.
+                if this.translate.is_hovered()
+                    || this.ocr.as_ref().is_some_and(|ocr| ocr.read(cx).is_hovered())
+                {
                     return;
                 }
                 if this.active_annotation.is_some() {
