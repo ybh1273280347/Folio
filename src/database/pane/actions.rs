@@ -9,9 +9,10 @@ use gpui_kit::*;
 use super::{
     ActiveDropdown, ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem, PaneMode,
 };
+use folio_properties::{CellValue, PropertyType, format_number};
 use crate::{
     database::{
-        model::{self, BuiltInColumn, CellValue, ColumnKey, PropertyType},
+        model::{self, BuiltInColumn, ColumnKey},
         query::{self, ColumnQuickFilter, default_properties_for_new_row, execute_query},
     },
     i18n::database as i18n_db,
@@ -287,8 +288,8 @@ impl DatabasePane {
         });
         let (min_val, max_val) = match self.quick_filters.get(&col) {
             Some(ColumnQuickFilter::NumberRange { min, max, .. }) => (
-                min.map(model::format_number).unwrap_or_default(),
-                max.map(model::format_number).unwrap_or_default(),
+                min.map(format_number).unwrap_or_default(),
+                max.map(format_number).unwrap_or_default(),
             ),
             _ => (String::new(), String::new()),
         };

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use markdown_editor::split_frontmatter;
 
 use super::yaml::{
-    FrontMatterEntry, FrontMatterValue, format_yaml_scalar, parse_entries, remove_key_in_yaml,
+    FrontMatterEntry, format_yaml_scalar, parse_entries, remove_key_in_yaml,
     set_list_in_yaml, set_text_value_in_yaml, toggle_bool_in_yaml, yaml_line_ending,
 };
 #[cfg(test)]
@@ -14,7 +14,8 @@ use super::yaml::{
     convert_field_type_in_yaml, rename_key_in_yaml,
 };
 #[cfg(test)]
-use crate::database::model::PropertyType;
+use folio_properties::PropertyType;
+use folio_properties::FrontMatterValue;
 
 pub(crate) fn extract_tags(source: &str) -> Option<Vec<String>> {
     let header = split_frontmatter(source)?;

@@ -9,4 +9,3 @@ pub(crate) use sync::{
     remove_property_in_markdown, set_property_in_markdown, update_tags_in_markdown,
 };
 pub(crate) use ui::{PropertySchemaBridge, TagColorLookup, TagPicker, render_preview};
-pub(crate) use yaml::FrontMatterValue;

@@ -9,13 +9,14 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use folio_properties::{CellValue, FrontMatterValue, PropertySchema};
 use super::model::{
-    BaseDocument, CellValue, DocumentRow, PropertySchema, folder_from_rel_path,
+    BaseDocument, DocumentRow, folder_from_rel_path,
     title_from_rel_path,
 };
 use crate::{
     files::{self, FileKind, ProjectFile},
-    markdown::frontmatter::{FrontMatterValue, extract_properties},
+    markdown::frontmatter::extract_properties,
     storage::{metadata_has_table, open_metadata_index, project_metadata_path},
     tags::Snapshot as TagSnapshot,
 };
@@ -80,7 +81,7 @@ fn properties_from_markdown_text(text: &str) -> BTreeMap<String, CellValue> {
         if matches!(entry.value, FrontMatterValue::Raw(_)) {
             continue;
         }
-        let cell = CellValue::from_frontmatter(&entry.value, None);
+        let cell = CellValue::from_frontmatter(&entry.value);
         if !cell.is_empty() {
             map.insert(entry.key, cell);
         }
@@ -636,7 +637,7 @@ mod tests {
         assert_eq!(loaded.source.file_kinds, vec!["pdf".to_owned()]);
 
         // Project property schema round-trip.
-        let mut status_schema = PropertySchema::new("status", super::super::model::PropertyType::Select);
+        let mut status_schema = PropertySchema::new("status", folio_properties::PropertyType::Select);
         status_schema.ensure_option("待读");
         status_schema.ensure_option("已读");
         upsert_project_schemas_with_db(&db, &[status_schema.clone()]).unwrap();

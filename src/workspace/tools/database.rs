@@ -11,13 +11,14 @@ use gpui_kit::{Context, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use folio_properties::{CellValue, PropertySchema, coerce_cell_for_type};
 use super::super::{Workspace, documents::BaseSourceError};
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     database::{
         model::{
-            BaseDocument, BaseSource, BaseView, CellValue, ColumnKey, FilterCondition,
-            FilterGroup, FilterLogic, PropertySchema, SortRule,
+            BaseDocument, BaseSource, BaseView, ColumnKey, FilterCondition,
+            FilterGroup, FilterLogic, SortRule,
             file_kind_key, format_timestamp_iso_date,
         },
         query::execute_query,
@@ -466,7 +467,7 @@ fn serialize_document_row(
     let mut props = serde_json::Map::new();
     for (k, v) in &row.properties {
         let ty = doc.column_type(&ColumnKey::Property(k.clone()));
-        let coerced = crate::database::model::coerce_cell_for_type(v, Some(ty));
+        let coerced = coerce_cell_for_type(v, Some(ty));
         props.insert(k.clone(), cell_to_json(&coerced));
     }
     json!({

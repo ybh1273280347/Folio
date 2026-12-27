@@ -15,9 +15,9 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::CellValue;
 use crate::{
     database::{
-        model::CellValue,
         pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType},
     },
     i18n::database as i18n_db,

@@ -1,19 +1,9 @@
 //! Pure YAML Front Matter parsing, lossless line mutations, and field type conversions.
 
-use std::sync::Arc;
-
 use chrono::NaiveDate;
 
 use super::sync::format_yaml_tag_item;
-use crate::database::model::{PropertySchema, PropertyType};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FrontMatterValue {
-    Text(String),
-    Bool(bool),
-    List(Arc<[String]>),
-    Raw(String),
-}
+use folio_properties::{FrontMatterValue, PropertySchema, PropertyType};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FrontMatterEntry {

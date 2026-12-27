@@ -15,9 +15,9 @@ use gpui_kit::{
 };
 
 use super::{pill_colors, render_colored_pill, tag_color_swatches};
+use folio_properties::{CellValue, SelectOption};
 use crate::{
     database::{
-        model::{CellValue, SelectOption},
         pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType},
     },
     i18n::database as i18n_db,

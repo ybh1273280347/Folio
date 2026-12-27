@@ -7,10 +7,9 @@ mod sort_group;
 
 use gpui_kit::{component::input::Input, *};
 
+use folio_properties::{PropertySchema, PropertyType};
 use super::{
-    model::{
-        BuiltInColumn, ColumnConfig, ColumnKey, FilterCondition, PropertySchema, PropertyType,
-    },
+    model::{BuiltInColumn, ColumnConfig, ColumnKey, FilterCondition},
     pane::{ActiveOverlay, DatabasePane, DbType},
 };
 use crate::{

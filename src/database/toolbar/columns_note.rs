@@ -13,10 +13,11 @@ use gpui_kit::{
     *,
 };
 
+use folio_properties::PropertyType;
 use crate::{
     database::{
         cell_editor::{column_icon, column_label, property_type_icon},
-        model::{ColumnKey, PropertyType},
+        model::ColumnKey,
         pane::{ActiveOverlay, DatabasePane, DbType, DropdownItem},
     },
     i18n::database as i18n_db,

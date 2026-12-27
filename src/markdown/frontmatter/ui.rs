@@ -15,12 +15,12 @@ use gpui_kit::{
 };
 
 use super::yaml::{
-    FrontMatterEntry, FrontMatterValue, append_key_in_yaml,
+    FrontMatterEntry, append_key_in_yaml,
     convert_field_to_property_type_in_yaml, days_in_ym, parse_entries, remove_key_in_yaml,
     rename_key_in_yaml, resolve_entry_property_type, set_list_in_yaml, set_text_value_in_yaml,
     toggle_bool_in_yaml,
 };
-use crate::database::model::{PropertySchema, PropertyType};
+use folio_properties::{FrontMatterValue, PropertySchema, PropertyType};
 use crate::ui::{RADIUS, SPACING};
 
 pub(crate) type TagColorLookup =
@@ -31,10 +31,10 @@ pub(crate) type TagPicker =
 #[derive(Clone)]
 pub(crate) struct PropertySchemaBridge {
     pub list: Arc<
-        dyn Fn(&gpui_kit::App) -> Vec<crate::database::model::PropertySchema> + Send + Sync,
+        dyn Fn(&gpui_kit::App) -> Vec<PropertySchema> + Send + Sync,
     >,
     pub upsert: Arc<
-        dyn Fn(crate::database::model::PropertySchema, &mut gpui_kit::App) + Send + Sync,
+        dyn Fn(PropertySchema, &mut gpui_kit::App) + Send + Sync,
     >,
 }
 

@@ -7,10 +7,8 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{
-    files::FileKind,
-    markdown::frontmatter::FrontMatterValue,
-};
+use crate::files::FileKind;
+use folio_properties::{CellValue, PropertySchema, PropertyType, coerce_cell_for_type, format_number, parse_finite_number};
 
 pub const BASE_FORMAT_VERSION: u32 = 1;
 const DEFAULT_COLUMN_WIDTH: f32 = 150.0;
@@ -25,32 +23,6 @@ fn default_version() -> u32 {
 
 fn default_col_width() -> f32 {
     DEFAULT_COLUMN_WIDTH
-}
-
-/// Supported custom property types in a database view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PropertyType {
-    #[default]
-    Text,
-    Number,
-    Select,
-    MultiSelect,
-    Date,
-    Bool,
-    Url,
-}
-
-impl PropertyType {
-    pub const ALL: &'static [Self] = &[
-        Self::Text,
-        Self::Number,
-        Self::Select,
-        Self::MultiSelect,
-        Self::Date,
-        Self::Bool,
-        Self::Url,
-    ];
 }
 
 /// Built-in metadata columns derived from filesystem, tags, and link indices.
@@ -146,64 +118,6 @@ impl<'de> Deserialize<'de> for ColumnKey {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Ok(Self::parse(&raw))
-    }
-}
-
-/// Select/MultiSelect option metadata with a palette color slot (`0..=7`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelectOption {
-    pub value: String,
-    #[serde(default)]
-    pub color: u8,
-}
-
-/// Schema definition for a user-defined property column.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PropertySchema {
-    pub key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub ty: PropertyType,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<SelectOption>,
-}
-
-impl PropertySchema {
-    pub fn new(key: impl Into<String>, ty: PropertyType) -> Self {
-        Self {
-            key: key.into(),
-            label: None,
-            ty,
-            options: Vec::new(),
-        }
-    }
-
-    pub fn display_name(&self) -> &str {
-        self.label
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(self.key.as_str())
-    }
-
-    pub fn option_color(&self, value: &str) -> Option<u8> {
-        self.options
-            .iter()
-            .find(|opt| opt.value == value)
-            .map(|opt| opt.color)
-    }
-
-    pub fn ensure_option(&mut self, value: &str) -> bool {
-        let trimmed = value.trim();
-        if trimmed.is_empty() || self.options.iter().any(|opt| opt.value == trimmed) {
-            return false;
-        }
-        let color = (self.options.len() % 6) as u8;
-        self.options.push(SelectOption {
-            value: trimmed.to_owned(),
-            color,
-        });
-        true
     }
 }
 
@@ -736,159 +650,6 @@ impl BaseDocument {
     }
 }
 
-/// Typed cell value stored in memory and serialized for non-Markdown properties.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum CellValue {
-    #[default]
-    Empty,
-    Text(String),
-    Number(f64),
-    Bool(bool),
-    Date(String),
-    Url(String),
-    List(Vec<String>),
-}
-
-fn parse_finite_number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|number| number.is_finite())
-}
-
-impl CellValue {
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::Empty => true,
-            Self::Text(s) | Self::Date(s) | Self::Url(s) => s.trim().is_empty(),
-            Self::List(items) => items.is_empty(),
-            Self::Number(_) | Self::Bool(_) => false,
-        }
-    }
-
-    pub fn as_plain_text(&self) -> String {
-        match self {
-            Self::Empty => String::new(),
-            Self::Text(s) | Self::Date(s) | Self::Url(s) => s.clone(),
-            Self::Number(n) => format_number(*n),
-            Self::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
-            Self::List(items) => items.join(", "),
-        }
-    }
-
-    pub fn as_number(&self) -> Option<f64> {
-        match self {
-            Self::Number(n) if n.is_finite() => Some(*n),
-            Self::Text(s) => parse_finite_number(s),
-            _ => None,
-        }
-    }
-
-    pub fn from_frontmatter(value: &FrontMatterValue, hint: Option<PropertyType>) -> Self {
-        match value {
-            FrontMatterValue::Bool(b) => match hint {
-                Some(PropertyType::Text) => Self::Text(b.to_string()),
-                _ => Self::Bool(*b),
-            },
-            FrontMatterValue::List(items) => {
-                let clean: Vec<String> = items
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                if clean.is_empty() {
-                    Self::Empty
-                } else {
-                    Self::List(clean)
-                }
-            }
-            FrontMatterValue::Text(raw) | FrontMatterValue::Raw(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Self::Empty;
-                }
-                match hint {
-                    Some(PropertyType::Number) => parse_finite_number(trimmed)
-                        .map(Self::Number)
-                        .unwrap_or_else(|| Self::Text(trimmed.to_owned())),
-                    Some(PropertyType::Bool) => {
-                        if trimmed.eq_ignore_ascii_case("true") {
-                            Self::Bool(true)
-                        } else if trimmed.eq_ignore_ascii_case("false") {
-                            Self::Bool(false)
-                        } else {
-                            Self::Text(trimmed.to_owned())
-                        }
-                    }
-                    Some(PropertyType::Date) => Self::Date(trimmed.to_owned()),
-                    Some(PropertyType::Url) => Self::Url(trimmed.to_owned()),
-                    Some(PropertyType::MultiSelect) => {
-                        let items: Vec<String> = trimmed
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                        if items.is_empty() {
-                            Self::Empty
-                        } else {
-                            Self::List(items)
-                        }
-                    }
-                    _ => Self::Text(trimmed.to_owned()),
-                }
-            }
-        }
-    }
-
-    pub fn to_frontmatter(&self) -> Option<FrontMatterValue> {
-        match self {
-            Self::Empty => None,
-            Self::Text(s) | Self::Date(s) | Self::Url(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(FrontMatterValue::Text(trimmed.to_owned()))
-                }
-            }
-            Self::Number(n) => Some(FrontMatterValue::Text(format_number(*n))),
-            Self::Bool(b) => Some(FrontMatterValue::Bool(*b)),
-            Self::List(items) => Some(FrontMatterValue::List(items.clone().into())),
-        }
-    }
-
-    pub fn parse_for_type(raw: &str, ty: PropertyType) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Self::Empty;
-        }
-        match ty {
-            PropertyType::Text | PropertyType::Select => Self::Text(trimmed.to_owned()),
-            PropertyType::Number => parse_finite_number(trimmed)
-                .map(Self::Number)
-                .unwrap_or_else(|| Self::Text(trimmed.to_owned())),
-            PropertyType::Bool => {
-                Self::Bool(trimmed.eq_ignore_ascii_case("true") || trimmed == "1" || trimmed == "是")
-            }
-            PropertyType::Date => Self::Date(trimmed.to_owned()),
-            PropertyType::Url => Self::Url(trimmed.to_owned()),
-            PropertyType::MultiSelect => {
-                let items: Vec<String> = trimmed
-                    .split([',', '，'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                if items.is_empty() {
-                    Self::Empty
-                } else {
-                    Self::List(items)
-                }
-            }
-        }
-    }
-}
-
 /// One scanned workspace file projected as a database row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentRow {
@@ -938,52 +699,6 @@ impl DocumentRow {
                 coerce_cell_for_type(val, schema_ty)
             }
         }
-    }
-}
-
-pub fn coerce_cell_for_type(val: &CellValue, ty: Option<PropertyType>) -> CellValue {
-    let Some(ty) = ty else {
-        return val.clone();
-    };
-    match (val, ty) {
-        (CellValue::Empty, _) => CellValue::Empty,
-        (CellValue::Number(n), PropertyType::Number) => CellValue::Number(*n),
-        (CellValue::Text(s), PropertyType::Number) => parse_finite_number(s)
-            .map(CellValue::Number)
-            .unwrap_or_else(|| CellValue::Text(s.clone())),
-        (CellValue::Bool(b), PropertyType::Bool) => CellValue::Bool(*b),
-        (CellValue::Text(s), PropertyType::Bool) => {
-            if s.trim().eq_ignore_ascii_case("true") {
-                CellValue::Bool(true)
-            } else if s.trim().eq_ignore_ascii_case("false") {
-                CellValue::Bool(false)
-            } else {
-                CellValue::Text(s.clone())
-            }
-        }
-        (CellValue::Text(s), PropertyType::Date) => CellValue::Date(s.clone()),
-        (CellValue::Text(s), PropertyType::Url) => CellValue::Url(s.clone()),
-        (CellValue::Text(s), PropertyType::MultiSelect) => {
-            let items: Vec<String> = s
-                .split(',')
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if items.is_empty() {
-                CellValue::Empty
-            } else {
-                CellValue::List(items)
-            }
-        }
-        (CellValue::List(items), PropertyType::Text | PropertyType::Select) => {
-            if items.is_empty() {
-                CellValue::Empty
-            } else {
-                CellValue::Text(items.join(", "))
-            }
-        }
-        _ => val.clone(),
     }
 }
 
@@ -1091,15 +806,6 @@ pub fn folder_from_rel_path(rel_path: &str) -> String {
         .rsplit_once('/')
         .map(|(dir, _)| dir.to_owned())
         .unwrap_or_default()
-}
-
-pub fn format_number(n: f64) -> String {
-    if (n - n.trunc()).abs() < 1e-9 && n.abs() < 1e15 {
-        format!("{}", n.trunc() as i64)
-    } else {
-        let s = format!("{n:.4}");
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
-    }
 }
 
 pub fn format_timestamp_iso_date(ms: i64) -> String {
