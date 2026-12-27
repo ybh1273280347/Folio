@@ -1,12 +1,6 @@
-# Folio 日常构建与编译耗时
+# 快速构建的编译耗时与复测
 
-Windows x64 GNU、rustup、MinGW GCC 环境下，在仓库根目录执行以下命令。
-
-```powershell
-pwsh -NoProfile -File .\scripts\fast-release.ps1 -Run
-```
-
-省略 `-Run` 仅构建。输出为 `target/fast-release/folio-gpui-prototype.exe` 和同目录的 WebView2Loader.dll。首次要编译依赖，后续沿用同一个命令以复用缓存。正式包仍由 `scripts/package.ps1` 调用 `cargo build --release`，性能验收以正式版为准。
+环境准备、启动命令和正式发布流程见[Windows 构建与打包](../development/build.md)。
 
 日常 profile 继承 release，只为主包启用增量编译、256 个代码生成单元和一级优化。Cargo 不支持按包覆盖 LTO，脚本使用 `cargo rustc` 将 `-C lto=off` 和 Rust 附带的 MinGW LLD 参数只传给最终二进制。依赖继续使用原有二级优化。脚本直接调用 rustup 选定的编译器，避免在本机编译 gpui_renderer_d3d11 时 rustup 二次转发超出 Windows 命令行长度。无需修改全局 Cargo 配置。
 
@@ -59,4 +53,4 @@ pwsh -NoProfile -File scripts/bench-compile.ps1 -Run trial1 -Case offlld -Units 
 
 基准在 release 下用按包覆盖模拟候选配置，限制 `RUSTC_BOOTSTRAP` 到主二进制以采集 `-Ztime-passes`。日常和正式构建不需要该环境变量。首次实验复制过已有 release 缓存，部分依赖仍然重编，复测脚本直接使用独立缓存，均排除预热耗时。各组原始日志和 CSV 位于 `target/<Run>/<Case>/`。
 
-运行时复测使用 `cargo rustc --locked --profile <profile> --example markdown_layout_bench` 或 `--example windows_frames --features frame-bench`。日常版追加脚本中 `--` 及其后的编译参数。构建后单独启动 `target/<profile>/examples/` 下相应程序，窗口环境参见 [Windows 帧调度基准](windows-frames.md)。
+运行时复测使用 `cargo rustc --locked --profile <profile> --example markdown_layout_bench` 或 `--example windows_frames --features frame-bench`。日常版追加脚本中 `--` 及其后的编译参数。构建后单独启动 `target/<profile>/examples/` 下相应程序，窗口环境参见 [Windows 帧调度基准](windows-frames/README.md)。

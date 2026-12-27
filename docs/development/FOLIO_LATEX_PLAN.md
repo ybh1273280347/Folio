@@ -28,7 +28,7 @@ flowchart LR
     PdfPane --> PdfViewer
 ```
 
-- `crates/folio-latex-core`：**无 GPUI / 无 `Workspace` 依赖**，只做纯 Rust 领域能力（编译执行、日志结构化解析、SyncTeX、项目语义索引、TexLab LSP、BibTeX 审计、arXiv 打包、`latexdiff`、TeX Doctor），通过显式参数与结果类型向 Folio 暴露契约，满足 [tests/architecture_boundaries.rs](../tests/architecture_boundaries.rs)。
+- `crates/folio-latex-core`：**无 GPUI / 无 `Workspace` 依赖**，只做纯 Rust 领域能力（编译执行、日志结构化解析、SyncTeX、项目语义索引、TexLab LSP、BibTeX 审计、arXiv 打包、`latexdiff`、TeX Doctor），通过显式参数与结果类型向 Folio 暴露契约，满足 [tests/architecture_boundaries.rs](../../tests/architecture_boundaries.rs)。
 - **协议合规**：源自 `lattice-writer/lattice`（Apache-2.0）改编的模块，在 `crates/folio-latex-core/LICENSE-APACHE`、`crates/folio-latex-core/NOTICE` 与 `resources/licenses/` 保留完整归属与修改说明。
 
 ---
@@ -55,7 +55,7 @@ flowchart LR
 | 1B.2 | 复用 `gpui-kit` 原生 `EditorState` 扩展点（`Lsp` 补全/悬停/定义跳转、`DiagnosticSet` 行内波浪线、`.folding(true)` 折叠），零改动外部 fork | 已完成 | `src/latex/lsp.rs` |
 | 1B.3 | 独立 `src/latex/` 模块接入上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏/环境/命令）、F12/`Ctrl+单击` 跳转、Shift+F12 查找所有引用、F2 跨文件重命名 | 已完成 | 通过 `architecture_boundaries` 边界检查 |
 | 1B.4 | LaTeX 快捷编辑（`\begin{…}` 回车自动补 `\end{…}`、`\item` 续行与退出、`Ctrl+B` `\textbf`、`Ctrl+I` `\emph`、`Ctrl+Shift+M` `$…$`）与左侧统一导航面板（穿透 `\input` 大纲含 SyncTeX 页码 + 图表 Floats 一键插 `\ref{}`） | 已完成 | 严格遵循 `FrontExperience.md` 左侧 `26×26` 大纲槽位 |
-| 1B.5 | 基于 `latex-rust`（[src/math.rs](../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
+| 1B.5 | 基于 `latex-rust`（[src/math.rs](../../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
 | 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
 | 1B.7 | Phase 1A + 1B 体验打磨：标题栏状态移入 Tooltip、日志抽屉 36px 顶栏对齐 + 单复制图标 + 滑块指示器、SyncTeX 纯图标 + 多行/选区高亮修复、左侧导航抽屉对齐 PDF 动效与可折叠树、公式悬浮预览（Folio popover 规范）+ 双击进入 Markdown 同款编辑 Modal、补全 0ms 同步 + `Ctrl+Space` + 去斜体 + 全量中文化 | 已完成 | 验收包：`runtime/folio-latex-phase1b-r2-acceptance/` |
 
@@ -73,7 +73,7 @@ flowchart LR
 | 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.5 | `latexdiff` 版本对比 PDF（对比 Git 提交/历史版本输出红蓝修订 PDF） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.6 | Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
-| 2.7 | Phase 1A + 1B 专人验收与合入 `main` | 待验收 | 验收标准见 [docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md](FOLIO_LATEX_ACCEPTANCE_SPEC.md) |
+| 2.7 | Phase 1A + 1B 专人验收与合入 `main` | 待验收 | 验收标准见 [LaTeX 验收手册](FOLIO_LATEX_ACCEPTANCE_SPEC.md) |
 
 ---
 
@@ -97,7 +97,7 @@ flowchart LR
   - 新增 **`Ctrl` + 悬停** 图片/矢量 PDF 缩略图预览（支持 `\includegraphics{...}` 与带图的 `\ref{fig:...}`，涵盖 PNG/JPG/WEBP/SVG/PDF 首页）；
   - 左侧大纲折叠升级为与 Markdown 完全一致的 `sample_disclosure` + `fold_chevron` + `disclosure_body` 动效，页码降噪为 `P1`；
   - 修复编译预览（含空态）与编译日志面板内容矩形溢出外层 `canvas_card` 圆角的历史视觉问题；
-  - 明确 **Phase 2 增强内容全部暂缓不做**（当前尚未发现明确痛点，不增加复杂度），并新增专人验收标准文档 [docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md](FOLIO_LATEX_ACCEPTANCE_SPEC.md)。
+  - 明确 **Phase 2 增强内容全部暂缓不做**（当前尚未发现明确痛点，不增加复杂度），并新增专人验收标准文档 [LaTeX 验收手册](FOLIO_LATEX_ACCEPTANCE_SPEC.md)。
   - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r3-acceptance/`（附带可编译且支持缩略图预览的 `figures/arch.png` 样例与 `ACCEPTANCE.md`）。
 
 - **Phase 1A / 1B 核心库审查**（`fix/latex-core-audit`，`b1262f5b`）

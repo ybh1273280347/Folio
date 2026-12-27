@@ -6,13 +6,13 @@
 
 | 操作 | 负责人 |
 | --- | --- |
-| 按字节定位块、处理块间空白、复用连续原文 | [source.rs](../crates/folio-markdown-editor/src/source.rs) |
-| 将行内编辑、格式标记、表格单元格和代码映射到原文 | [source_edit.rs](../crates/folio-markdown-editor/src/source_edit.rs) |
-| 按段落身份复用列表、引用和折叠提示的正文，定位回车后的空段落 | [source_structure.rs](../crates/folio-markdown-editor/src/source_structure.rs) |
-| 为新增块或需要重写的局部结构生成语法 | [serialize.rs](../crates/folio-markdown-editor/src/serialize.rs) |
-| 保留合并输入前和完成后两版 Rope，恢复原始字节 | [undo.rs](../crates/folio-markdown-editor/src/undo.rs) |
-| 提供不可变源码快照 | [host.rs](../crates/folio-markdown-editor/src/host.rs) |
-| 当前草稿、保存过的版本与磁盘冲突 | [buffer.rs](../src/workspace/documents/buffer.rs) |
+| 按字节定位块、处理块间空白、复用连续原文 | [source.rs](../../crates/folio-markdown-editor/src/source.rs) |
+| 将行内编辑、格式标记、表格单元格和代码映射到原文 | [source_edit.rs](../../crates/folio-markdown-editor/src/source_edit.rs) |
+| 按段落身份复用列表、引用和折叠提示的正文，定位回车后的空段落 | [source_structure.rs](../../crates/folio-markdown-editor/src/source_structure.rs) |
+| 为新增块或需要重写的局部结构生成语法 | [serialize.rs](../../crates/folio-markdown-editor/src/serialize.rs) |
+| 保留合并输入前和完成后两版 Rope，恢复原始字节 | [undo.rs](../../crates/folio-markdown-editor/src/undo.rs) |
+| 提供不可变源码快照 | [host.rs](../../crates/folio-markdown-editor/src/host.rs) |
+| 当前草稿、保存过的版本与磁盘冲突 | [buffer.rs](../../src/workspace/documents/buffer.rs) |
 
 可视编辑器和源码编辑器在 GPUI 事件中发布当前文本。工作区与编辑窗格共享不可变字符串。另一分栏接收快照，保留自己的选区、滚动位置和渲染模型。源码编辑器有自己的输入历史。切回可视模式时若源码已修改，会重新解析。读取草稿、保存与编译不调用 Markdown 块生成器。
 
@@ -30,23 +30,23 @@
 
 | 需要守住的行为 | 失败时用户会看到什么 | 测试入口 |
 | --- | --- | --- |
-| 编辑后保存、重开与当前投影一致 | 方括号变公式、Alert 失效、链接改名后跳错地址 | [内核场景](../src/markdown/kernel_tests.rs)、[窗格测试](../src/markdown/pane.rs) |
-| 只修改目标范围，保留正文及未编辑的语法 | 编辑一项改写整个列表、换行符丢失、格式跨段泄漏 | 窗格测试、[链接编辑](../src/markdown/pane/link_popover.rs) |
+| 编辑后保存、重开与当前投影一致 | 方括号变公式、Alert 失效、链接改名后跳错地址 | [内核场景](../../src/markdown/kernel_tests.rs)、[窗格测试](../../src/markdown/pane.rs) |
+| 只修改目标范围，保留正文及未编辑的语法 | 编辑一项改写整个列表、换行符丢失、格式跨段泄漏 | 窗格测试、[链接编辑](../../src/markdown/pane/link_popover.rs) |
 | 同一可视模式下的编辑、撤销、重做和光标定位一致 | 移动后输入落在旧位置、撤销后出现旧内容、过期回调覆盖新输入 | 内核场景 |
-| 已经交给保存方的快照不可变，当前快照与字符数同步 | 保存漏字、计数漂移、旧草稿被后续编辑污染 | 内核场景、[缓冲区](../src/workspace/documents/buffer.rs) |
-| 磁盘冲突不覆盖草稿，批量写入前处理冲突 | 保存覆盖外部修改或丢失未保存编辑 | 缓冲区、[批量保存](../src/workspace/documents/save_batch.rs) |
+| 已经交给保存方的快照不可变，当前快照与字符数同步 | 保存漏字、计数漂移、旧草稿被后续编辑污染 | 内核场景、[缓冲区](../../src/workspace/documents/buffer.rs) |
+| 磁盘冲突不覆盖草稿，批量写入前处理冲突 | 保存覆盖外部修改或丢失未保存编辑 | 缓冲区、[批量保存](../../src/workspace/documents/save_batch.rs) |
 
-脚本使用根项目锁定的依赖和 Folio 二进制测试目标。测试失败、任一组无通过用例或出现忽略用例都会返回非零退出码。新增场景优先放在所属模块的现有测试组中。新建组时同步更新[入口脚本](../scripts/verify-markdown-editor.ps1)。断言以用户可见语义、原始字节和保存结果为准，允许更换数据结构、缓存实现和更新策略。
+脚本使用根项目锁定的依赖和 Folio 二进制测试目标。测试失败、任一组无通过用例或出现忽略用例都会返回非零退出码。新增场景优先放在所属模块的现有测试组中。新建组时同步更新[入口脚本](../../scripts/verify-markdown-editor.ps1)。断言以用户可见语义、原始字节和保存结果为准，允许更换数据结构、缓存实现和更新策略。
 
 性能改动在同一台机器、同一构建配置下比较基线与候选。先确认两者的正确性检查都通过，再对照多轮 P50、P95。基准会核验混合样本插字和撤销，以及五千段正文连续输入 101 次时每一次发布的快照和字数，最后核对完整源码。校验在单次计时结束后进行。耗时仅作记录，不按固定毫秒数判定成败。计时不含桌面绘制和磁盘 I/O。
 
 ## 桌面复验
 
-[日常编辑样本](fixtures/markdown-source-references.md) 覆盖引用链接、脚注、任务项、跨列表拖动、普通方括号、折叠提示和段落合并。保存后对比原文，再重开检查链接目标和结构。
+[日常编辑样本](../fixtures/markdown-source-references.md) 覆盖引用链接、脚注、任务项、跨列表拖动、普通方括号、折叠提示和段落合并。保存后对比原文，再重开检查链接目标和结构。
 
-桌面验收使用[独立样本](fixtures/markdown-source.md)的副本。首段最前输入一个字后立即切源码，确认其余字节保持不变。展开提示并编辑正文，修改表格，执行撤销与重做。等待自动保存后重开，对照原文。普通方括号保留为文字，原公式仍能渲染。检查双栏编辑时另一侧更新情况。
+桌面验收使用[独立样本](../fixtures/markdown-source.md)的副本。首段最前输入一个字后立即切源码，确认其余字节保持不变。展开提示并编辑正文，修改表格，执行撤销与重做。等待自动保存后重开，对照原文。普通方括号保留为文字，原公式仍能渲染。检查双栏编辑时另一侧更新情况。
 
-[第二组样本](fixtures/markdown-source-advanced.md) 包含两处脚注引用、同名代码、混合表格、公式和任务列表。将脚注 old 改名为 n，代码中的同名文字必须保持原样。撤销一次必须同时还原两处引用和定义。
+[第二组样本](../fixtures/markdown-source-advanced.md) 包含两处脚注引用、同名代码、混合表格、公式和任务列表。将脚注 old 改名为 n，代码中的同名文字必须保持原样。撤销一次必须同时还原两处引用和定义。
 
 ## 基线与复测
 

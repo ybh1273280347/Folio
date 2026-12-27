@@ -11,7 +11,7 @@
 - **保留 Folio 核心能力**：
   - 完整保留 Folio 笔记双链、反链索引（`.folio/metadata.sqlite3` 的 `canvas_links`）、知识图谱/文档数据库联动、Markdown/PDF「发送到画布」与拖拽摘录、卡片右上角悬停预览与点击跳转原文。
   - AI 工具接入暂不随本轮交付，完整规划已沉淀至后续需求文档 [CANVAS_AI_ROADMAP.md](CANVAS_AI_ROADMAP.md)。
-  - UI 与交互严格遵从 [FrontExperience.md](../FrontExperience.md) 的 Folio 设计语言并对齐 Excalidraw 的核心操作心智，彻底剥离 Boundless 的独立窗口壳层（顶栏、资源管理器、独立设置页、rig AI 面板、自动更新、`gpui-component 1.1`）。
+  - UI 与交互严格遵从 [FrontExperience.md](../../FrontExperience.md) 的 Folio 设计语言并对齐 Excalidraw 的核心操作心智，彻底剥离 Boundless 的独立窗口壳层（顶栏、资源管理器、独立设置页、rig AI 面板、自动更新、`gpui-component 1.1`）。
 - **协议与字体打包**：
   - 接受 AGPL-3.0 协议，在 `resources/licenses/BOUNDLESS-LICENSE-AGPL-3.0.txt` 登记协议副本。
   - 打包 `Excalifont.ttf`、`Xiaolai-Regular.ttf` 与 `Xiaolai-OFL.txt` 至 `resources/fonts/`，在应用启动及 SVG/PDF 导出链路中注册。
@@ -47,8 +47,8 @@ src/canvas/                   # Folio 主包薄适配层
 └── index.rs                  # 扫描 SceneFile 中 NoteCard 与文件引用，同步 SQLite canvas_links
 ```
 
-- **解耦历史跨模块引用**：[src/graph/pane/geometry.rs](../src/graph/pane/geometry.rs) 原引用的 `crate::canvas::interaction::Camera` 迁为 `graph` 模块自有轻量 `GraphCamera`。
-- **架构约束**：遵守 [tests/architecture_boundaries.rs](../tests/architecture_boundaries.rs)，`crates/folio-canvas` 与 `src/canvas` 不反向依赖 `workspace`。
+- **解耦历史跨模块引用**：[src/graph/pane/geometry.rs](../../src/graph/pane/geometry.rs) 原引用的 `crate::canvas::interaction::Camera` 迁为 `graph` 模块自有轻量 `GraphCamera`。
+- **架构约束**：遵守 [tests/architecture_boundaries.rs](../../tests/architecture_boundaries.rs)，`crates/folio-canvas` 与 `src/canvas` 不反向依赖 `workspace`。
 
 ## 3. 文件格式（`.canvas` 新版统一 JSON）
 
