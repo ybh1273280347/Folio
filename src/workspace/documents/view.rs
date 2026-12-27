@@ -408,72 +408,12 @@ pub(super) fn pdf_toolbar_actions(
     bar: Div,
     pane: &Entity<PdfPane>,
     search_id: impl Into<ElementId>,
-    annotations_id: impl Into<ElementId>,
     palette: crate::theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let search_open = pane.read(cx).is_search_open(cx);
-    let ann_open = pane.read(cx).is_annotations_open();
-    let count = pane.read(cx).annotation_note_count();
     let search_pane = pane.clone();
-    let ann_pane = pane.clone();
     let search_id: ElementId = search_id.into();
-    let annotations_id: ElementId = annotations_id.into();
-    let ann_button = if count > 0 {
-        div()
-            .id(annotations_id)
-            .px(SPACING.inset_compact)
-            .h(px(24.))
-            .rounded_full()
-            .bg(if ann_open {
-                gpui_kit::rgb(palette.selection)
-            } else {
-                rgb(0xfef9c3)
-            })
-            .border_1()
-            .border_color(if ann_open {
-                gpui_kit::rgb(palette.accent)
-            } else {
-                rgb(0xfde047)
-            })
-            .flex()
-            .items_center()
-            .gap(SPACING.inline_tight)
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xfef08a)))
-            .active(|s| s.bg(rgb(0xfde047)))
-            .text_size(px(12.))
-            .text_color(rgb(0x854d0e))
-            .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
-            .child(format!("{count}"))
-            .folio_tooltip("tab-bar", "PDF 批注")
-            .on_click(cx.listener(move |_, _, _, cx| {
-                ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
-                cx.notify();
-            }))
-            .into_any_element()
-    } else {
-        with_folio_tooltip(
-            SharedString::from(format!("tip-{annotations_id}")),
-            "tab-bar",
-            "PDF 批注",
-            Button::new(annotations_id)
-                .ghost()
-                .compact()
-                .with_size(px(16.))
-                .w(px(26.))
-                .h(px(26.))
-                .rounded(RADIUS.chip)
-                .when(ann_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
-                .icon(crate::ui::icon(IconName::MessageSquareText).size(px(15.)))
-                .accessibility_label("PDF 批注")
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
-                    cx.notify();
-                })),
-        )
-        .into_any_element()
-    };
 
     bar.child(with_folio_tooltip(
         SharedString::from(format!("tip-{search_id}")),
@@ -494,7 +434,6 @@ pub(super) fn pdf_toolbar_actions(
                 cx.notify();
             })),
     ))
-    .child(ann_button)
 }
 
 impl Workspace {
@@ -1422,7 +1361,6 @@ impl Workspace {
                 bar,
                 pdf_pane,
                 "pdf-tab-search",
-                "pdf-tab-annotations",
                 palette,
                 cx,
             );

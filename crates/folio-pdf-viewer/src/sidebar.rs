@@ -5,7 +5,11 @@ use super::*;
 
 impl PdfView {
     fn effective_outline_mode(&self) -> OutlineMode {
-        self.outline_mode
+        if self.outline_mode == OutlineMode::Annotations && self.annotations_renderer.is_none() {
+            OutlineMode::Thumbnails
+        } else {
+            self.outline_mode
+        }
     }
 
     fn render_outline_nodes(
@@ -189,7 +193,7 @@ impl PdfView {
                     .min(bookmarked.len());
                 bookmarked[start.min(end)..end].iter().copied().collect()
             }
-            OutlineMode::Directory => return,
+            OutlineMode::Directory | OutlineMode::Annotations => return,
         };
         for (index, image) in self.thumbnails.iter_mut().enumerate() {
             if !wanted.contains(&index) {
@@ -378,7 +382,7 @@ impl PdfView {
         current: usize,
         total: usize,
         style: PdfStyle,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<gpui::AnyElement>, Option<gpui::AnyElement>) {
         let outline_mode = self.effective_outline_mode();
@@ -548,6 +552,20 @@ impl PdfView {
                             .into_any_element()
                     }
                 }
+                OutlineMode::Annotations => {
+                    if let Some(renderer) = self.annotations_renderer.clone() {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(renderer(window, cx))
+                            .into_any_element()
+                    } else {
+                        div().flex_1().min_h_0().into_any_element()
+                    }
+                }
             };
 
             let tab_selection = self.outline_tab_selection.clone();
@@ -604,6 +622,16 @@ impl PdfView {
                     }))
             };
 
+            let has_annotations = self.annotations_renderer.is_some();
+            let header_title: SharedString = match outline_mode {
+                OutlineMode::Thumbnails => self.strings.all_pages.into(),
+                OutlineMode::Bookmarks => self.strings.bookmarks.into(),
+                OutlineMode::Directory => self.strings.outline.into(),
+                OutlineMode::Annotations => {
+                    (self.strings.annotations_count)(self.annotation_count).into()
+                }
+            };
+
             let header = div()
                 .flex_shrink_0()
                 .flex()
@@ -619,7 +647,7 @@ impl PdfView {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(style.header_fg)
-                                .child(self.strings.all_pages),
+                                .child(header_title),
                         ),
                 )
                 .child(
@@ -652,6 +680,15 @@ impl PdfView {
                             self.strings.outline,
                             cx,
                         ))
+                        .when(has_annotations, |bar| {
+                            bar.child(make_tab(
+                                "pdf-outline-view-annotations",
+                                IconName::MessageSquareText,
+                                OutlineMode::Annotations,
+                                self.strings.annotations,
+                                cx,
+                            ))
+                        })
                         .child(indicator_layer),
                 );
 
@@ -713,7 +750,7 @@ impl PdfView {
                     |this, e: &gpui::DragMoveEvent<TocResizeDrag>, _window, cx| {
                         if let Some((start_x, start_w)) = this.toc_drag {
                             let delta = f32::from(e.event.position.x) - start_x;
-                            this.toc_width = (start_w + delta).clamp(168.0, 420.0);
+                            this.toc_width = (start_w + delta).clamp(168.0, 480.0);
                             this.outline_tab_selection.reset();
                             cx.notify();
                         }
