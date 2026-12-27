@@ -2,7 +2,7 @@
 
 use super::RagConfig;
 #[cfg(windows)]
-use super::cuda_engine;
+use folio_inference::cuda_engine;
 use crate::http::{self, RequestOptions};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -14,8 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const QUERY_INSTRUCT: &str =
-    "Instruct: Given a search query, retrieve relevant passages from personal notes and papers\nQuery: ";
 const EMBED_BATCH_SIZE: usize = 16;
 const RERANK_BATCH_SIZE: usize = 25;
 
@@ -311,7 +309,7 @@ impl EmbeddingClient {
                 .iter()
                 .map(|t| {
                     if is_query {
-                        format!("{QUERY_INSTRUCT}{t}")
+                        folio_inference::embedding_query(t)
                     } else {
                         (*t).to_owned()
                     }

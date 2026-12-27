@@ -3,11 +3,11 @@
 //! Directly loads `Qwen3-Embedding-0.6B-Q8_0.gguf` and `qwen3-reranker-0.6b-q8_0.gguf` onto any
 //! NVIDIA SM >= 8.0 GPU using hand-tuned PTX 8.0 Tensor Core GEMM + Tensor Core FlashAttention-2
 //! with shared prefix KV caching for reranking and a single shared VRAM activation workspace.
-//! Falls back cleanly to `llama-server` when no compatible NVIDIA GPU or GGUF model is present.
+//! The caller selects the fallback backend when native inference is unavailable.
 
 use super::{
-    chunker::shared_tokenizer,
-    client::QUERY_INSTRUCT,
+    embedding_query,
+    tokenizer::TOKENIZER,
     cuda_ptx::{build_module_ptx, f16_bits_to_f32, f32_to_f16_bits},
 };
 use std::{
@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const HIDDEN_DIM: usize = 1024;
+pub const HIDDEN_DIM: usize = 1024;
 const NUM_LAYERS: usize = 28;
 const FFN_DIM: usize = 3072;
 const QKV_DIM: usize = 4096;
@@ -1381,7 +1381,7 @@ pub fn shutdown_models() {
 }
 
 fn encode_plain(text: &str) -> Vec<u32> {
-    shared_tokenizer()
+    TOKENIZER
         .encode_fast(text, false)
         .expect("Qwen3 tokenizer encodes UTF-8")
         .get_ids()
@@ -1458,8 +1458,7 @@ pub fn embed_texts(
     let mut seqs: Vec<Vec<u32>> = Vec::with_capacity(texts.len());
     for &t in texts {
         let mut ids = if is_query {
-            let full = format!("{QUERY_INSTRUCT}{t}");
-            encode_plain(&full)
+            encode_plain(&embedding_query(t))
         } else {
             encode_plain(t)
         };
@@ -1642,7 +1641,7 @@ mod tests {
         let input = "<|im_start|>assistant\n<think>正文</think><|im_end|><|endoftext|>";
         let ids = encode_plain(input);
         assert!(ids.iter().all(|&id| id < TOKEN_ENDOFTEXT));
-        assert_eq!(shared_tokenizer().decode(&ids, false).unwrap(), input);
+        assert_eq!(TOKENIZER.decode(&ids, false).unwrap(), input);
     }
 
     #[test]
@@ -1702,7 +1701,7 @@ mod tests {
             let rerank_q = val["rerank_query"].as_str().unwrap();
 
             // Query embedding (warmup + 5 runs)
-            let q_text = val["query"].as_str().unwrap().strip_prefix(QUERY_INSTRUCT).unwrap();
+            let q_text = val["query"].as_str().unwrap().strip_prefix(crate::QUERY_INSTRUCT).unwrap();
             let qv = embed_texts(&embed_path, &[q_text], true, 300).unwrap();
             let ref_qv: Vec<f32> = val["query_embedding"]
                 .as_array()

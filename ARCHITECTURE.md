@@ -45,6 +45,8 @@ flowchart LR
 
 ## 依赖方向
 
+- [folio-inference](crates/folio-inference/src/lib.rs) 管理 Qwen3 分词器、查询指令和 Windows 原生 CUDA 推理。分块与推理共享分词器，HTTP 与 CUDA 共用查询格式。[rag/client.rs](src/rag/client.rs) 根据应用设置选择后端，负责服务进程管理、回退和触发空闲释放。
+
 - `files`、`model` 和 `storage` 提供无窗口的路径、格式、配置和持久化基础契约，不依赖 `Workspace` 或 GPUI 视图。
 - `database`、`tags`、`annotations`、`rag`、`graph`、`canvas` 和 `build` 拥有各自的业务模型、查询与后台任务。它们通过参数、快照和结果类型与 Workspace 交互，不持有 Workspace 的可变状态。
 - `workspace` 是当前空间、窗口、打开文档和面板的协调层。`workspace/tools` 从请求解析活动项目和共享文档，再调用功能模块的稳定入口。
