@@ -265,16 +265,7 @@ impl FrontMatterInlineState {
             let mut items = parse_entries(&self.yaml_snapshot)
                 .into_iter()
                 .find(|e| e.key == key)
-                .and_then(|e| match e.value {
-                    FrontMatterValue::List(v) => Some(v.to_vec()),
-                    FrontMatterValue::Text(t) if !t.trim().is_empty() => t
-                        .split(',')
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .into(),
-                    _ => None,
-                })
+                .map(|e| e.value.selection_values(true))
                 .unwrap_or_default();
             if let Some(pos) = items.iter().position(|x| x.eq_ignore_ascii_case(&chosen)) {
                 items.remove(pos);
@@ -578,15 +569,7 @@ pub(crate) fn render_preview(
                 .child(raw.clone())
                 .into_any_element(),
             _ if is_tags_field => {
-                let items = match &entry.value {
-                    FrontMatterValue::List(items) => items.to_vec(),
-                    FrontMatterValue::Text(t) if !t.trim().is_empty() => t
-                        .split(',')
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let items = entry.value.selection_values(true);
                 render_fm_list_value(
                     block,
                     ix,
@@ -655,12 +638,7 @@ pub(crate) fn render_preview(
                         .into_any_element()
                 }
                 PropertyType::Select => {
-                    let current = match &entry.value {
-                        FrontMatterValue::Text(t) => t.trim().to_owned(),
-                        FrontMatterValue::List(items) => items.first().cloned().unwrap_or_default(),
-                        FrontMatterValue::Bool(b) => b.to_string(),
-                        FrontMatterValue::Raw(r) => r.trim().to_owned(),
-                    };
+                    let current = first_value(&entry.value);
                     let trigger_key = format!("fm-sel:{}:{}", block.as_u64(), key_name);
                     let marker = inline_state.read(cx).anchor_marker(trigger_key.clone());
                     let open_state = inline_state.clone();
@@ -711,16 +689,7 @@ pub(crate) fn render_preview(
                         .into_any_element()
                 }
                 PropertyType::MultiSelect => {
-                    let items: Vec<String> = match &entry.value {
-                        FrontMatterValue::List(items) => items.to_vec(),
-                        FrontMatterValue::Text(t) if !t.trim().is_empty() => t
-                            .split(',')
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                            .collect(),
-                        FrontMatterValue::Bool(b) => vec![b.to_string()],
-                        _ => Vec::new(),
-                    };
+                    let items = entry.value.as_multi_select();
                     render_fm_list_value(
                         block,
                         ix,
@@ -743,12 +712,7 @@ pub(crate) fn render_preview(
                     )
                 }
                 PropertyType::Date => {
-                    let current = match &entry.value {
-                        FrontMatterValue::Text(t) => t.trim().to_owned(),
-                        FrontMatterValue::List(items) => items.first().cloned().unwrap_or_default(),
-                        FrontMatterValue::Bool(b) => b.to_string(),
-                        FrontMatterValue::Raw(r) => r.trim().to_owned(),
-                    };
+                    let current = first_value(&entry.value);
                     let trigger_key = format!("fm-date:{}:{}", block.as_u64(), key_name);
                     let marker = inline_state.read(cx).anchor_marker(trigger_key.clone());
                     let open_state = inline_state.clone();
@@ -1238,22 +1202,8 @@ pub(crate) fn render_preview(
                                 if matches!(target_ty, PropertyType::Select | PropertyType::MultiSelect)
                                     && let Some(ref val) = seed_val
                                 {
-                                    match val {
-                                        FrontMatterValue::List(items) => {
-                                            for it in items.iter() {
-                                                next_schema.ensure_option(it);
-                                            }
-                                        }
-                                        FrontMatterValue::Text(t) if !t.trim().is_empty() => {
-                                            if target_ty == PropertyType::MultiSelect {
-                                                for part in t.split(',') {
-                                                    next_schema.ensure_option(part);
-                                                }
-                                            } else {
-                                                next_schema.ensure_option(t);
-                                            }
-                                        }
-                                        _ => {}
+                                    for item in val.selection_values(target_ty == PropertyType::MultiSelect) {
+                                        next_schema.ensure_option(&item);
                                     }
                                 }
                                 st.update(cx, |s, cx| {
@@ -1326,20 +1276,7 @@ pub(crate) fn render_preview(
                 let current_values: Vec<String> = entries
                     .iter()
                     .find(|e| e.key == key)
-                    .map(|e| match &e.value {
-                        FrontMatterValue::List(items) => items.to_vec(),
-                        FrontMatterValue::Text(t) if !t.trim().is_empty() => {
-                            if multi {
-                                t.split(',')
-                                    .map(|s| s.trim().to_owned())
-                                    .filter(|s| !s.is_empty())
-                                    .collect()
-                            } else {
-                                vec![t.trim().to_owned()]
-                            }
-                        }
-                        _ => Vec::new(),
-                    })
+                    .map(|e| e.value.selection_values(multi))
                     .unwrap_or_default();
 
                 let filter = picker_input_entity.read(cx).value().trim().to_owned();
@@ -1706,6 +1643,14 @@ pub(crate) fn render_preview(
     }
 
     rows.into_any_element()
+}
+
+fn first_value(value: &FrontMatterValue) -> String {
+    match value {
+        FrontMatterValue::Text(t) | FrontMatterValue::Raw(t) => t.trim().to_owned(),
+        FrontMatterValue::List(items) => items.first().cloned().unwrap_or_default(),
+        FrontMatterValue::Bool(b) => b.to_string(),
+    }
 }
 
 fn entry_as_scalar(value: &FrontMatterValue) -> String {

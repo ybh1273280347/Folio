@@ -22,14 +22,12 @@ pub(crate) fn extract_tags(source: &str) -> Option<Vec<String>> {
 }
 
 fn tags_from_value(value: &FrontMatterValue) -> Option<Vec<String>> {
-    let raw_items: Vec<&str> = match value {
-        FrontMatterValue::List(items) => items.iter().map(String::as_str).collect(),
-        FrontMatterValue::Text(text) => text.split(',').collect(),
-        FrontMatterValue::Bool(_) | FrontMatterValue::Raw(_) => return None,
-    };
+    if matches!(value, FrontMatterValue::Bool(_) | FrontMatterValue::Raw(_)) {
+        return None;
+    }
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
-    for item in raw_items {
+    for item in value.selection_values(true) {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;

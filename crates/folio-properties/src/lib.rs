@@ -14,7 +14,32 @@ pub enum FrontMatterValue {
     Raw(String),
 }
 
-/// Supported custom property types in a database view.
+impl FrontMatterValue {
+    /// Existing selections and tags accept only strings and lists.
+    pub fn selection_values(&self, multi: bool) -> Vec<String> {
+        match self {
+            Self::List(items) => items.to_vec(),
+            Self::Text(text) if multi => text
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            Self::Text(text) if !text.trim().is_empty() => vec![text.trim().to_owned()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Explicit conversion also promotes a boolean to a single option.
+    pub fn as_multi_select(&self) -> Vec<String> {
+        match self {
+            Self::Bool(value) => vec![value.to_string()],
+            _ => self.selection_values(true),
+        }
+    }
+}
+
+/// Supported project property types.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertyType {

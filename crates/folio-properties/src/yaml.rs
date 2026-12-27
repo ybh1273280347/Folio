@@ -584,16 +584,10 @@ pub fn convert_field_to_property_type_in_yaml(
             set_text_value_in_yaml(yaml, target_key, if next { "true" } else { "false" })
         }
         PropertyType::MultiSelect => {
-            let items = match current {
-                Some(FrontMatterValue::List(items)) => items.to_vec(),
-                Some(FrontMatterValue::Text(t)) if !t.trim().is_empty() => t
-                    .split(',')
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                Some(FrontMatterValue::Bool(b)) => vec![b.to_string()],
-                _ => Vec::new(),
-            };
+            let items = current
+                .as_ref()
+                .map(FrontMatterValue::as_multi_select)
+                .unwrap_or_default();
             set_list_in_yaml(yaml, target_key, &items)
         }
         PropertyType::Text
