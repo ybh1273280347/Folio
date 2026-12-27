@@ -1,7 +1,9 @@
 //! Shared GPUI controls used by Folio and its owned document views.
 
+mod disclosure;
 mod dropdown_search;
 pub mod hover_intent;
+pub mod motion;
 mod question_badge;
 mod radius;
 mod reorder_motion;
@@ -11,6 +13,7 @@ mod spacing;
 mod toggle_switch;
 pub mod tooltip;
 
+pub use disclosure::{disclosure_body, fold_chevron, sample_disclosure};
 pub use dropdown_search::{DropdownSearch, DropdownSearchField};
 pub use hover_intent::{
     CARD_ENTER_MS, CARD_EXIT_MS, CARD_LEAVE_GRACE_MS, CARD_OPEN_DELAY_MS,

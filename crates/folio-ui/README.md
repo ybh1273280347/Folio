@@ -31,6 +31,8 @@ crates/folio-ui/
 ├── README.md
 └── src/
     ├── lib.rs
+    ├── disclosure.rs
+    ├── motion.rs
     ├── dropdown_search.rs
     ├── reorder_motion.rs
     ├── scrollbar.rs
@@ -41,6 +43,8 @@ crates/folio-ui/
 
 | 控件 | 文件 | 用途 |
 | --- | --- | --- |
+| `motion` | `src/motion.rs` | 共享动效时长、缓动曲线和可中断的过渡状态。文件树和数据库分组通过 `FoldClip` 取折叠高度进度，自行管理可见行 |
+| `sample_disclosure` / `fold_chevron` / `disclosure_body` | `src/disclosure.rs` | Markdown、LaTeX 与 PDF 大纲共用的折叠动效。每个父节点用稳定键采样一次，箭头和子树共享进度，收起完成后再卸载子树 |
 | `question_badge` | `src/question_badge.rs` | PDF、Markdown 和 AI 回答共用的问题序号徽标。调用方传入从 1 开始的全局序号和相对坐标，负责绑定点击行为 |
 | `SharedSelectionIndicator` | `src/selection_indicator.rs` | 在多个标签、选项或行之间复用并滑动同一个选中背景 |
 | `DropdownSearch` | `src/dropdown_search.rs` | 包装 `gpui-kit::Select`，统一可搜索下拉弹层的搜索框 |

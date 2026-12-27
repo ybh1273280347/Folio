@@ -10,7 +10,6 @@ mod editor_brackets;
 mod input;
 pub(crate) mod loading;
 mod menu;
-pub mod motion;
 mod overlay;
 mod surface;
 
@@ -20,6 +19,7 @@ pub use confirmation::confirmation_modal;
 pub use controls::*;
 pub use editor_brackets::attach_editor_bracket_highlight;
 pub use folio_ui::{
+    disclosure_body, fold_chevron, motion, sample_disclosure,
     FolioTooltipExt, HoverIntentClock, InPlaceSwap, PointerVelocityTracker, RADIUS, SPACING,
     SafeTriangle, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors, TruncationProbe,
     hide_window_tooltip, is_instant_hover_modifier, measure_text_truncation,
@@ -30,7 +30,7 @@ pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, has_open_context_menu,
     populate_editor_context_menu,
 };
-pub use motion::{MotionPresence, MotionSample, MotionSpec};
+pub use motion::{FoldClip, MotionPresence, MotionSample, MotionSpec};
 pub use overlay::*;
 pub(crate) use surface::PANEL_RADIUS;
 pub use surface::{

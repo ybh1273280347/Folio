@@ -18,6 +18,7 @@ impl PdfView {
         depth: usize,
         active_index: Option<usize>,
         style: PdfStyle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
@@ -36,7 +37,10 @@ impl PdfView {
                 Hsla { a: 0.0, ..style.bg }
             };
 
-            let chevron = if has_children {
+            let fold = has_children.then(|| {
+                folio_ui::sample_disclosure(("pdf-outline-node-fold", idx), !collapsed, window, cx)
+            });
+            let chevron = if let Some(sample) = fold {
                 div()
                     .id(("pdf-outline-fold", idx))
                     .w(px(14.0))
@@ -49,14 +53,7 @@ impl PdfView {
                     .text_color(style.header_muted)
                     .hover(move |h| h.text_color(style.header_fg))
                     .cursor_pointer()
-                    .child(
-                        Icon::new(if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(11.0)),
-                    )
+                    .child(folio_ui::fold_chevron(sample.open, px(10.), style.header_muted))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         cx.stop_propagation();
@@ -136,11 +133,16 @@ impl PdfView {
             }
 
             let mut group = div().w_full().min_w_0().flex().flex_col().gap(px(1.0)).child(row);
-            if has_children && !collapsed {
+            if let Some(sample) = fold
+                && (!collapsed || sample.open > 0.001)
+            {
                 let (ml, pl) = if depth < 3 { (12.0, 4.0) } else { (10.0, 2.0) };
                 let children =
-                    self.render_outline_nodes(&node.children, depth + 1, active_index, style, cx);
-                group = group.child(
+                    self.render_outline_nodes(&node.children, depth + 1, active_index, style, window, cx);
+                group = group.child(folio_ui::disclosure_body(
+                    ("pdf-outline-body", idx),
+                    !collapsed,
+                    sample,
                     div()
                         .ml(px(ml))
                         .pl(px(pl))
@@ -151,7 +153,9 @@ impl PdfView {
                         .flex_col()
                         .gap(px(1.0))
                         .children(children),
-                );
+                    window,
+                    cx,
+                ));
             }
             out.push(group.into_any_element());
         }
@@ -416,7 +420,7 @@ impl PdfView {
                             .enumerate()
                             .rfind(|(_, item)| item.page.is_some_and(|p| p <= current))
                             .map(|(i, _)| i);
-                        let nodes = self.render_outline_nodes(&tree, 0, active_index, style, cx);
+                        let nodes = self.render_outline_nodes(&tree, 0, active_index, style, window, cx);
                         let toc_scrollbar = self.render_overlay_scrollbar(
                             "pdf-toc-scrollbar-thumb",
                             &style,

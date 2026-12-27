@@ -69,33 +69,33 @@ pub const POPOVER_MENU: MotionSpec = MotionSpec {
 };
 /// Tooltip label: crisp 100ms fade-in and fast 50ms fade-out (no travel).
 pub const TOOLTIP_LABEL: MotionSpec = MotionSpec {
-    enter_ms: folio_ui::LABEL_ENTER_MS,
-    exit_ms: folio_ui::LABEL_EXIT_MS,
-    opacity_ms: folio_ui::LABEL_ENTER_MS,
+    enter_ms: crate::LABEL_ENTER_MS,
+    exit_ms: crate::LABEL_EXIT_MS,
+    opacity_ms: crate::LABEL_ENTER_MS,
     enter_curve: EnterCurve::EaseOutCubic,
 };
 /// Cascading submenus: 130ms enter with 75ms exit (always faster closing than opening).
 pub const SUBMENU: MotionSpec = MotionSpec::new(
-    folio_ui::SUBMENU_ENTER_MS,
-    folio_ui::SUBMENU_EXIT_MS,
+    crate::SUBMENU_ENTER_MS,
+    crate::SUBMENU_EXIT_MS,
     85,
 );
 /// Hover cards with interactive actions: 140ms enter (+4px drop) and 80ms exit.
 pub const HOVER_CARD: MotionSpec = MotionSpec::new(
-    folio_ui::CARD_ENTER_MS,
-    folio_ui::CARD_EXIT_MS,
+    crate::CARD_ENTER_MS,
+    crate::CARD_EXIT_MS,
     90,
 );
 /// AI minimap preview panel: 150ms enter (+8px slide) and 85ms exit.
 pub const HOVER_MINIMAP: MotionSpec = MotionSpec::new(
-    folio_ui::MINIMAP_ENTER_MS,
-    folio_ui::MINIMAP_EXIT_MS,
+    crate::MINIMAP_ENTER_MS,
+    crate::MINIMAP_EXIT_MS,
     95,
 );
 /// Large hover preview panels: 170ms enter (+8px slide) and 95ms exit.
 pub const HOVER_PREVIEW: MotionSpec = MotionSpec::new(
-    folio_ui::PREVIEW_ENTER_MS,
-    folio_ui::PREVIEW_EXIT_MS,
+    crate::PREVIEW_ENTER_MS,
+    crate::PREVIEW_EXIT_MS,
     110,
 );
 pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
@@ -110,6 +110,27 @@ pub struct DisclosureSample {
     pub open: f32,
     pub opacity: f32,
     pub active: bool,
+}
+
+/// Height-only disclosure for caller-managed file trees and grouped lists.
+#[derive(Clone, Copy, Debug)]
+pub struct FoldClip {
+    pub from: f32,
+    pub opening: bool,
+    pub started: Instant,
+}
+
+impl FoldClip {
+    pub fn sample(&self, now: Instant) -> (f32, bool) {
+        let sample = DisclosureTween {
+            opening: self.opening,
+            from_open: self.from,
+            from_opacity: self.from,
+            started: self.started,
+        }
+        .sample(now);
+        (sample.open, sample.active)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
