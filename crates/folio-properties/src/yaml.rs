@@ -465,7 +465,7 @@ fn replace_yaml_lines(yaml: &str, start: usize, end: usize, replacement: &str) -
     result
 }
 
-fn format_yaml_scalar(value: &str) -> String {
+fn format_yaml_scalar(value: &str, previous: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -476,9 +476,18 @@ fn format_yaml_scalar(value: &str) -> String {
     {
         return trimmed.to_owned();
     }
-    let needs_quote = trimmed.starts_with([
-        '-', '?', ':', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '[', '{',
-    ]) || trimmed.contains(": ")
+    if previous.len() >= 2
+        && previous.starts_with('\'')
+        && previous.ends_with('\'')
+        && !trimmed.chars().any(char::is_control)
+    {
+        return format!("'{}'", trimmed.replace('\'', "''"));
+    }
+    let needs_quote = (previous.len() >= 2 && previous.starts_with('"') && previous.ends_with('"'))
+        || trimmed.starts_with([
+            '-', '?', ':', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '[', '{',
+        ])
+        || trimmed.contains(": ")
         || trimmed.contains(" #")
         || trimmed.chars().any(char::is_control);
     if needs_quote {
@@ -494,8 +503,8 @@ pub fn set_text_value_in_yaml(yaml: &str, target_key: &str, new_val: &str) -> St
         return yaml.to_owned();
     };
     let (key_prefix, raw) = split_key_value(lines[start]).expect("field span begins at its key");
-    let (_, comment) = split_yaml_comment(raw);
-    let formatted = format_yaml_scalar(new_val);
+    let (previous, comment) = split_yaml_comment(raw);
+    let formatted = format_yaml_scalar(new_val, previous);
     let replacement = if formatted.is_empty() {
         format!("{key_prefix}:{comment}")
     } else {
@@ -618,7 +627,7 @@ pub fn convert_field_to_property_type_in_yaml(
             {
                 format!("{key_prefix}: \"{escaped}\"")
             } else {
-                format!("{key_prefix}: {}", format_yaml_scalar(&text))
+                format!("{key_prefix}: {}", format_yaml_scalar(&text, ""))
             };
             let text_yaml =
                 replace_yaml_lines(yaml, start, end, &format!("{replacement}{comment}"));
@@ -753,7 +762,7 @@ pub fn format_yaml_entry(key: &str, value: &FrontMatterValue) -> String {
             format!("{formatted_key}: [{}]", formatted.join(", "))
         }
         FrontMatterValue::Text(text) => {
-            let formatted = format_yaml_scalar(text);
+            let formatted = format_yaml_scalar(text, "");
             if formatted.is_empty() {
                 format!("{formatted_key}:")
             } else {
@@ -813,6 +822,25 @@ pub fn set_property_in_yaml(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_quoted_scalars_preserves_style_without_quoting_type_changes() {
+        let yaml = "status: 'Reading'  # keep\r\ntitle: \"Note\"";
+        let updated = set_text_value_in_yaml(yaml, "status", "Editor's copy");
+        let updated = set_text_value_in_yaml(&updated, "title", "A \"quote\"");
+        assert_eq!(
+            updated,
+            "status: 'Editor''s copy'  # keep\r\ntitle: \"A \\\"quote\\\"\""
+        );
+        assert_eq!(
+            parse_entries(&updated)[0].value,
+            FrontMatterValue::Text("Editor's copy".into())
+        );
+        assert_eq!(
+            convert_field_to_property_type_in_yaml(yaml, "status", PropertyType::Bool),
+            "status: false  # keep\r\ntitle: \"Note\""
+        );
+    }
 
     #[test]
     fn toggle_quoted_key_preserves_crlf_and_comment() {
