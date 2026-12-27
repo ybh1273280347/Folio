@@ -536,7 +536,7 @@ impl PdfPane {
                     })
                 });
                 self.translate.dismiss();
-                let popover = cx.new(|cx| OcrPopover::new(*anchor, task, cx));
+                let popover = cx.new(|cx| OcrPopover::new(*anchor, task, self.md_extensions.clone(), cx));
                 cx.subscribe(&popover, |this, _, event: &OcrEvent, cx| {
                     match event {
                         OcrEvent::Dismiss => this.ocr = None,

@@ -1,11 +1,14 @@
 use crate::{
-    i18n::{common, media},
+    i18n::{common, media, workspace},
     theme::color as rgb,
     ui::{SPACING, result_popover},
 };
 use gpui_kit::{
     assets::IconName,
-    base::{SelectableText, StyledExt},
+    base::{
+        SelectableText, StyledExt,
+        text::{MarkdownExtensions, TextView},
+    },
     prelude::FluentBuilder,
     *,
 };
@@ -18,6 +21,9 @@ pub enum OcrEvent {
 pub struct OcrPopover {
     anchor: Point<Pixels>,
     result: Option<Result<SharedString, String>>,
+    extensions: MarkdownExtensions,
+    markdown: SharedString,
+    show_source: bool,
     scroll: ScrollHandle,
     copied: bool,
     _recognition: Task<()>,
@@ -30,18 +36,42 @@ impl OcrPopover {
     pub fn new(
         anchor: Point<Pixels>,
         task: Task<Result<String, String>>,
+        extensions: MarkdownExtensions,
         cx: &mut Context<Self>,
     ) -> Self {
+        let preview = cx.background_executor().spawn(async move {
+            task.await.map(|text| {
+                let normalized = markdown_editor::normalize_math(&text);
+                // GFM collapses plain OCR line breaks and cannot represent merged cells.
+                let show_source = text.to_ascii_lowercase().contains("<table")
+                    || (text.contains('\n') && !normalized.contains('$') && {
+                        use markdown::mdast::Node;
+                        let tree = markdown::to_mdast(&normalized, &markdown::ParseOptions::gfm())
+                            .expect("GFM without MDX is infallible");
+                        matches!(tree, Node::Root(root) if root.children.iter().all(|node|
+                            matches!(node, Node::Paragraph(p) if matches!(p.children.as_slice(), [Node::Text(_)]))
+                        ))
+                    });
+                (text, normalized, show_source)
+            })
+        });
         let recognition = cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let result = preview.await;
             let _ = this.update(cx, |this, cx| {
-                this.result = Some(result.map(SharedString::from));
+                this.result = Some(result.map(|(text, normalized, show_source)| {
+                    this.markdown = normalized.into();
+                    this.show_source = show_source;
+                    text.into()
+                }));
                 cx.notify();
             });
         });
         Self {
             anchor,
             result: None,
+            extensions,
+            markdown: SharedString::default(),
+            show_source: false,
             scroll: ScrollHandle::new(),
             copied: false,
             _recognition: recognition,
@@ -51,7 +81,7 @@ impl OcrPopover {
 }
 
 impl Render for OcrPopover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut actions = div();
         let content = div().text_size(px(14.)).line_height(relative(1.55));
         let content = match &self.result {
@@ -62,6 +92,20 @@ impl Render for OcrPopover {
             Some(Err(error)) => content.text_color(rgb(0xd93025)).child(error.clone()),
             Some(Ok(text)) if text.trim().is_empty() => content.child(media::OCR_EMPTY.get()),
             Some(Ok(text)) => {
+                let (icon, tip) = if self.show_source {
+                    (IconName::Eye, workspace::PREVIEW_TITLE)
+                } else {
+                    (IconName::Code, workspace::TOOLTIP_SWITCH_SOURCE)
+                };
+                actions = actions.child(
+                    result_popover::button("ocr-source", icon, tip.get()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.show_source = !this.show_source;
+                            this.scroll.set_offset(Point::default());
+                            cx.notify();
+                        },
+                    )),
+                );
                 let (icon, tip) = if self.copied {
                     (IconName::Check, common::COPIED)
                 } else {
@@ -86,10 +130,22 @@ impl Render for OcrPopover {
                             cx.notify();
                         })),
                 );
-                content
-                    .text_color(rgb(0x1f2328))
-                    .cursor(CursorStyle::IBeam)
-                    .child(SelectableText::new("ocr-text", text.clone()))
+                let content = content.text_color(rgb(0x1f2328));
+                if self.show_source {
+                    content
+                        .cursor(CursorStyle::IBeam)
+                        .child(SelectableText::new("ocr-text", text.clone()))
+                } else {
+                    content.child(
+                        div().w_full().min_w_0().flex_shrink_0().child(
+                            TextView::markdown("ocr-preview", self.markdown.clone())
+                                .selectable(true)
+                                .markdown_extensions(self.extensions.clone())
+                                .style(crate::annotations::ui::annotation_markdown_style(cx))
+                                .text_size(px(14.)),
+                        ),
+                    )
+                }
             }
         };
         let header = result_popover::header(
@@ -104,6 +160,7 @@ impl Render for OcrPopover {
             ),
         );
         let card = result_popover::card("ocr")
+            .w(px(432.).min(window.viewport_size().width - px(16.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(result_popover::body("ocr-body", &self.scroll, content));
