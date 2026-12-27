@@ -18,6 +18,9 @@ flowchart LR
     AI <-->|stdio JSONL| Host["Node / Pi 宿主"]
     Panels --> SVG["folio-svg · 兼容预处理、字体解析与光栅化"]
     Canvas --> SVG
+    Workspace --> Graph["graph · 项目取数与图谱窗格"]
+    Tools --> Graph
+    Graph --> Engine["folio-graph · 快照、过滤、布局和查询"]
 ```
 
 | 需求 | 从哪里进入 | 该模块负责什么 |
@@ -31,7 +34,7 @@ flowchart LR
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[folio-svg](crates/folio-svg/src/lib.rs)、[svg](src/svg/mod.rs) | 公式排版和图表各自维护渲染生命周期。folio-svg 提供字节清理、兼容预处理、字体匹配、光栅化和预乘 BGRA 转换。应用加载并缓存系统和画布字体，构造 GPUI 预览图像。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
 | 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs)、[workspace/tools/database.rs](src/workspace/tools/database.rs) | `database` 管理 `.base`、查询、表格、属性存储和文案。查询层负责筛选候选和视图查询。[workspace/database.rs](src/workspace/database.rs) 接入文档生命周期；AI 工具调用 `database` 的模型与查询契约，写入 `.base` 时由文档模块复核磁盘版本并保护已打开的草稿。 |
-| 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤、布局和工具查询。工作区图谱模块统一维护全局与局部窗格，协调数据刷新和文档跳转。 |
+| 知识图谱 | [workspace/graph.rs](src/workspace/graph.rs)、[workspace/tools/graph.rs](src/workspace/tools/graph.rs)、[folio-graph](crates/folio-graph/src/lib.rs) | 窗格与 AI 工具共用[项目取数](src/graph/project.rs)和无窗口计算引擎。Workspace 维护全局与局部窗格，协调刷新和文档跳转。[窗格](src/graph/pane/)负责 GPUI 绘制、命中和交互，[工具协议](src/graph/query.rs)负责参数、错误和结果呈现。 |
 | PDF | [folio-pdf](crates/folio-pdf/src/lib.rs)、[folio-pdf-viewer](crates/folio-pdf-viewer/src/lib.rs)、[PdfPane](src/pdf/pane.rs) | 无窗口引擎负责解析与解密、目录与链接、文字排版、选区、高亮轮廓和 BGRA 光栅化。批注、知识库和 AI 引用直接依赖引擎。查看器负责 GPUI 图像转换、页面虚拟化和交互，仅依赖引擎与共享 UI 等下层库。窗格提供主题、文案、当前文档的问题标记，处理查看器事件，协调批注、AI、翻译和画布。 |
 | 图片预览与 Draw.io | [image/](src/image/)、[drawio/](src/drawio/)、[web_view/](src/web_view/) | 图片模块管理查看器，Draw.io 拥有图表读写、画布通信与导出。WebView2 宿主与本地资源映射由 `web_view` 提供，轻量 HTML 预览也在这里。 |
 | 编译与构建预览 | [build/](src/build/)、[workspace/build.rs](src/workspace/build.rs) | `build` 提供公共的构建结果、LaTeX 执行和后台批量策略。Workspace 的构建模块协调前台任务、日志和已发布的 PDF 预览。编译工具通过 [workspace/documents.rs](src/workspace/documents.rs) 的 `save_open_buffers` 完成冲突预检和脏文档保存，再启动后台构建。Markdown、图片各自生成 PDF，通过共享的构建结果回到前台。 |
@@ -50,6 +53,8 @@ flowchart LR
 
 - 应用和 [folio-canvas](crates/folio-canvas/src/assets.rs) 直接使用 folio-svg。调用方指定缩放和尺寸限制，画布资源、导出和 LaTeX 插图预览保留各自的策略。PNG 编码使用原始 Pixmap，GPUI 图像使用预乘 BGRA。矢量 PDF 直接使用解析树。
 
+- [folio-graph](crates/folio-graph/src/lib.rs) 只依赖标准库。`project_graph` 使用 `files` 分类、匹配标签，在同一 SQLite 只读事务内依次访问 Markdown 和 Canvas 反链。只有取数前已列出的文件可以发出边。窗格在无项目文件时可传入独立文件，工具仅使用目录空间文件。引擎按路径建索引，按源、目标和边类型聚合权重并计算度数。
+- [布局](crates/folio-graph/src/layout.rs) 按旧快照的节点 ID 复用坐标，局部径向布局使用可见性过滤产生的父节点。绘制与命中共用过滤后的有向边对。[查询](crates/folio-graph/src/query.rs) 从完整快照按附件选项构造邻接索引，保留入链、出链和最短路径的方向语义。工具排序、截断和 JSON 编码归应用。
 - [folio-rag](crates/folio-rag/src/lib.rs) 负责文本和 PDF 页面分块、SQLite 索引、混合检索、重排、侧栏快照和摘要定位。它依赖 `folio-inference` 的分词能力，通过 `QueryEmbedder` 和 `Reranker` 使用调用方提供的模型服务。引擎不读取项目设置、批注文件或导出清单。
 - [rag/extract.rs](src/rag/extract.rs) 从 PDF 和批注提取内容，[rag/pipeline.rs](src/rag/pipeline.rs) 将项目文件、OCR 缓存和向量增量同步到索引。[ProjectIndex](src/rag/project_index.rs) 按路径和内容哈希识别未修改的 PDF 导出稿，供检索结果去重和共享原文件配额。
 - [folio-inference](crates/folio-inference/src/lib.rs) 管理 Qwen3 分词器、查询指令和 Windows 原生 CUDA 推理。分块与推理共享分词器，HTTP 与 CUDA 共用查询格式。[rag/client.rs](src/rag/client.rs) 根据应用设置选择后端，负责服务进程管理、回退和触发空闲释放。
@@ -123,6 +128,9 @@ cargo check --locked --bin folio-gpui-prototype
 cargo test --locked --test architecture_boundaries
 
 # 按改动选择对应的行为用例
+cargo test --locked -p folio-graph --lib
+cargo test --locked --bin folio-gpui-prototype graph::
+node --test resources/pi-host/test/graph-tools.test.mjs
 cargo test --locked --bin folio-gpui-prototype annotations::tests
 cargo test --locked --test fold_callouts
 cargo test --locked --bin folio-gpui-prototype appearance_tests

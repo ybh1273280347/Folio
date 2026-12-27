@@ -5,8 +5,8 @@
 | 阶段 | 分支 | 当前进度 | 完成标志 |
 | --- | --- | --- | --- |
 | 1 · SVG | `refactor/svg` | 用户批准合并，已合入本地 main | 独立库与调用方迁移完成，验证范围见下文 |
-| 2 · 图谱 | 建议 `refactor/graph` | 下一阶段，从本地 main 开始 | 图计算脱离项目取数，窗格和工具行为不变 |
-| 3 · 属性 | 建议 `refactor/properties` | 待开始 | Markdown 和数据库共用同一属性契约，存储与草稿验收通过 |
+| 2 · 图谱 | `refactor/graph` | 已合入本地 main | 窗格和工具共用独立引擎，定向验证及桌面验收见下文 |
+| 3 · 属性 | 建议 `refactor/properties` | 下一阶段，从更新后的本地 main 开始 | Markdown 和数据库共用同一属性契约，存储与草稿验收通过 |
 
 ## 下一次会话从这里开始
 
@@ -31,17 +31,31 @@ cargo test --locked -j 3 -p folio-canvas -p folio-gpui-prototype --lib --bin fol
 pwsh -NoProfile -File .\scripts\fast-release.ps1
 ```
 
-**阶段结束**　实现提交 `51a36ecb` 已按用户指示合并。代理未实测桌面交互，未记录逐项人工验收结果。需要复查时，本机运行 `target\acceptance\svg-stage1\Start.cmd`，按 `sample/01-Check.md` 操作。脚本单独设置 FOLIO_USER_DATA，验收包位于 Git 忽略的 target 目录。后续会话直接从阶段二开始。
+**阶段结束**　实现提交 `51a36ecb` 已按用户指示合并。代理未实测桌面交互，未记录逐项人工验收结果。需要复查时，本机运行 `target\acceptance\svg-stage1\Start.cmd`，按 `sample/01-Check.md` 操作。脚本单独设置 FOLIO_USER_DATA，验收包位于 Git 忽略的 target 目录。
 
 ## 阶段二 · folio-graph
 
-**起点**　[图模型](../src/graph/model.rs) 的 `GraphSnapshot::build` 目前同时负责取数和建图。先追 [窗格刷新](../src/workspace/graph.rs) 与 [AI 请求](../src/workspace/tools/graph.rs)，两者都要迁移。保留全局、局部和工具各自的输入差异。
+**实现**　从本地 `bdf15113` 开始，移除原有的 `GraphSnapshot::build`。[窗格刷新](../src/workspace/graph.rs) 和 [AI 请求](../src/workspace/tools/graph.rs) 共用 [project_graph](../src/graph/project.rs)。独立文件路径仅由窗格提供。[folio-graph](../crates/folio-graph/src/lib.rs) 仅依赖标准库。
 
-1. **取数与建图分离。** 应用保留 ProjectFile 分类、标签读取、缺失源文件判断及 SQLite。Markdown 与 Canvas 的 `visit_active_links` 必须在同一读事务执行。向库提供已分类的节点和边，库维护 ID 映射、去重、度数和快照。保持 Windows 路径大小写、未解析目标与边方向语义。
-2. **过滤与布局。** 迁移 `compute_visible`、VisibleGraph 和 [GraphSimulation](../src/graph/layout.rs)。保留过滤后的邻接关系、双向边绘制与命中一致性、径向布局和刷新时位置复用。GPUI 绘制与交互留在 [pane](../src/graph/pane)。不要强行合并不同方向及过滤规则的遍历。
-3. **查询与协议。** 从 [query.rs](../src/graph/query.rs) 提取 neighbors、overview 和 path 的计算，返回有类型的结果。工具参数、JSON 字段、排序、截断和 Failure 映射归应用。库不依赖 SQLite、GPUI 或工作区工具协议。
+1. **取数、快照与过滤**（`c9d93d01`）。应用保留文件分类、标签快照和缺失源文件判断。Markdown 与 Canvas 的 `visit_active_links` 在同一 SQLite 读事务执行。GraphBuilder 维护路径索引、边去重、权重和度数。GraphSnapshot 按节点类型和关系投影 VisibleGraph。
+2. **布局与模拟**（`ed12f364`）。[GraphSimulation](../crates/folio-graph/src/layout.rs) 直接查旧快照索引复用位置。径向布局复用局部过滤的父节点，多个候选按节点索引择先。[pane](../src/graph/pane) 保留 GPUI 绘制、命中、相机与交互。
+3. **查询与协议**（`7659fc35`）。[QueryGraph](../crates/folio-graph/src/query.rs) 一次建立按附件选项过滤的邻接索引和度数，按原边序计算邻域、概览和最短路径。[应用协议](../src/graph/query.rs) 保留参数、JSON 字段、错误映射、排序和截断。
 
-**验证**　保留应用侧跨索引建图用例，迁移布局与查询用例，关注缺失源文件、零跳附件过滤及局部图深度。预置互链 Markdown、链接到同一目标的画布、附件和未解析链接。用同一项目对照全局与局部图、筛选、拖动后刷新、三种工具查询结果。无需重建链接存储。
+**验证**　库 3 项、应用 3 项、架构边界 2 项和 Node 宿主 1 项通过。覆盖收敛、径向分层、双向边、位置复用、零跳附件、跨索引建图、缺失源和工具参数。桌面编译检查与快速构建通过。定向复跑命令如下。
+
+```pwsh
+cargo test --locked -j 3 -p folio-graph --lib
+cargo test --locked -j 3 --bin folio-gpui-prototype graph::
+cargo test --locked -j 3 --test architecture_boundaries
+node --test resources/pi-host/test/graph-tools.test.mjs
+pwsh -NoProfile -File .\scripts\fast-release.ps1
+```
+
+**本机验收**　运行 `target\acceptance\graph-stage2\Start.cmd`，脚本设置独立的 `FOLIO_USER_DATA` 并打开 `sample/01-Start.md`。实测全局 5 节点、局部一跳 3 节点、二跳新增 Board，附件、仅孤立、仅关联、拖动后刷新以及从边定位画布卡片和 Markdown 链接通过。
+
+另用一次性检查从样例建立临时 SQLite 索引并执行 Rust 工具请求，原始结果保存在验收包的 `queries.jsonl`。依次为限一条的概览、入口二跳邻域、入口到画布的无向路径和有向路径、含附件的概览。重复引用权重为 2，无向两跳经 Hub，有向不通，含附件时边数从 4 增至 5。一次性检查已移除。未通过真实模型会话调用工具，未逐项实测标签着色、搜索和独立文件空间。
+
+**后续交接**　第二阶段在本地合并，未推送远端。下一阶段按下文处理属性，尚未改动其实现。
 
 ## 阶段三 · folio-properties
 

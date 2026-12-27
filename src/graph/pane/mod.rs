@@ -9,12 +9,9 @@ use geometry::{
     Camera, compute_edge_screen_curve, fnv_hash, mix_color, point_to_cubic_bezier_dist, with_alpha,
 };
 
-use super::{
-    layout::GraphSimulation,
-    model::{
-        GraphColorMode, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, GraphSnapshot,
-        VisibleGraph, canonical_key,
-    },
+use folio_graph::{
+    GraphColorMode, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, GraphSimulation,
+    GraphSnapshot, VisibleGraph, canonical_key,
 };
 use crate::{
     files,
@@ -272,11 +269,7 @@ impl GraphPane {
     }
 
     pub fn has_local_target(&self) -> bool {
-        self.filter
-            .focus_center
-            .as_deref()
-            .and_then(|id| self.snapshot.node_index(id))
-            .is_some()
+        self.visible.focus_center.is_some()
     }
 
     pub fn set_active_document(&mut self, rel_path: &str, cx: &mut Context<Self>) {
@@ -328,15 +321,7 @@ impl GraphPane {
 
         self.visible = self.snapshot.compute_visible(&self.filter);
         if self.local_mode {
-            if let Some(center_idx) = self
-                .filter
-                .focus_center
-                .as_deref()
-                .and_then(|id| self.snapshot.node_index(id))
-            {
-                // The radial layout writes every visible position and settles immediately.
-                self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible, center_idx);
-            }
+            self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible);
         } else {
             self.sim.sync_snapshot(
                 &prev,
@@ -378,14 +363,8 @@ impl GraphPane {
 
     fn apply_layout_for_mode(&mut self, reheat_global: bool, cx: &mut Context<Self>) {
         if self.local_mode {
-            if let Some(center_idx) = self
-                .filter
-                .focus_center
-                .as_deref()
-                .and_then(|id| self.snapshot.node_index(id))
-            {
-                self.sim
-                    .apply_radial_ego_layout(&self.snapshot, &self.visible, center_idx);
+            if let Some(center_idx) = self.visible.focus_center {
+                self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible);
                 if !self.needs_initial_fit {
                     // Pan center node to viewport center while preserving user's current zoom.
                     self.center_on_node(center_idx, None, cx);
