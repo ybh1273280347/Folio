@@ -518,8 +518,11 @@ impl Render for PdfView {
                             .when_some(ocr_image, |pill, image| {
                                 pill.child(
                                     pill_btn(SharedString::from(format!("pdf-sel-ocr-{i}")), false)
-                                        .text_size(px(10.))
-                                        .child("OCR")
+                                        .child(
+                                            Icon::default()
+                                                .data(include_bytes!("../assets/scan-text.svg"))
+                                                .size(px(14.0)),
+                                        )
                                         .folio_tooltip("pdf-selection", self.tip_text(self.strings.recognize))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.emit(PdfEvent::RecognizeSelection {
