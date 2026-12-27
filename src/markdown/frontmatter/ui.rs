@@ -14,9 +14,9 @@ use gpui_kit::{
     SharedString, anchored, canvas, deferred, point,
 };
 
-use super::yaml::{
+use folio_properties::yaml::{
     FrontMatterEntry, append_key_in_yaml,
-    convert_field_to_property_type_in_yaml, days_in_ym, parse_entries, remove_key_in_yaml,
+    convert_field_to_property_type_in_yaml, parse_entries, remove_key_in_yaml,
     rename_key_in_yaml, resolve_entry_property_type, set_list_in_yaml, set_text_value_in_yaml,
     toggle_bool_in_yaml,
 };
@@ -1498,7 +1498,7 @@ pub(crate) fn render_preview(
                 let today = Local::now().date_naive();
                 let first_of_month = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
                 let leading_blanks = first_of_month.weekday().num_days_from_monday() as usize;
-                let days_in_month = days_in_ym(year, month);
+                let days_in_month = first_of_month.num_days_in_month();
 
                 let mut grid = div().flex().flex_col().gap(SPACING.inline_tight);
                 grid = grid.child(div().flex().children(

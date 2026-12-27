@@ -817,16 +817,6 @@ pub fn format_timestamp_iso_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn looks_like_date(s: &str) -> bool {
-    let bytes = s.trim().as_bytes();
-    bytes.len() >= 10
-        && bytes[0..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-        && bytes[5..7].iter().all(u8::is_ascii_digit)
-        && bytes[7] == b'-'
-        && bytes[8..10].iter().all(u8::is_ascii_digit)
-}
-
 fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
     if values.is_empty() {
         return PropertyType::Text;
@@ -844,7 +834,7 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
     {
         return PropertyType::Url;
     }
-    if texts.iter().all(|t| looks_like_date(t)) {
+    if texts.iter().all(|t| folio_properties::yaml::looks_like_iso_date(t.trim())) {
         return PropertyType::Date;
     }
     if texts.iter().all(|t| parse_finite_number(t).is_some()) {

@@ -48,7 +48,7 @@ impl DatabasePane {
                 let first_of_month =
                     NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
                 let leading_blanks = first_of_month.weekday().num_days_from_monday() as usize;
-                let days_in_month = days_in_ym(year, month);
+                let days_in_month = first_of_month.num_days_in_month();
 
                 let mut grid = div().flex().flex_col().gap(SPACING.inline_tight);
                 let weekday_row = ["一", "二", "三", "四", "五", "六", "日"];
@@ -471,15 +471,4 @@ impl DatabasePane {
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
     }
-}
-
-fn days_in_ym(year: i32, month: u32) -> u32 {
-    let (next_y, next_m) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    let start = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(next_y, next_m, 1).unwrap();
-    (end - start).num_days().max(28) as u32
 }

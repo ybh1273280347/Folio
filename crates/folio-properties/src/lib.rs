@@ -1,5 +1,7 @@
 //! Shared project property definitions, YAML values and typed document cells.
 
+pub mod yaml;
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

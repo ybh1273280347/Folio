@@ -2,7 +2,6 @@
 
 mod sync;
 mod ui;
-mod yaml;
 
 pub(crate) use sync::{
     build_new_markdown_with_frontmatter, extract_properties, extract_tags,
