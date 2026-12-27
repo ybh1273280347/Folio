@@ -186,11 +186,7 @@ impl GraphPane {
                 ))
             });
 
-            let focus_center_info = self
-                .filter
-                .focus_center
-                .as_deref()
-                .and_then(|id| self.snapshot.node_index(id))
+            let focus_center_info = self.visible.focus_center
                 .and_then(|idx| self.snapshot.nodes.get(idx).map(|n| (idx, n.label.clone())));
 
             let search_col = search_col.when_some(focus_center_info, |col, (center_idx, center_name)| {

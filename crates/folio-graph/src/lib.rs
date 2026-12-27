@@ -1,5 +1,7 @@
 //! Folio knowledge graph snapshots and projections.
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+mod layout;
+pub use layout::GraphSimulation;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GraphNodeKind {
@@ -95,6 +97,8 @@ pub struct VisibleGraph {
     pub matched_nodes: HashSet<usize>,
     pub ordered_matches: Vec<usize>,
     pub neighbors: Vec<Vec<usize>>,
+    focus_parent: Vec<Option<usize>>,
+    pub focus_center: Option<usize>,
     // Drawing and hit testing must curve the same edges after filtering.
     pub directed_pairs: HashSet<(usize, usize)>,
 }
@@ -254,58 +258,57 @@ impl GraphSnapshot {
                 continue;
             }
             visible_edges.push(ei);
-            visible_out_degree[edge.source] += 1;
-            visible_in_degree[edge.target] += 1;
             neighbors[edge.source].push(edge.target);
             neighbors[edge.target].push(edge.source);
         }
 
-        if let Some(center_key) = filter.focus_center.as_deref()
-            && let Some(&center_idx) = self.id_lookup.get(center_key)
-            && node_visible[center_idx]
+        let mut focus_parent = Vec::new();
+        let focus_center = filter
+            .focus_center
+            .as_ref()
+            .and_then(|key| self.id_lookup.get(key))
+            .copied();
+        if let Some(center) = focus_center
+            && node_visible[center]
         {
-            let max_depth = filter.focus_depth.clamp(1, 2);
-            let mut keep = vec![false; n];
-            let mut dist = vec![u8::MAX; n];
-            let mut queue = VecDeque::new();
-            keep[center_idx] = true;
-            dist[center_idx] = 0;
-            queue.push_back(center_idx);
-            while let Some(u) = queue.pop_front() {
-                if dist[u] >= max_depth {
-                    continue;
-                }
-                for &v in &neighbors[u] {
-                    if !keep[v] {
-                        keep[v] = true;
-                        dist[v] = dist[u] + 1;
-                        queue.push_back(v);
+            focus_parent.resize(n, None);
+            node_visible.fill(false);
+            node_visible[center] = true;
+            // The radial layout chooses the lowest-index first-hop parent on ties.
+            neighbors[center].sort_unstable();
+            neighbors[center].dedup();
+            for &v in &neighbors[center] {
+                node_visible[v] = true;
+                focus_parent[v] = Some(center);
+            }
+            if filter.focus_depth >= 2 {
+                for &u in &neighbors[center] {
+                    for &v in &neighbors[u] {
+                        if !node_visible[v] {
+                            node_visible[v] = true;
+                            focus_parent[v] = Some(u);
+                        }
                     }
                 }
             }
-            for i in 0..n {
-                if !keep[i] {
-                    node_visible[i] = false;
-                }
-            }
-            // Only endpoints changed. Reuse the edges that passed the attachment filter.
             visible_edges.retain(|&ei| {
                 let edge = &self.edges[ei];
                 node_visible[edge.source] && node_visible[edge.target]
             });
-            visible_in_degree.fill(0);
-            visible_out_degree.fill(0);
-            for list in &mut neighbors {
-                list.clear();
+            for (i, list) in neighbors.iter_mut().enumerate() {
+                if node_visible[i] {
+                    list.retain(|&v| node_visible[v]);
+                } else {
+                    list.clear();
+                }
             }
-            for &ei in &visible_edges {
-                let edge = &self.edges[ei];
-                visible_out_degree[edge.source] += 1;
-                visible_in_degree[edge.target] += 1;
-                neighbors[edge.source].push(edge.target);
-                neighbors[edge.target].push(edge.source);
-            }
-        } else if filter.only_orphans {
+        }
+        for &ei in &visible_edges {
+            let edge = &self.edges[ei];
+            visible_out_degree[edge.source] += 1;
+            visible_in_degree[edge.target] += 1;
+        }
+        if focus_parent.is_empty() && filter.only_orphans {
             for i in 0..n {
                 if !node_visible[i] {
                     continue;
@@ -319,7 +322,7 @@ impl GraphSnapshot {
             for list in &mut neighbors {
                 list.clear();
             }
-        } else if filter.only_connected {
+        } else if focus_parent.is_empty() && filter.only_connected {
             for i in 0..n {
                 if !node_visible[i] {
                     continue;
@@ -383,6 +386,8 @@ impl GraphSnapshot {
             ordered_matches,
             neighbors,
             directed_pairs,
+            focus_parent,
+            focus_center,
         }
     }
 }

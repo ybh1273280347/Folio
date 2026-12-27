@@ -1,7 +1,7 @@
 //! Deterministic seeding and spatial-hash force-directed layout for the knowledge graph.
 
-use folio_graph::{GraphColorMode, GraphNodeKind, GraphSnapshot, VisibleGraph};
-use std::collections::{HashMap, VecDeque};
+use crate::{GraphColorMode, GraphNodeKind, GraphSnapshot, VisibleGraph};
+use std::collections::HashMap;
 
 const WARMUP_STEPS: usize = 48;
 const CELL_SIZE: f32 = 150.0;
@@ -36,7 +36,11 @@ pub struct GraphSimulation {
 }
 
 impl GraphSimulation {
-    pub fn new(snapshot: &GraphSnapshot, visible: &VisibleGraph, color_mode: GraphColorMode) -> Self {
+    pub fn new(
+        snapshot: &GraphSnapshot,
+        visible: &VisibleGraph,
+        color_mode: GraphColorMode,
+    ) -> Self {
         let n = snapshot.nodes.len();
         let mut positions = Vec::with_capacity(n);
         let velocities = vec![(0.0, 0.0); n];
@@ -64,17 +68,11 @@ impl GraphSimulation {
         color_mode: GraphColorMode,
     ) {
         let n = new_snapshot.nodes.len();
-        let mut old_pos: HashMap<&str, (f32, f32)> = HashMap::with_capacity(old_snapshot.nodes.len());
-        for (i, node) in old_snapshot.nodes.iter().enumerate() {
-            if let Some(&pos) = self.positions.get(i) {
-                old_pos.insert(node.id.as_str(), pos);
-            }
-        }
         let mut positions = Vec::with_capacity(n);
         let mut reused = 0usize;
         for (i, node) in new_snapshot.nodes.iter().enumerate() {
-            if let Some(&pos) = old_pos.get(node.id.as_str()) {
-                positions.push(pos);
+            if let Some(&old) = old_snapshot.id_lookup.get(&node.id) {
+                positions.push(self.positions[old]);
                 reused += 1;
             } else {
                 let group_key = group_key_for(node, color_mode);
@@ -98,12 +96,18 @@ impl GraphSimulation {
         self.settled = false;
     }
 
-    pub fn reset_positions(&mut self, snapshot: &GraphSnapshot, visible: &VisibleGraph, color_mode: GraphColorMode) {
+    pub fn reset_positions(
+        &mut self,
+        snapshot: &GraphSnapshot,
+        visible: &VisibleGraph,
+        color_mode: GraphColorMode,
+    ) {
         let n = snapshot.nodes.len();
         self.positions.clear();
         for (i, node) in snapshot.nodes.iter().enumerate() {
             let group_key = group_key_for(node, color_mode);
-            self.positions.push(initial_seed_position(i, &node.id, group_key, n.max(1)));
+            self.positions
+                .push(initial_seed_position(i, &node.id, group_key, n.max(1)));
         }
         self.velocities.fill((0.0, 0.0));
         self.pinned.fill(false);
@@ -113,12 +117,10 @@ impl GraphSimulation {
     }
 
     /// Places a centered concentric radial layout for narrow local-graph panels.
-    pub fn apply_radial_ego_layout(
-        &mut self,
-        snapshot: &GraphSnapshot,
-        visible: &VisibleGraph,
-        center_idx: usize,
-    ) {
+    pub fn apply_radial_ego_layout(&mut self, snapshot: &GraphSnapshot, visible: &VisibleGraph) {
+        let Some(center_idx) = visible.focus_center else {
+            return;
+        };
         let n = snapshot.nodes.len();
         if self.positions.len() != n {
             self.positions.resize(n, (0.0, 0.0));
@@ -132,28 +134,12 @@ impl GraphSimulation {
         self.velocities.fill((0.0, 0.0));
         self.pinned.fill(false);
 
-        if center_idx >= n || !visible.node_visible.get(center_idx).copied().unwrap_or(false) {
+        if !visible.node_visible[center_idx] {
             self.settled = true;
             return;
         }
 
-        let mut dist = vec![u8::MAX; n];
-        let mut parent = vec![None::<usize>; n];
-        let mut q = VecDeque::new();
-        dist[center_idx] = 0;
-        q.push_back(center_idx);
-        while let Some(u) = q.pop_front() {
-            if dist[u] >= 2 {
-                continue;
-            }
-            for &v in &visible.neighbors[u] {
-                if dist[v] == u8::MAX {
-                    dist[v] = dist[u] + 1;
-                    parent[v] = Some(u);
-                    q.push_back(v);
-                }
-            }
-        }
+        let parent = &visible.focus_parent;
 
         self.positions[center_idx] = (0.0, 0.0);
         self.pinned[center_idx] = true;
@@ -162,7 +148,7 @@ impl GraphSimulation {
             .visible_nodes
             .iter()
             .copied()
-            .filter(|&i| dist[i] == 1)
+            .filter(|&i| parent[i] == Some(center_idx))
             .collect();
         ring1.sort_by(|&a, &b| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id));
 
@@ -170,8 +156,8 @@ impl GraphSimulation {
         let mut ring1_angle: HashMap<usize, f32> = HashMap::with_capacity(ring1.len());
         let count1 = ring1.len().max(1);
         for (k, &ni) in ring1.iter().enumerate() {
-            let angle = -std::f32::consts::FRAC_PI_2
-                + (k as f32 / count1 as f32) * std::f32::consts::TAU;
+            let angle =
+                -std::f32::consts::FRAC_PI_2 + (k as f32 / count1 as f32) * std::f32::consts::TAU;
             self.positions[ni] = (r1 * angle.cos(), r1 * angle.sin());
             ring1_angle.insert(ni, angle);
         }
@@ -180,12 +166,19 @@ impl GraphSimulation {
             .visible_nodes
             .iter()
             .copied()
-            .filter(|&i| dist[i] == 2)
+            .filter(|&i| parent[i].is_some_and(|p| p != center_idx))
             .collect();
         ring2.sort_by(|&a, &b| {
-            let pa = parent[a].and_then(|p| ring1_angle.get(&p)).copied().unwrap_or(0.0);
-            let pb = parent[b].and_then(|p| ring1_angle.get(&p)).copied().unwrap_or(0.0);
-            pa.total_cmp(&pb).then_with(|| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id))
+            let pa = parent[a]
+                .and_then(|p| ring1_angle.get(&p))
+                .copied()
+                .unwrap_or(0.0);
+            let pb = parent[b]
+                .and_then(|p| ring1_angle.get(&p))
+                .copied()
+                .unwrap_or(0.0);
+            pa.total_cmp(&pb)
+                .then_with(|| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id))
         });
 
         let r2 = r1 + 92.0;
@@ -214,7 +207,12 @@ impl GraphSimulation {
         self.settled = true;
     }
 
-    fn warmup(&mut self, snapshot: &GraphSnapshot, visible: &VisibleGraph, color_mode: GraphColorMode) {
+    fn warmup(
+        &mut self,
+        snapshot: &GraphSnapshot,
+        visible: &VisibleGraph,
+        color_mode: GraphColorMode,
+    ) {
         if visible.visible_nodes.is_empty() {
             self.settled = true;
             return;
@@ -417,7 +415,7 @@ impl GraphSimulation {
     }
 }
 
-fn group_key_for(node: &folio_graph::GraphNode, mode: GraphColorMode) -> &str {
+fn group_key_for(node: &crate::GraphNode, mode: GraphColorMode) -> &str {
     match mode {
         GraphColorMode::Folder => node.folder.as_str(),
         GraphColorMode::Tag => node
@@ -437,7 +435,77 @@ fn group_key_for(node: &folio_graph::GraphNode, mode: GraphColorMode) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_graph::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode};
+    use crate::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode};
+
+    #[test]
+    fn radial_rings_follow_filtered_links_and_refresh_reuses_positions_by_path() {
+        let mut graph = crate::GraphBuilder::default();
+        let note = |path: &str| (GraphNodeKind::Markdown, path.to_owned(), vec![]);
+        let a = graph.ensure_node("a.md", note);
+        let b = graph.ensure_node("b.md", note);
+        let c = graph.ensure_node("c.md", note);
+        graph.add_edge(
+            a,
+            b,
+            GraphEdgeKind::MarkdownLink,
+            String::new(),
+            Some(1),
+            None,
+        );
+        graph.add_edge(
+            b,
+            a,
+            GraphEdgeKind::MarkdownLink,
+            String::new(),
+            Some(1),
+            None,
+        );
+        graph.add_edge(
+            c,
+            b,
+            GraphEdgeKind::MarkdownLink,
+            String::new(),
+            Some(1),
+            None,
+        );
+        graph.add_edge(
+            a,
+            c,
+            GraphEdgeKind::MarkdownImage,
+            String::new(),
+            Some(2),
+            None,
+        );
+        let snap = graph.finish();
+        let filter = GraphFilter {
+            focus_center: Some("a.md".into()),
+            ..Default::default()
+        };
+        let near = snap.compute_visible(&filter);
+        assert_eq!(near.neighbors[b], [a]);
+        assert_eq!(near.directed_pairs, [(a, b), (b, a)].into());
+        let far = snap.compute_visible(&GraphFilter {
+            focus_depth: 2,
+            ..filter
+        });
+        let mut sim = GraphSimulation::new(&snap, &far, GraphColorMode::Folder);
+        sim.apply_radial_ego_layout(&snap, &far);
+        assert_eq!(sim.positions[a], (0.0, 0.0));
+        assert!(sim.positions[c].1 < sim.positions[b].1);
+        assert!(sim.settled && sim.pinned[a]);
+
+        sim.positions[b] = (42.0, -17.0);
+        let mut next = crate::GraphBuilder::default();
+        next.ensure_node("./b.md", note);
+        let next = next.finish();
+        sim.sync_snapshot(
+            &snap,
+            &next,
+            &next.compute_visible(&GraphFilter::default()),
+            GraphColorMode::Folder,
+        );
+        assert_eq!(sim.positions, [(42.0, -17.0)]);
+    }
 
     #[test]
     fn force_layout_converges_with_finite_separated_coordinates() {
@@ -455,10 +523,42 @@ mod tests {
             })
             .collect();
         let edges = vec![
-            GraphEdge { source: 0, target: 1, kind: GraphEdgeKind::MarkdownLink, label: String::new(), first_line: Some(1), first_node_id: None, weight: 1 },
-            GraphEdge { source: 1, target: 2, kind: GraphEdgeKind::MarkdownLink, label: String::new(), first_line: Some(1), first_node_id: None, weight: 1 },
-            GraphEdge { source: 2, target: 3, kind: GraphEdgeKind::CanvasAnchor, label: String::new(), first_line: None, first_node_id: Some("a".into()), weight: 1 },
-            GraphEdge { source: 4, target: 5, kind: GraphEdgeKind::MarkdownLink, label: String::new(), first_line: Some(1), first_node_id: None, weight: 1 },
+            GraphEdge {
+                source: 0,
+                target: 1,
+                kind: GraphEdgeKind::MarkdownLink,
+                label: String::new(),
+                first_line: Some(1),
+                first_node_id: None,
+                weight: 1,
+            },
+            GraphEdge {
+                source: 1,
+                target: 2,
+                kind: GraphEdgeKind::MarkdownLink,
+                label: String::new(),
+                first_line: Some(1),
+                first_node_id: None,
+                weight: 1,
+            },
+            GraphEdge {
+                source: 2,
+                target: 3,
+                kind: GraphEdgeKind::CanvasAnchor,
+                label: String::new(),
+                first_line: None,
+                first_node_id: Some("a".into()),
+                weight: 1,
+            },
+            GraphEdge {
+                source: 4,
+                target: 5,
+                kind: GraphEdgeKind::MarkdownLink,
+                label: String::new(),
+                first_line: Some(1),
+                first_node_id: None,
+                weight: 1,
+            },
         ];
         let mut snap = GraphSnapshot::default();
         snap.nodes = nodes;
@@ -476,7 +576,10 @@ mod tests {
             for j in (i + 1)..sim.positions.len() {
                 let dx = sim.positions[i].0 - sim.positions[j].0;
                 let dy = sim.positions[i].1 - sim.positions[j].1;
-                assert!((dx * dx + dy * dy).sqrt() > 15.0, "nodes {i} and {j} collapsed together");
+                assert!(
+                    (dx * dx + dy * dy).sqrt() > 15.0,
+                    "nodes {i} and {j} collapsed together"
+                );
             }
         }
     }
