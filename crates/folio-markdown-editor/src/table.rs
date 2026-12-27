@@ -109,6 +109,11 @@ impl BlockEditorModel {
         Some((table_of(&self.doc, cell)?, cell))
     }
 
+    pub(crate) fn html_cells_selected(&self) -> bool {
+        matches!(self.selection(), BlockSelection::Cells { head, .. }
+            if matches!(self.doc.kind(*head), Some(BlockKindData::HtmlTableCell(_))))
+    }
+
     /// The cells of a `BlockSelection::Cells` rectangle, row by row.
     pub fn selected_cells(&self) -> Option<Vec<Vec<BlockId>>> {
         let BlockSelection::Cells { anchor, head } = self.selection() else {

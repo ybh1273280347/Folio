@@ -541,10 +541,17 @@ impl Element for EditorRoot {
         let state = self.state.read(cx);
         let dragging_block = state.is_block_dragging();
         let focus = state.focus_handle.clone();
-        let collapsed = state.selection_ranges().is_empty();
+        let selection_ranges = state.selection_ranges();
+        let collapsed = selection_ranges.is_empty();
+        let html_selection = if state.model.html_cells_selected() {
+            let frame = state.frame.borrow();
+            selection_ranges.iter().filter_map(|(id, _)| frame.cell_boxes.get(id).copied()).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let marked = state.marked_range();
         let caret = state.model.caret();
-        let selected_atoms: Vec<_> = state.selection_ranges().into_iter()
+        let selected_atoms: Vec<_> = selection_ranges.into_iter()
             .filter(|(_, range)| !range.is_empty())
             .filter_map(|(id, _)| {
                 let frame = state.frame.borrow();
@@ -1105,6 +1112,10 @@ impl Element for EditorRoot {
         // Atomic content is painted before this overlay. Keep it translucent,
         // and let whole-block selection paint once instead of stacking two fills.
         if !dragging_block && selected_area.is_none() {
+            let accent = gpui_kit::base::Theme::global(cx).tokens.colors.primary;
+            for bounds in html_selection {
+                window.paint_quad(fill(bounds, accent.opacity(0.13)));
+            }
             for bounds in selected_atoms {
                 window.paint_quad(fill(bounds, style.selection().opacity(0.12)));
             }

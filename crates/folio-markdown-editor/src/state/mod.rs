@@ -1902,7 +1902,7 @@ impl BlockEditorState {
                 Some(start.union(&end))
             }
             BlockSelection::Cells { anchor, head } => {
-                if matches!(self.model.doc.kind(head), Some(kind::BlockKindData::HtmlTableCell(_))) {
+                if self.model.html_cells_selected() {
                     return self.model.selected_cells()?.into_iter().flatten()
                         .filter_map(|id| frame.cell_boxes.get(&id).copied())
                         .reduce(|bounds, next| bounds.union(&next));

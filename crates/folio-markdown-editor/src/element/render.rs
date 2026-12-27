@@ -110,7 +110,7 @@ impl RenderOnce for BlockEditor {
                 {
                     backgrounds.entry(block.as_u64()).or_default().push((0..len, style.selection()));
                 }
-                if !state.model.is_block_selection() {
+                if !state.model.is_block_selection() && !state.model.html_cells_selected() {
                     for (block, range) in state.selection_ranges() {
                         // Atoms paint whole (O(1) lookup, not a scan of the leaves).
                         let range = match state.model.doc.get(block).map(|e| &e.content) {
