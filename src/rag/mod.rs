@@ -2,10 +2,6 @@
 
 pub mod chunker;
 pub mod client;
-#[cfg(windows)]
-pub(crate) mod cuda_engine;
-#[cfg(windows)]
-mod cuda_ptx;
 pub mod ocr;
 pub mod pipeline;
 pub(crate) mod project_index;

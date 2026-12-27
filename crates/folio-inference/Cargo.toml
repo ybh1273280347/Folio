@@ -1,0 +1,15 @@
+[package]
+name = "folio-inference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1.0.5"
+
+[dev-dependencies]
+serde_json = "1.0.154"

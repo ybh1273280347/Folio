@@ -2610,8 +2610,8 @@ dependencies = [
  "comrak",
  "dirs 6.0.0",
  "dunce",
- "flate2",
  "folio-canvas",
+ "folio-inference",
  "folio-latex-core",
  "folio-markdown-editor",
  "folio-pdf",
@@ -2643,7 +2643,6 @@ dependencies = [
  "sqlite-vec",
  "syn 2.0.119",
  "tempfile",
- "tokenizers",
  "ttf-parser",
  "url",
  "usvg 0.47.0",
@@ -2652,6 +2651,15 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "folio-inference"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "flate2",
+ "tokenizers",
 ]
 
 [[package]]
