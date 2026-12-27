@@ -1,5 +1,6 @@
 //! Folio knowledge graph snapshots and projections.
 mod layout;
+pub mod query;
 pub use layout::GraphSimulation;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
