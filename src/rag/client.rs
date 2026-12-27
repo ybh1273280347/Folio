@@ -79,6 +79,7 @@ fn server_registry() -> &'static Mutex<HashMap<u16, ManagedChild>> {
 pub fn reap_idle_servers() {
     #[cfg(windows)]
     cuda_engine::reap_idle_models();
+    folio_inference::ocr::reap_idle(0);
     let mut map = server_registry().lock().expect("server registry poisoned");
     map.retain(|_, entry| {
         if entry.child.try_wait().ok().flatten().is_some() {
@@ -98,6 +99,7 @@ pub fn reap_idle_servers() {
 pub fn shutdown_managed_servers() {
     #[cfg(windows)]
     cuda_engine::shutdown_models();
+    folio_inference::ocr::shutdown();
     let mut map = server_registry().lock().expect("server registry poisoned");
     for (_, mut entry) in map.drain() {
         let _ = entry.child.kill();
