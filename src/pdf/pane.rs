@@ -262,7 +262,6 @@ impl PdfPane {
         });
         let annotation_comment_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 8)
                 .submit_on_enter(true)
                 .placeholder(crate::i18n::media::PDF_ANN_PLACEHOLDER.get())
         });
