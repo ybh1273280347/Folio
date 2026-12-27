@@ -14,7 +14,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{rag::store::RagStore, storage::project_metadata_path};
+use crate::storage::project_metadata_path;
+use folio_rag::store::RagStore;
 
 pub const RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
 const PAYLOAD_FILE: &str = "payload";

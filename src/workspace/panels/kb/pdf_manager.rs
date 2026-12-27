@@ -16,10 +16,11 @@ use super::{
 };
 use crate::{
     i18n::right_panel as rp,
-    rag::store::PdfLibraryItem,
     ui::{FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip},
     workspace::Workspace,
 };
+
+use folio_rag::store::PdfLibraryItem;
 
 impl Workspace {
     pub(super) fn render_pdf_manager_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

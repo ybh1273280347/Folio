@@ -460,7 +460,7 @@ impl MarkdownPane {
             }
         }
 
-        let heading = crate::rag::pipeline::clean_heading_text(
+        let heading = folio_rag::snippet::clean_heading_text(
             hit.heading.rsplit(" > ").next().unwrap(),
         );
         let snippet = (hit.keyword.is_none() || hit.line_start.is_none()).then_some(hit.snippet.as_str());
@@ -630,7 +630,7 @@ impl MarkdownPane {
             Some(PendingVisualJump::Annotation(id)) => self.reveal_annotation(id, cx),
             Some(PendingVisualJump::KbHit(hit)) => {
                 if !self.select_kb_keyword(&hit, cx) {
-                    let heading = crate::rag::pipeline::clean_heading_text(
+                    let heading = folio_rag::snippet::clean_heading_text(
                         hit.heading.rsplit(" > ").next().unwrap(),
                     );
                     self.reveal_anchor(&heading, None, cx);

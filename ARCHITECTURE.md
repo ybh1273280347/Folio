@@ -45,6 +45,8 @@ flowchart LR
 
 ## 依赖方向
 
+- [folio-rag](crates/folio-rag/src/lib.rs) 负责文本和 PDF 页面分块、SQLite 索引、混合检索、重排、侧栏快照和摘要定位。它依赖 `folio-inference` 的分词能力，通过 `QueryEmbedder` 和 `Reranker` 使用调用方提供的模型服务。引擎不读取项目设置、批注文件或导出清单。
+- [rag/extract.rs](src/rag/extract.rs) 从 PDF 和批注提取内容，[rag/pipeline.rs](src/rag/pipeline.rs) 将项目文件、OCR 缓存和向量增量同步到索引。[ProjectIndex](src/rag/project_index.rs) 按路径和内容哈希识别未修改的 PDF 导出稿，供检索结果去重和共享原文件配额。
 - [folio-inference](crates/folio-inference/src/lib.rs) 管理 Qwen3 分词器、查询指令和 Windows 原生 CUDA 推理。分块与推理共享分词器，HTTP 与 CUDA 共用查询格式。[rag/client.rs](src/rag/client.rs) 根据应用设置选择后端，负责服务进程管理、回退和触发空闲释放。
 
 - `files`、`model` 和 `storage` 提供无窗口的路径、格式、配置和持久化基础契约，不依赖 `Workspace` 或 GPUI 视图。
@@ -63,7 +65,7 @@ flowchart LR
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
 | 文档数据库与属性 | `.base` 视图定义以纯文本 JSON 保存于原路径，打开时走 `DocumentBuffer`。项目属性的类型和选项由 `project_property_schemas` 维护。Markdown 属性来自正文 YAML Frontmatter，`document_properties_cache` 缓存磁盘解析结果。PDF、Canvas 等非 Markdown 属性存于 `document_custom_properties`，项目与独立文件使用各自的元数据库。文件移入回收站后以条目 ID 关联，恢复时迁回目标路径，彻底删除时一并清理。 |
-| 元数据库与知识索引 | [storage](src/storage.rs) 定义项目与独立文件的元数据库位置，表结构由各功能模块维护。PDF OCR 提醒的忽略记录随项目元数据保存。[RagStore](src/rag/store.rs) 定义另一个可重建的 `.folio/rag.sqlite3`，供知识库、AI 查询和回收站共用。 |
+| 元数据库与知识索引 | [storage](src/storage.rs) 定义项目与独立文件的元数据库位置，表结构由各功能模块维护。[项目索引模块](src/rag/project_index.rs) 将 PDF OCR 提醒的忽略记录保存在项目元数据库。[RagStore](crates/folio-rag/src/store.rs) 定义另一个可重建的 `.folio/rag.sqlite3`，供知识库、AI 查询和回收站共用。 |
 | AI 会话 | Pi JSONL 保存对话和会话名称。Folio 的 `ai-tabs.json` 与 `ai-session-metadata.json` 保存标签、置顶和标题来源等应用状态。面板切换只改变交互视图，运行中任务仍由原会话承接。 |
 | 构建产物、预览和缓存 | 成功的编译或导出发布 PDF，前台预览跟随成功结果。失败时保留上一份有效预览。PDF 页图、图表光栅图、导出布局和文件树索引可从源内容重建。 |
 | 导出产物来源 | [export_provenance.rs](src/export_provenance.rs) 管理项目内的 PDF 和 Markdown 来源指纹。导出方登记生成时的内容，知识库索引读取登记以识别派生副本。PDF 可按指纹识别改名后的副本，Markdown 导出被编辑后可以独立索引。 |

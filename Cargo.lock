@@ -2616,6 +2616,7 @@ dependencies = [
  "folio-markdown-editor",
  "folio-pdf",
  "folio-pdf-viewer",
+ "folio-rag",
  "folio-ui",
  "gpui-kit",
  "gpui-webview",
@@ -2640,7 +2641,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "sqlite-vec",
  "syn 2.0.119",
  "tempfile",
  "ttf-parser",
@@ -2705,6 +2705,20 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+]
+
+[[package]]
+name = "folio-rag"
+version = "0.1.0"
+dependencies = [
+ "folio-inference",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sqlite-vec",
+ "uuid",
 ]
 
 [[package]]

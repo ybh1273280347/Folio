@@ -807,7 +807,7 @@ impl Workspace {
                     let clean_heading = heading
                         .as_deref()
                         .and_then(|h| h.rsplit(" > ").next())
-                        .map(crate::rag::pipeline::clean_heading_text);
+                        .map(folio_rag::snippet::clean_heading_text);
                     md.update(cx, |pane, cx| {
                         pane.jump_to_search_hit(
                             *line_start,
