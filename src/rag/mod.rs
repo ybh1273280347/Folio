@@ -5,7 +5,7 @@ pub mod client;
 pub mod ocr;
 pub mod pipeline;
 pub(crate) mod project_index;
-pub mod store;
+pub use folio_rag::AccuratePdfMode;
 
 pub use crate::model::RagConfig;
 use serde::{Deserialize, Serialize};
@@ -24,13 +24,6 @@ pub struct SubSearch {
     #[serde(rename = "type")]
     pub kind: SubSearchType,
     pub query: String,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AccuratePdfMode {
-    OnlyOcr,
-    All,
 }
 
 #[derive(Clone, Debug, Deserialize)]

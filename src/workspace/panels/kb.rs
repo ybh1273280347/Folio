@@ -11,11 +11,11 @@ use crate::{
     rag::{
         SearchHit,
         pipeline::KbSearchSnapshots,
-        store::{PdfLibraryItem, StoreStats},
     },
     ui::{RADIUS, SPACING, SharedSelectionIndicator},
     workspace::Workspace,
 };
+use folio_rag::store::{PdfLibraryItem, StoreStats};
 use gpui_kit::{
     base::StyledExt,
     component::input::{InputEvent, InputState},

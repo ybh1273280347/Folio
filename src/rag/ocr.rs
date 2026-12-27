@@ -8,8 +8,8 @@ use super::{
     AccuratePdfMode, PdfPageMarkdown, PdfReadResult, RagConfig, RagError,
     extract::extract_pdf_pages,
     client::Endpoint,
-    store::{PdfLibraryItem, RagStore},
 };
+use folio_rag::store::{PdfLibraryItem, RagStore};
 use crate::export_provenance::record_derived_markdown;
 use crate::files::sha256_hex;
 use crate::http::{self, RequestOptions};

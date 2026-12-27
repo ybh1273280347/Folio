@@ -6,9 +6,9 @@ use crate::rag::{
     collect_eligible_paths,
     ocr::{self, OcrProgressEvent},
     pipeline::KbSearchCache,
-    project_index::{LibrarySnapshot, ProjectIndex, ReindexOptions, search_library},
-    store::{self, PdfLibraryItem, RagStore, StoreStats},
+    project_index::{self, LibrarySnapshot, ProjectIndex, ReindexOptions, search_library},
 };
+use folio_rag::store::{PdfLibraryItem, RagStore, StoreStats};
 use gpui_kit::{AppContext, Context, RenderImage, Window};
 
 use std::{
@@ -261,7 +261,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        match store::load_pdf_ocr_ignores(&root) {
+        match project_index::load_pdf_ocr_ignores(&root) {
             Ok(ignored) => self.right_panel.kb.ignored_pdf_hashes = ignored,
             Err(error) => self.report(error, cx),
         }
@@ -282,7 +282,7 @@ impl Workspace {
         let Some((_, root)) = self.active_rag_root() else {
             return;
         };
-        if let Err(error) = store::set_pdf_ocr_ignored(&root, hash, ignored) {
+        if let Err(error) = project_index::set_pdf_ocr_ignored(&root, hash, ignored) {
             self.report(error, cx);
             return;
         }

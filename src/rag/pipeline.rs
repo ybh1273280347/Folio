@@ -6,8 +6,8 @@ use super::{
     extract::chunk_annotations,
     client::{EmbeddingClient, RerankClient},
     doc_kind, ocr,
-    store::{RagStore, ScoredChunk, is_near_duplicate, path_matches_filters},
 };
+use folio_rag::store::{DocumentMeta, RagStore, ScoredChunk, is_near_duplicate, path_matches_filters};
 use crate::{
     annotations::AnnotationItem,
     export_provenance::{
@@ -367,7 +367,7 @@ fn sync_annotations(
     eligible_paths: &[String],
     store: &mut RagStore,
     live_set: &mut HashSet<String>,
-    existing: &HashMap<String, super::store::DocumentMeta>,
+    existing: &HashMap<String, DocumentMeta>,
 ) -> Result<usize, RagError> {
     let mut sidecars = BTreeSet::new();
     for path in eligible_paths {

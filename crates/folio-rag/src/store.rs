@@ -1,6 +1,6 @@
 //! SQLite storage layer using WAL, FTS5 trigram, and statically linked sqlite-vec.
 
-use folio_rag::chunker::ChunkDraft;
+use crate::chunker::ChunkDraft;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     collections::{HashMap, HashSet},
@@ -88,48 +88,6 @@ pub struct StoreStats {
     pub needs_ocr_files: Vec<String>,
 }
 
-// Keep user choices in project metadata so replacing the derived RAG index preserves them.
-fn open_pdf_ocr_ignores(root: &Path, create: bool) -> Result<Option<Connection>, String> {
-    let db = crate::storage::project_metadata_path(root);
-    let Some(conn) = crate::storage::open_metadata_index(&db, create)? else {
-        return Ok(None);
-    };
-    if create {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pdf_ocr_ignores (content_hash TEXT NOT NULL PRIMARY KEY);",
-        )
-        .map_err(|e| e.to_string())?;
-    } else if !crate::storage::metadata_has_table(&conn, "pdf_ocr_ignores")
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(None);
-    }
-    Ok(Some(conn))
-}
-
-/// Content fingerprints survive renames. Replacing a PDF with new content gets a fresh reminder.
-pub(crate) fn load_pdf_ocr_ignores(root: &Path) -> Result<HashSet<String>, String> {
-    let Some(conn) = open_pdf_ocr_ignores(root, false)? else {
-        return Ok(HashSet::new());
-    };
-    let mut stmt = conn
-        .prepare("SELECT content_hash FROM pdf_ocr_ignores")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
-    rows.collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())
-}
-
-pub(crate) fn set_pdf_ocr_ignored(root: &Path, hash: &str, ignored: bool) -> Result<(), String> {
-    let conn = open_pdf_ocr_ignores(root, true)?.expect("create opens the metadata database");
-    let sql = if ignored {
-        "INSERT INTO pdf_ocr_ignores (content_hash) VALUES (?1) ON CONFLICT DO NOTHING"
-    } else {
-        "DELETE FROM pdf_ocr_ignores WHERE content_hash = ?1"
-    };
-    conn.execute(sql, [hash]).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 pub struct RagStore {
     conn: Connection,
     embed_dim: usize,
@@ -137,7 +95,7 @@ pub struct RagStore {
 }
 
 impl RagStore {
-    pub(crate) fn project_path(root: &Path) -> PathBuf {
+    pub fn project_path(root: &Path) -> PathBuf {
         root.join(".folio").join("rag.sqlite3")
     }
 
@@ -1425,7 +1383,7 @@ fn allocate_docid(tx: &Transaction<'_>, rel_path: &str, content_hash: &str) -> R
             return Ok(candidate.to_owned());
         }
     }
-    Ok(crate::files::sha256_hex(rel_path.as_bytes())[..12].to_owned())
+    Ok(crate::sha256_hex(rel_path.as_bytes())[..12].to_owned())
 }
 
 fn prune_orphans(tx: &Transaction<'_>) -> Result<bool, String> {
@@ -1458,7 +1416,7 @@ fn prune_orphans(tx: &Transaction<'_>) -> Result<bool, String> {
 
 pub fn is_pdf_path(rel_path: &str) -> bool {
     let base_path = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
-    crate::files::is_pdf(std::path::Path::new(base_path))
+    Path::new(base_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
 pub fn is_near_duplicate(candidate: &str, selected: &[String]) -> bool {
@@ -1830,16 +1788,16 @@ mod tests {
             .upsert_document("papers/done.pdf", "pdf", "hash_done", 1, 10, "indexed", Some("done"), Some("mineru"), Some(&[]))
             .unwrap();
 
-        let only_ocr = store.pdf_upgrade_candidates(crate::rag::AccuratePdfMode::OnlyOcr, &[]).unwrap();
+        let only_ocr = store.pdf_upgrade_candidates(crate::AccuratePdfMode::OnlyOcr, &[]).unwrap();
         assert_eq!(only_ocr.len(), 1);
         assert_eq!(only_ocr[0].0, "papers/scan.pdf");
 
-        let all = store.pdf_upgrade_candidates(crate::rag::AccuratePdfMode::All, &[]).unwrap();
+        let all = store.pdf_upgrade_candidates(crate::AccuratePdfMode::All, &[]).unwrap();
         assert_eq!(all.len(), 2);
 
         let selected = store
             .pdf_upgrade_candidates(
-                crate::rag::AccuratePdfMode::All,
+                crate::AccuratePdfMode::All,
                 &["papers\\text.pdf".to_owned()],
             )
             .unwrap();
