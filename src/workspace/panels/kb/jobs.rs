@@ -5,9 +5,9 @@ use crate::rag::{
     DirtyDocument, RagError,
     collect_eligible_paths,
     ocr::{self, OcrProgressEvent},
-    pipeline::KbSearchCache,
     project_index::{self, LibrarySnapshot, ProjectIndex, ReindexOptions, search_library},
 };
+use folio_rag::search::KbSearchCache;
 use folio_rag::store::{PdfLibraryItem, RagStore, StoreStats};
 use gpui_kit::{AppContext, Context, RenderImage, Window};
 

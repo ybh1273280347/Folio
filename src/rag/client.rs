@@ -4,6 +4,7 @@ use super::RagConfig;
 #[cfg(windows)]
 use folio_inference::cuda_engine;
 use crate::http::{self, RequestOptions};
+use folio_rag::search::{QueryEmbedder, Reranker};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -247,8 +248,10 @@ impl EmbeddingClient {
         }
         check_health(&self.endpoint)
     }
+}
 
-    pub fn ensure_ready(&self) -> bool {
+impl QueryEmbedder for EmbeddingClient {
+    fn ensure_ready(&self) -> bool {
         #[cfg(windows)]
         if self.can_use_native_cuda() {
             if cuda_engine::ensure_ready(&self.model_path, false, self.idle_release_secs) {
@@ -262,6 +265,12 @@ impl EmbeddingClient {
         self.ensure_http_ready()
     }
 
+    fn embed_queries(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+        self.embed_batches(queries, true)
+    }
+}
+
+impl EmbeddingClient {
     fn ensure_http_ready(&self) -> bool {
         probe_or_spawn(
             &self.endpoint,
@@ -275,10 +284,6 @@ impl EmbeddingClient {
 
     pub fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
         self.embed_batches(texts, false)
-    }
-
-    pub fn embed_queries(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>, String> {
-        self.embed_batches(queries, true)
     }
 
     fn embed_batches(&self, texts: &[&str], is_query: bool) -> Result<Vec<Vec<f32>>, String> {
@@ -413,7 +418,20 @@ impl RerankClient {
         check_health(&self.endpoint)
     }
 
-    pub fn ensure_ready(&self) -> bool {
+    fn ensure_http_ready(&self) -> bool {
+        probe_or_spawn(
+            &self.endpoint,
+            &self.server_bin,
+            &self.model_path,
+            self.auto_manage,
+            self.idle_release_secs,
+            &["--reranking", "--pooling", "rank"],
+        )
+    }
+}
+
+impl Reranker for RerankClient {
+    fn ensure_ready(&self) -> bool {
         #[cfg(windows)]
         if self.can_use_native_cuda() {
             if cuda_engine::ensure_ready(&self.model_path, true, self.idle_release_secs) {
@@ -426,18 +444,7 @@ impl RerankClient {
         self.ensure_http_ready()
     }
 
-    fn ensure_http_ready(&self) -> bool {
-        probe_or_spawn(
-            &self.endpoint,
-            &self.server_bin,
-            &self.model_path,
-            self.auto_manage,
-            self.idle_release_secs,
-            &["--reranking", "--pooling", "rank"],
-        )
-    }
-
-    pub fn rerank(&self, query: &str, documents: &[&str]) -> Result<Vec<f64>, String> {
+    fn rerank(&self, query: &str, documents: &[&str]) -> Result<Vec<f64>, String> {
         if documents.is_empty() {
             return Ok(Vec::new());
         }

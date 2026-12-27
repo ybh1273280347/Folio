@@ -91,7 +91,6 @@ pub struct StoreStats {
 pub struct RagStore {
     conn: Connection,
     embed_dim: usize,
-    project_root: PathBuf,
 }
 
 impl RagStore {
@@ -114,12 +113,7 @@ impl RagStore {
         )
         .map_err(|e| format!("配置 SQLite PRAGMA 失败: {e}"))?;
 
-        let project_root = db_path
-            .parent()
-            .and_then(Path::parent)
-            .expect("RAG database path has a project root")
-            .to_path_buf();
-        let mut store = Self { conn, embed_dim, project_root };
+        let mut store = Self { conn, embed_dim };
         store.ensure_schema(embed_model, embed_dim, false)?;
         Ok(store)
     }
@@ -145,12 +139,7 @@ impl RagStore {
                 == Some(dim_str.as_str())
             && Self::get_meta(&conn, "embed_model").ok().flatten().as_deref() == Some(embed_model);
         if schema_ok {
-            let project_root = db_path
-                .parent()
-                .and_then(Path::parent)
-                .expect("RAG database path has a project root")
-                .to_path_buf();
-            return Ok(Self { conn, embed_dim, project_root });
+            return Ok(Self { conn, embed_dim });
         }
         drop(conn);
         Self::open(db_path, embed_model, embed_dim)
@@ -193,15 +182,7 @@ impl RagStore {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(0);
 
-        let mut store = Self {
-            conn,
-            embed_dim,
-            project_root: db_path
-                .parent()
-                .and_then(Path::parent)
-                .expect("RAG database path has a project root")
-                .to_path_buf(),
-        };
+        let mut store = Self { conn, embed_dim };
         let tx = store
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -209,10 +190,6 @@ impl RagStore {
         Self::ensure_documents_trash_column(&tx)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some(store))
-    }
-
-    pub fn project_root(&self) -> &Path {
-        &self.project_root
     }
 
     pub fn with_read_snapshot<T>(

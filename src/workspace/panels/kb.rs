@@ -8,13 +8,10 @@ pub(in crate::workspace) use jobs::RagSyncState;
 
 use crate::{
     i18n::right_panel as rp,
-    rag::{
-        SearchHit,
-        pipeline::KbSearchSnapshots,
-    },
     ui::{RADIUS, SPACING, SharedSelectionIndicator},
     workspace::Workspace,
 };
+use folio_rag::{SearchHit, search::KbSearchSnapshots};
 use folio_rag::store::{PdfLibraryItem, StoreStats};
 use gpui_kit::{
     base::StyledExt,

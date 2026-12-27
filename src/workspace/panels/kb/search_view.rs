@@ -20,15 +20,13 @@ use super::{
 use crate::{
     files,
     i18n::right_panel as rp,
-    rag::{
-        SearchHit,
-        pipeline::{KbSearchSnapshots, clean_heading_text},
-    },
     ui::{
         FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip,
     },
     workspace::{Workspace, panels::RightPanelView},
 };
+
+use folio_rag::{SearchHit, search::KbSearchSnapshots, snippet::clean_heading_text};
 
 struct FileHitGroup<'a> {
     clean_path: &'a str,
