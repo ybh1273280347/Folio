@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{MouseButton, Subscription};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensions};
+use gpui_kit::base::{StyledExt, text::MarkdownExtensions};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -37,15 +37,6 @@ pub enum PdfPaneEvent {
 }
 impl EventEmitter<PdfPaneEvent> for PdfPane {}
 
-#[derive(Clone)]
-struct PdfAnnotationsResizeDrag;
-
-impl Render for PdfAnnotationsResizeDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
 pub struct PdfPane {
     path: PathBuf,
     view: Option<Entity<PdfView>>,
@@ -64,9 +55,6 @@ pub struct PdfPane {
     annotation_list_scroll: ScrollHandle,
     annotation_comment_input: Entity<TextareaState>,
     drawer_comment_input: Entity<TextareaState>,
-    annotations_drawer_open: bool,
-    annotations_drawer_width: f32,
-    annotations_drawer_drag: Option<(f32, f32)>,
     pending_jump_page: Option<usize>,
     pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
@@ -130,6 +118,8 @@ fn pdf_strings() -> PdfStrings {
         all_pages: PDF_TAB_ALL_PAGES.get(),
         bookmarks: PDF_TAB_BOOKMARKS.get(),
         outline: PDF_TAB_OUTLINE.get(),
+        annotations: PDF_TAB_ANNOTATIONS.get(),
+        annotations_count: pdf_ann_count,
         open_failed: PDF_OPEN_FAILED.get(),
         loading: PDF_LOADING.get(),
         page_number: pdf_page_number,
@@ -181,15 +171,6 @@ impl PdfPane {
         if let Some(view) = self.view.clone() {
             view.update(cx, |v, cx| v.toggle_search(window, cx));
         }
-        cx.notify();
-    }
-
-    pub fn is_annotations_open(&self) -> bool {
-        self.annotations_drawer_open
-    }
-
-    pub fn toggle_annotations_drawer(&mut self, cx: &mut Context<Self>) {
-        self.annotations_drawer_open = !self.annotations_drawer_open;
         cx.notify();
     }
 
@@ -255,8 +236,9 @@ impl PdfPane {
             MathDisplaySize::Ai,
             cx,
         );
-        let math_sub = cx.subscribe(&math, |_, _, event: &MathReady, cx| {
+        let math_sub = cx.subscribe(&math, |this, _, event: &MathReady, cx| {
             if matches!(event, MathReady::Ready) {
+                this.sync_annotations_sidebar(cx);
                 cx.notify();
             }
         });
@@ -313,9 +295,6 @@ impl PdfPane {
             annotation_list_scroll: ScrollHandle::new(),
             annotation_comment_input,
             drawer_comment_input,
-            annotations_drawer_open: false,
-            annotations_drawer_width: 268.0,
-            annotations_drawer_drag: None,
             pending_jump_page: None,
             pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
@@ -418,12 +397,23 @@ impl PdfPane {
             .collect()
     }
 
+    fn sync_annotations_sidebar(&self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.view {
+            let count = self.annotation_note_count();
+            view.update(cx, |v, cx| v.set_annotation_count(count, cx));
+        }
+    }
+
     fn sync_highlights(&self, cx: &mut Context<Self>) {
         let Some(view) = &self.view else {
             return;
         };
         let highlights = self.build_highlights();
-        view.update(cx, |v, cx| v.set_highlights(highlights, cx));
+        let count = self.annotation_note_count();
+        view.update(cx, |v, cx| {
+            v.set_highlights(highlights, cx);
+            v.set_annotation_count(count, cx);
+        });
     }
 
     fn mount_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -437,11 +427,22 @@ impl PdfPane {
         let pending_synctex = self.pending_synctex.take();
         let highlights = self.build_highlights();
         let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
+        let note_count = self.annotation_note_count();
+        let weak_pane = cx.entity().downgrade();
         view.update(cx, |v, cx| {
             v.set_questions(self.question_marks(), cx);
             v.set_highlight_palette(palette, cx);
             v.set_highlights(highlights, cx);
             v.set_bookmarks(bookmarks, cx);
+            v.set_annotations_panel(
+                move |_window, cx| {
+                    weak_pane
+                        .update(cx, |pane, cx| pane.render_annotations_sidebar_body(cx))
+                        .unwrap_or_else(|_| Empty.into_any_element())
+                },
+                note_count,
+                cx,
+            );
             if let Some(page) = pending_jump {
                 v.flash_to_page(page, cx);
             }
@@ -719,6 +720,7 @@ impl PdfPane {
             Ok(())
         }, cx) {
             self.editing_drawer_annotation_id = None;
+            self.sync_annotations_sidebar(cx);
         }
     }
 
@@ -1205,50 +1207,7 @@ impl PdfPane {
         )
     }
 
-    fn render_annotations_drawer_slot(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let ann_open = self.annotations_drawer_open;
-        let ann_progress = ui::sample_drawer(
-            ("pdf-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
-            ann_open,
-            window,
-            cx,
-        );
-        let ann_rendered = ann_open || ann_progress > 0.001;
-        let drawer_width = self.annotations_drawer_width.clamp(180., 700.);
-        let drag_pane = cx.entity();
-        ann_rendered.then(|| {
-            ui::horizontal_drawer(
-                ui::DrawerSide::Right,
-                ann_open,
-                ann_progress,
-                drawer_width,
-                self.render_annotations_drawer(cx),
-            )
-            .when(ann_open && ann_progress >= 0.999, |drawer| {
-                drawer.child(
-                    resize_handle("pdf-annotations-resize", Axis::Horizontal)
-                        .inside(HandleEdge::Leading)
-                        .on_drag(PdfAnnotationsResizeDrag, move |_, _, window, cx| {
-                            let start_x = f32::from(window.mouse_position().x);
-                            drag_pane.update(cx, |pane, _| {
-                                pane.annotations_drawer_drag = Some((
-                                    start_x,
-                                    pane.annotations_drawer_width.clamp(180., 700.),
-                                ));
-                            });
-                            cx.new(|_| PdfAnnotationsResizeDrag)
-                        }),
-                )
-            })
-            .into_any_element()
-        })
-    }
-
-    fn render_annotations_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_annotations_sidebar_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
         let pdf_annotations: Vec<&AnnotationItem> = self
             .annotations
@@ -1332,6 +1291,7 @@ impl PdfPane {
                                 this.editing_drawer_annotation_id = None;
                                 this.annotation_list_focus.focus(window, cx);
                             }
+                            this.sync_annotations_sidebar(cx);
                             cx.notify();
                         }
                     }))
@@ -1396,6 +1356,7 @@ impl PdfPane {
                                                                 input.focus(window, cx);
                                                             });
                                                         });
+                                                        this.sync_annotations_sidebar(cx);
                                                         cx.notify();
                                                     }
                                                 })),
@@ -1437,6 +1398,7 @@ impl PdfPane {
                                                 if ev.keystroke.key == "escape" {
                                                     this.editing_drawer_annotation_id = None;
                                                     this.annotation_list_focus.focus(window, cx);
+                                                    this.sync_annotations_sidebar(cx);
                                                     cx.stop_propagation();
                                                     cx.notify();
                                                 }
@@ -1452,14 +1414,15 @@ impl PdfPane {
                                                 .border_t_1()
                                                 .border_color(palette.subtle_divider())
                                                 .flex()
+                                                .flex_wrap()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(ui::SPACING.inline)
+                                                .gap(ui::SPACING.inline_tight)
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(ui::SPACING.inline)
+                                                        .gap(ui::SPACING.inline_tight)
                                                         .children(drawer_swatches),
                                                 )
                                                 .child(
@@ -1482,6 +1445,7 @@ impl PdfPane {
                                                                         None;
                                                                     this.annotation_list_focus
                                                                         .focus(window, cx);
+                                                                    this.sync_annotations_sidebar(cx);
                                                                     cx.notify();
                                                                 },
                                                             )),
@@ -1566,93 +1530,56 @@ impl PdfPane {
 
         div()
             .id("pdf-annotations-drawer")
-            .flex()
-            .flex_col()
+            .relative()
+            .flex_1()
             .w_full()
             .min_w_0()
-            .h_full()
             .min_h_0()
-            .flex_shrink_0()
-            .bg(gpui_kit::rgb(palette.background))
-            .border_l_1()
-            .border_color(palette.subtle_divider())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
             .child(
                 div()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .px(ui::SPACING.inset)
-                    .border_b_1()
-                    .border_color(palette.subtle_divider())
+                    .id("pdf-ann-drawer-list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.annotation_list_scroll)
+                    .px(ui::SPACING.inset_compact)
+                    .py(ui::SPACING.inset_compact)
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .child(crate::i18n::media::pdf_ann_count(pdf_annotations.len())),
-                    )
-                    .child(
-                        ui::control("pdf-ann-drawer-close", IconName::Close).on_click(cx.listener(
-                            |this, _, _window, cx| {
-                                this.annotations_drawer_open = false;
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .flex_col()
+                    .gap(ui::SPACING.inline_tight)
+                    .when(pdf_annotations.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .w_full()
+                                .py(ui::SPACING.section)
+                                .px(ui::SPACING.inset)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(ui::SPACING.inline)
+                                .text_center()
+                                .child(
+                                    ui::icon(IconName::MessageSquareText)
+                                        .size(px(22.))
+                                        .text_color(gpui_kit::rgb(palette.muted)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                        .child(crate::i18n::media::PDF_ANN_EMPTY.get()),
+                                ),
+                        )
+                    })
+                    .children(groups),
             )
             .child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("pdf-ann-drawer-list")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.annotation_list_scroll)
-                            .px(ui::SPACING.inset_compact)
-                            .pb(ui::SPACING.inset)
-                            .flex()
-                            .flex_col()
-                            .gap(ui::SPACING.inline_tight)
-                            .when(pdf_annotations.is_empty(), |list| {
-                                list.child(
-                                    div()
-                                        .w_full()
-                                        .py(ui::SPACING.section)
-                                        .px(ui::SPACING.inset)
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap(ui::SPACING.inline)
-                                        .text_center()
-                                        .child(
-                                            ui::icon(IconName::MessageSquareText)
-                                                .size(px(22.))
-                                                .text_color(gpui_kit::rgb(palette.muted)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(gpui_kit::rgb(palette.muted))
-                                                .child(crate::i18n::media::PDF_ANN_EMPTY.get()),
-                                        ),
-                                )
-                            })
-                            .children(groups),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(ui::scrollbar_vertical(&self.annotation_list_scroll)),
-                    ),
+                    .absolute()
+                    .inset_0()
+                    .child(ui::scrollbar_vertical(&self.annotation_list_scroll)),
             )
             .into_any_element()
     }
@@ -1686,7 +1613,6 @@ impl Render for PdfPane {
                         |this| &mut this.translate,
                     )),
             );
-        let drawer = self.render_annotations_drawer_slot(window, cx);
         let content = div()
             .id("pdf-annotations-layout")
             .relative()
@@ -1694,21 +1620,7 @@ impl Render for PdfPane {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .on_drag_move(cx.listener(
-                |pane, event: &DragMoveEvent<PdfAnnotationsResizeDrag>, _, cx| {
-                    let Some((start_x, start_w)) = pane.annotations_drawer_drag else {
-                        return;
-                    };
-                    let delta = f32::from(event.event.position.x) - start_x;
-                    let next_w = (start_w - delta).clamp(180., 700.).round();
-                    if (pane.annotations_drawer_width - next_w).abs() >= 1.0 {
-                        pane.annotations_drawer_width = next_w;
-                        cx.notify();
-                    }
-                },
-            ))
-            .child(div().flex_1().min_w_0().h_full().child(viewer))
-            .children(drawer);
+            .child(div().flex_1().min_w_0().h_full().child(viewer));
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.translate.is_hovered() {

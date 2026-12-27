@@ -209,6 +209,7 @@ pub const PDF_NO_BOOKMARKS: BiText = BiText::new("暂无书签", "No bookmarks y
 pub const PDF_TAB_ALL_PAGES: BiText = BiText::new("全部页面", "All Pages");
 pub const PDF_TAB_BOOKMARKS: BiText = BiText::new("书签", "Bookmarks");
 pub const PDF_TAB_OUTLINE: BiText = BiText::new("文档大纲", "Outline");
+pub const PDF_TAB_ANNOTATIONS: BiText = BiText::new("批注", "Annotations");
 pub const PDF_OPEN_FAILED: BiText = BiText::new("无法打开此 PDF", "This PDF couldn't be opened");
 pub const PDF_LOADING: BiText = BiText::new("正在加载 PDF…", "Loading PDF…");
 

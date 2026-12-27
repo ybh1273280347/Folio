@@ -323,7 +323,6 @@ impl Workspace {
                     titlebar,
                     pdf_pane,
                     SharedString::from(format!("reading-pdf-search-{path}")),
-                    SharedString::from(format!("reading-pdf-annotations-{path}")),
                     palette,
                     cx,
                 );

@@ -219,6 +219,8 @@ pub enum OutlineMode {
     Bookmarks,
     /// Collapsible hierarchical PDF outline tree ("文档大纲").
     Directory,
+    /// Host-provided annotations list ("批注").
+    Annotations,
 }
 
 impl OutlineMode {
@@ -226,6 +228,7 @@ impl OutlineMode {
         match raw {
             1 => Self::Bookmarks,
             2 => Self::Directory,
+            3 => Self::Annotations,
             _ => Self::Thumbnails,
         }
     }
@@ -235,6 +238,7 @@ impl OutlineMode {
             Self::Thumbnails => 0,
             Self::Bookmarks => 1,
             Self::Directory => 2,
+            Self::Annotations => 3,
         }
     }
 }
@@ -464,6 +468,8 @@ pub struct PdfStrings {
     pub all_pages: &'static str,
     pub bookmarks: &'static str,
     pub outline: &'static str,
+    pub annotations: &'static str,
+    pub annotations_count: fn(usize) -> String,
     pub open_failed: &'static str,
     pub loading: &'static str,
     pub page_number: fn(usize) -> String,
@@ -569,8 +575,12 @@ pub struct PdfView {
     bookmarks: BTreeSet<usize>,
     bookmark_scroll: ScrollHandle,
     bookmark_scrollbar_drag: Option<f32>,
-    /// Shared-element sliding indicator state for the 3-tab sidebar header.
+    /// Shared-element sliding indicator state for the sidebar header tabs.
     outline_tab_selection: SharedSelectionIndicator<OutlineMode>,
+    /// Optional host-provided renderer for the 4th sidebar tab (annotations).
+    annotations_renderer: Option<std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App) -> gpui::AnyElement>>,
+    /// Number of annotation notes shown in the sidebar header when active.
+    annotation_count: usize,
     document_generation: u64,
     scroll: ScrollHandle,
     /// Left page of a horizontal pair. None keeps the continuous column.
@@ -749,6 +759,8 @@ impl PdfView {
             bookmark_scroll: ScrollHandle::new(),
             bookmark_scrollbar_drag: None,
             outline_tab_selection: SharedSelectionIndicator::default(),
+            annotations_renderer: None,
+            annotation_count: 0,
             document_generation: 0,
             scroll: ScrollHandle::new(),
             spread: None,
@@ -769,7 +781,7 @@ impl PdfView {
             collapsed_outline: std::collections::BTreeSet::new(),
             toc_scroll: ScrollHandle::new(),
             toc_scrollbar_drag: None,
-            toc_width: 196.0,
+            toc_width: 244.0,
             toc_drag: None,
             links: Vec::new(),
             highlights: Vec::new(),
@@ -1239,8 +1251,29 @@ impl PdfView {
         self.toggle_page_bookmark(page, cx);
     }
 
+    /// Attach a host-provided renderer for the 4th sidebar tab (annotations).
+    pub fn set_annotations_panel(
+        &mut self,
+        renderer: impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyElement + 'static,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations_renderer = Some(std::rc::Rc::new(renderer));
+        self.annotation_count = count;
+        cx.notify();
+    }
+
+    /// Update the annotation note count and refresh the annotations sidebar tab.
+    pub fn set_annotation_count(&mut self, count: usize, cx: &mut Context<Self>) {
+        self.annotation_count = count;
+        cx.notify();
+    }
+
     /// Switch the active left sidebar view and remember the choice.
     pub fn set_outline_mode(&mut self, mode: OutlineMode, cx: &mut Context<Self>) {
+        if mode == OutlineMode::Annotations && self.annotations_renderer.is_none() {
+            return;
+        }
         if self.outline_mode == mode {
             return;
         }
@@ -1252,7 +1285,7 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Toggle the unified left-hand outline panel (pages, bookmarks, directory).
+    /// Toggle the unified left-hand outline panel (pages, bookmarks, directory, annotations).
     pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
         self.outline_open = !self.outline_open;
         if self.outline_open {
