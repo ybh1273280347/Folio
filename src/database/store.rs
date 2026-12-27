@@ -613,6 +613,12 @@ mod tests {
             row_a_draft.properties.get("status"),
             Some(&CellValue::Text("精读中".into()))
         );
+        let cached: String = Connection::open(&db).unwrap().query_row(
+            "SELECT props_json FROM document_properties_cache WHERE path = 'papers/a.md'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(serde_json::from_str::<BTreeMap<String, CellValue>>(&cached).unwrap(), row_a.properties);
 
         // Relocate folder updates non-MD custom properties cleanly.
         relocate_paths(&db, &[("papers".into(), "archive".into())], true).unwrap();

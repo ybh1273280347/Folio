@@ -11,7 +11,7 @@ use gpui_kit::{Context, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use folio_properties::{CellValue, PropertySchema, coerce_cell_for_type};
+use folio_properties::{CellValue, PropertySchema};
 use super::super::{Workspace, documents::BaseSourceError};
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
@@ -465,10 +465,10 @@ fn serialize_document_row(
     group_key: Option<&str>,
 ) -> Value {
     let mut props = serde_json::Map::new();
-    for (k, v) in &row.properties {
-        let ty = doc.column_type(&ColumnKey::Property(k.clone()));
-        let coerced = coerce_cell_for_type(v, Some(ty));
-        props.insert(k.clone(), cell_to_json(&coerced));
+    for key in row.properties.keys() {
+        let column = ColumnKey::Property(key.clone());
+        let cell = row.cell_value(&column, Some(doc.column_type(&column)));
+        props.insert(key.clone(), cell_to_json(&cell));
     }
     json!({
         "path": row.path,
@@ -508,8 +508,8 @@ fn json_value_to_cell(v: &Value) -> CellValue {
                 CellValue::Text(s.trim().to_owned())
             }
         }
-        Value::Array(arr) => {
-            let items = json_value_to_string_list(&Value::Array(arr.clone()));
+        Value::Array(_) => {
+            let items = json_value_to_string_list(v);
             if items.is_empty() {
                 CellValue::Empty
             } else {
@@ -601,6 +601,32 @@ fn resolve_creatable_target(canonical_root: &Path, rel: &str) -> Result<PathBuf,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_schema_projects_legacy_cells_into_tool_values() {
+        let doc = BaseDocument::from_json(r#"{"properties":[
+            {"key":"rating","ty":"number"},{"key":"legacy","ty":"number"},
+            {"key":"done","ty":"bool"},{"key":"due","ty":"date"},
+            {"key":"topics","ty":"multi_select"},{"key":"missing"},{"key":"empty"}
+        ]}"#).unwrap();
+        let row = crate::database::model::DocumentRow {
+            path: "a.md".into(), title: "a".into(), kind: files::FileKind::Markdown,
+            folder: String::new(), modified_ms: 0, tags: vec![], backlinks: 0,
+            properties: BTreeMap::from([
+                ("rating".into(), CellValue::Text("4.5".into())),
+                ("legacy".into(), CellValue::Text("NaN".into())),
+                ("done".into(), CellValue::Text("false".into())),
+                ("due".into(), CellValue::Text("2026-12-31".into())),
+                ("topics".into(), CellValue::Text("Rust, GPUI".into())),
+                ("empty".into(), CellValue::Text(String::new())),
+                ("removed".into(), json_value_to_cell(&Value::Null)),
+            ]),
+        };
+        assert_eq!(serialize_document_row(&row, &doc, None)["properties"], json!({
+            "rating":4.5, "legacy":"NaN", "done":false, "due":"2026-12-31",
+            "topics":["Rust","GPUI"], "empty":"", "removed":null
+        }));
+    }
 
     #[test]
     fn validates_relative_and_base_paths() {
