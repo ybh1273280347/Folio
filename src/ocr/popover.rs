@@ -16,6 +16,10 @@ use std::time::Duration;
 
 pub enum OcrEvent {
     Dismiss,
+    AskAi {
+        text: SharedString,
+        anchor: Point<Pixels>,
+    },
 }
 
 pub struct OcrPopover {
@@ -92,6 +96,20 @@ impl Render for OcrPopover {
             Some(Err(error)) => content.text_color(rgb(0xd93025)).child(error.clone()),
             Some(Ok(text)) if text.trim().is_empty() => content.child(media::OCR_EMPTY.get()),
             Some(Ok(text)) => {
+                let quote = text.clone();
+                actions = actions.child(
+                    result_popover::button(
+                        "ocr-ask-ai",
+                        IconName::Sparkles,
+                        media::PDF_ASK_AI.get(),
+                    )
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        cx.emit(OcrEvent::AskAi {
+                            text: quote.clone(),
+                            anchor: window.mouse_position(),
+                        });
+                    })),
+                );
                 let (icon, tip) = if self.show_source {
                     (IconName::Eye, workspace::PREVIEW_TITLE)
                 } else {

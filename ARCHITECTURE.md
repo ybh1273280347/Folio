@@ -68,7 +68,7 @@ flowchart LR
 - [rag/extract.rs](src/rag/extract.rs) 从 PDF 和批注提取内容，[rag/pipeline.rs](src/rag/pipeline.rs) 将项目文件、OCR 缓存和向量增量同步到索引。[ProjectIndex](src/rag/project_index.rs) 按路径和内容哈希识别未修改的 PDF 导出稿，供检索结果去重和共享原文件配额。
 - [folio-inference](crates/folio-inference/src/lib.rs) 管理 Qwen3 分词器、查询指令和 Windows 原生 CUDA 推理。分块与推理共享分词器，HTTP 与 CUDA 共用查询格式。[rag/client.rs](src/rag/client.rs) 根据应用设置选择后端，负责服务进程管理、回退和触发空闲释放。
 - 可选的 [ocr](crates/folio-inference/src/ocr.rs) 模块接收带行跨度的 BGRA 图像，复用本地识别引擎。Windows 且具备 SM ≥ 8.0 GPU 与 `HunyuanOCR-Q8_0` 双 GGUF 权重时，优先走原生 PTX 8.0 引擎（[hunyuan.rs](crates/folio-inference/src/ocr/hunyuan.rs) + [hunyuan_ptx.rs](crates/folio-inference/src/ocr/hunyuan_ptx.rs)），经 [postprocess.rs](crates/folio-inference/src/ocr/postprocess.rs) 清理空标题并将无合并单元格的 HTML 表格自动转为 Markdown；不可用时自动回退到 [CPU 后端](crates/folio-inference/src/ocr/cpu.rs)（PP-OCRv6 Small + ONNX Runtime），[stage-ocr.ps1](scripts/stage-ocr.ps1) 校验并部署 CPU 资源到可执行文件旁的 `ocr/`。此路径独立于知识库的整篇云端 OCR。
-- [PDF 窗格](src/pdf/pane.rs) 将框选坐标映射到页面位图并发起后台识别。每次框选都有独立的 [OCR 结果浮层](src/ocr/popover.rs)，与[翻译](src/translate.rs)仅共享[浮层展示组件](src/ui/result_popover.rs)。
+- [PDF 窗格](src/pdf/pane.rs) 将框选坐标映射到页面位图并发起后台识别。每次框选都有独立的 [OCR 结果浮层](src/ocr/popover.rs)，与[翻译](src/translate.rs)仅共享[浮层展示组件](src/ui/result_popover.rs)。Markdown 预览从识别原文派生，复制和问 AI 始终使用原文。PDF 窗格将框选时的页码和区域关联到提问，复用文字选区的提问流程。
 
 - `files`、`model` 和 `storage` 提供无窗口的路径、格式、配置和持久化基础契约，不依赖 `Workspace` 或 GPUI 视图。
 - `database`、`tags`、`annotations`、`rag`、`graph`、`canvas` 和 `build` 拥有各自的业务模型、查询与后台任务。它们通过参数、快照和结果类型与 Workspace 交互，不持有 Workspace 的可变状态。

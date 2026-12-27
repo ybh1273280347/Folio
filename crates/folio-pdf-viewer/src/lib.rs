@@ -519,6 +519,7 @@ pub enum PdfEvent {
         box_rect: Option<NormRect>,
     },
     RecognizeSelection {
+        page: usize,
         image: Arc<RenderImage>,
         region: NormRect,
         anchor: gpui::Point<gpui::Pixels>,

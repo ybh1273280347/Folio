@@ -526,6 +526,7 @@ impl Render for PdfView {
                                         .folio_tooltip("pdf-selection", self.tip_text(self.strings.recognize))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.emit(PdfEvent::RecognizeSelection {
+                                                page: i + 1,
                                                 image: image.clone(),
                                                 region: box_rect,
                                                 anchor: window.mouse_position(),

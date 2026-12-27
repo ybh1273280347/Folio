@@ -152,6 +152,21 @@ impl PdfPane {
         }
     }
 
+    fn ask_selection(
+        &self,
+        text: &str,
+        page: usize,
+        rects: Vec<folio_pdf::NormRect>,
+        anchor: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut question = crate::ai::Question::new(text.to_owned(), crate::ai::QuestionSource::Pdf {
+            path: self.path.clone(), page,
+        });
+        question.rects = rects;
+        cx.emit(PdfPaneEvent::AskAi(question, anchor));
+    }
+
     fn question_marks(&self) -> Vec<QuestionMark> {
         self.questions.iter().enumerate().filter_map(|(index, question)| {
             match &question.source {
@@ -515,7 +530,8 @@ impl PdfPane {
                 }
                 self.sync_highlights(cx);
             }
-            PdfEvent::RecognizeSelection { image, region, anchor } => {
+            PdfEvent::RecognizeSelection { image, page, region, anchor } => {
+                let page = *page;
                 let image = image.clone();
                 let region = *region;
                 let task = cx.background_executor().spawn(async move {
@@ -537,9 +553,10 @@ impl PdfPane {
                 });
                 self.translate.dismiss();
                 let popover = cx.new(|cx| OcrPopover::new(*anchor, task, self.md_extensions.clone(), cx));
-                cx.subscribe(&popover, |this, _, event: &OcrEvent, cx| {
-                    match event {
-                        OcrEvent::Dismiss => this.ocr = None,
+                cx.subscribe(&popover, move |this, _, event: &OcrEvent, cx| {
+                    this.ocr = None;
+                    if let OcrEvent::AskAi { text, anchor } = event {
+                        this.ask_selection(text, page, vec![region], *anchor, cx);
                     }
                     cx.notify();
                 }).detach();
@@ -557,11 +574,7 @@ impl PdfPane {
                 );
             }
             PdfEvent::AskAi { text, page, rects, anchor } => {
-                let mut question = crate::ai::Question::new(text.clone(), crate::ai::QuestionSource::Pdf {
-                    path: self.path.clone(), page: *page,
-                });
-                question.rects = rects.clone();
-                cx.emit(PdfPaneEvent::AskAi(question, *anchor));
+                self.ask_selection(text, *page, rects.clone(), *anchor, cx);
             }
             PdfEvent::QuestionClicked { index, anchor } => {
                 cx.emit(PdfPaneEvent::AskAi(self.questions[*index].clone(), *anchor));
