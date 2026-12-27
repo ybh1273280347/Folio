@@ -2611,6 +2611,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "folio-canvas",
+ "folio-graph",
  "folio-inference",
  "folio-latex-core",
  "folio-markdown-editor",
@@ -2652,6 +2653,10 @@ dependencies = [
  "windows-core 0.62.2",
  "wry",
 ]
+
+[[package]]
+name = "folio-graph"
+version = "0.1.0"
 
 [[package]]
 name = "folio-inference"

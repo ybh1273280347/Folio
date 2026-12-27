@@ -9,12 +9,10 @@ use geometry::{
     Camera, compute_edge_screen_curve, fnv_hash, mix_color, point_to_cubic_bezier_dist, with_alpha,
 };
 
-use super::{
-    layout::GraphSimulation,
-    model::{
+use super::layout::GraphSimulation;
+use folio_graph::{
         GraphColorMode, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, GraphSnapshot,
         VisibleGraph, canonical_key,
-    },
 };
 use crate::{
     files,

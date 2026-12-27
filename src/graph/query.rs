@@ -1,6 +1,6 @@
 //! Read-only graph queries over a caller-supplied snapshot.
 
-use super::model::{GraphEdge, GraphEdgeKind, GraphNodeKind, GraphSnapshot, normalize_rel_path};
+use folio_graph::{GraphEdge, GraphEdgeKind, GraphNodeKind, GraphSnapshot, normalize_rel_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn attachment_filter_applies_to_a_zero_hop_path() {
-        let snapshot = GraphSnapshot::build(None, &[], &Default::default(), &["image.png".into()]).unwrap();
+        let snapshot = crate::graph::project::project_graph(None, &[], &Default::default(), &["image.png".into()]).unwrap();
         let query = GraphQuery(GraphToolOp::Path { params: PathParams {
             from_path: "image.png".into(),
             to_path: "image.png".into(),

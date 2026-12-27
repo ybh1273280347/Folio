@@ -1,6 +1,6 @@
 //! Deterministic seeding and spatial-hash force-directed layout for the knowledge graph.
 
-use super::model::{GraphColorMode, GraphNodeKind, GraphSnapshot, VisibleGraph};
+use folio_graph::{GraphColorMode, GraphNodeKind, GraphSnapshot, VisibleGraph};
 use std::collections::{HashMap, VecDeque};
 
 const WARMUP_STEPS: usize = 48;
@@ -417,7 +417,7 @@ impl GraphSimulation {
     }
 }
 
-pub(crate) fn group_key_for(node: &super::model::GraphNode, mode: GraphColorMode) -> &str {
+fn group_key_for(node: &folio_graph::GraphNode, mode: GraphColorMode) -> &str {
     match mode {
         GraphColorMode::Folder => node.folder.as_str(),
         GraphColorMode::Tag => node
@@ -437,7 +437,7 @@ pub(crate) fn group_key_for(node: &super::model::GraphNode, mode: GraphColorMode
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::model::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode};
+    use folio_graph::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode};
 
     #[test]
     fn force_layout_converges_with_finite_separated_coordinates() {

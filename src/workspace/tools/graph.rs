@@ -3,7 +3,7 @@
 use super::{ToolProjectError, super::Workspace};
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
-    graph::{model::GraphSnapshot, query::{Failure, GraphQuery}},
+    graph::{project::project_graph, query::{Failure, GraphQuery}},
 };
 use gpui_kit::{AppContext, Context, Task};
 use serde_json::Value;
@@ -47,7 +47,7 @@ impl Workspace {
         let files = self.tree.files().to_vec();
         let tags = self.tags.snapshot().clone();
         Ok(cx.background_spawn(async move {
-            let snapshot = GraphSnapshot::build(db_path.as_deref(), &files, &tags, &[])
+            let snapshot = project_graph(db_path.as_deref(), &files, &tags, &[])
                 .map_err(|error| Failure::new("graph_index_failed", error))?;
             query.execute(&snapshot)
         }))

@@ -6,7 +6,7 @@ use crate::files::{self, FileKind, ProjectFile};
 use crate::ui::{RADIUS, SPACING, with_folio_tooltip};
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 use std::path::Path;
-use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
+use crate::graph::{GraphPane, GraphPaneEvent, project::project_graph};
 use std::rc::Rc;
 
 /// Both graph panes render the same source data, but can refresh independently
@@ -151,7 +151,7 @@ impl Workspace {
         } else {
             &[]
         };
-        let snapshot = match GraphSnapshot::build(
+        let snapshot = match project_graph(
             db_path.as_deref(), self.tree.files(), self.tags.snapshot(), loose_paths,
         ) {
             Ok(snapshot) => Rc::new(snapshot),
