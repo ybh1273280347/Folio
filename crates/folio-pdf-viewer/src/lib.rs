@@ -58,6 +58,19 @@ const MIN_THUMB_H: f32 = 32.0;
 /// finds them already rendered without holding excessive CPU/GPU page bitmaps.
 const MARGIN: usize = 1;
 
+struct PageSlide {
+    started: std::time::Instant,
+    from: f32,
+}
+
+impl PageSlide {
+    fn position(&self, target: usize, now: std::time::Instant) -> f32 {
+        let t = (now.duration_since(self.started).as_secs_f32() / 0.160).min(1.);
+        let remaining = (1. + (std::f32::consts::PI * t).cos()) * 0.5;
+        target as f32 + (self.from - target as f32) * remaining
+    }
+}
+
 /// Geometry for painting + dragging the custom scrollbar, derived each frame from
 /// the content height, the viewport height, and the current scroll offset. `None`
 /// when there's nothing to scroll (everything fits, or the viewport isn't laid out
@@ -585,7 +598,7 @@ pub struct PdfView {
     scroll: ScrollHandle,
     /// Left page of a horizontal pair. None keeps the continuous column.
     spread: Option<usize>,
-    turn: Option<(std::time::Instant, bool)>,
+    turn: Option<PageSlide>,
     /// While the scrollbar thumb is being dragged: the pointer's vertical offset (px)
     /// from the thumb's top at grab time, so the thumb tracks the cursor. `None` when
     /// not dragging the scrollbar.
@@ -1087,10 +1100,9 @@ impl PdfView {
         let i = index.min(self.dims.len() - 1);
         // ScrollHandle uses laid-out child bounds, avoiding page-height rounding drift
         // on long PDFs and keeping outline, link, thumbnail, and page-number jumps aligned.
-        if let Some(left) = self.spread {
+        if self.spread.is_some() {
             let next = i.min(self.dims.len() - 2);
-            self.turn = (left.abs_diff(next) == 1 && self.fit.is_some())
-                .then(|| (std::time::Instant::now(), next > left));
+            self.turn = None;
             self.spread = Some(next);
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.apply_fit(next, cx);
@@ -1325,12 +1337,33 @@ impl PdfView {
 
     /// Go to the next page.
     pub fn next_page(&mut self, cx: &mut Context<Self>) {
-        self.go_to_page(self.current_page_index() + 1, cx);
+        self.step_page(1, cx);
     }
 
     /// Go to the previous page.
     pub fn prev_page(&mut self, cx: &mut Context<Self>) {
-        self.go_to_page(self.current_page_index().saturating_sub(1), cx);
+        self.step_page(-1, cx);
+    }
+
+    fn step_page(&mut self, step: isize, cx: &mut Context<Self>) {
+        let current = self.current_page_index();
+        let next = current.saturating_add_signed(step);
+        if self.spread.is_none() || self.fit.is_none() || cx.reduce_motion() {
+            self.go_to_page(next, cx);
+            return;
+        }
+        if next == current || next + 1 >= self.dims.len() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let from = self.turn.as_ref().map_or(current as f32, |slide| {
+            slide.position(current, started)
+        });
+        self.go_to_page(next, cx);
+        // Retarget from the current frame. Skip the chase during fast wheel bursts.
+        if (from - next as f32).abs() <= 2. {
+            self.turn = Some(PageSlide { started, from });
+        }
     }
 
     /// Scroll to the very bottom of the document.
@@ -1539,7 +1572,10 @@ impl PdfView {
 
     fn raster_window(&self) -> (usize, usize) {
         if let Some(left) = self.spread {
-            return (left.saturating_sub(MARGIN), (left + 1 + MARGIN).min(self.dims.len() - 1));
+            let from = self.turn.as_ref().map_or(left as f32, |slide| slide.from);
+            let start = left.saturating_sub(MARGIN).min(from.floor() as usize);
+            let end = (left + MARGIN).max(from.ceil() as usize) + 1;
+            return (start, end.min(self.dims.len() - 1));
         }
         keep_window(
             &self.dims,

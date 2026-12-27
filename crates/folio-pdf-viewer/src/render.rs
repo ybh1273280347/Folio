@@ -38,6 +38,16 @@ impl Render for PdfView {
                 self.pending_drops.push(thumbnail);
             }
         }
+        let slide_position = self.turn.as_ref().and_then(|slide| {
+            let target = self.current_page_index();
+            let position = slide.position(target, std::time::Instant::now());
+            (position != target as f32).then_some(position)
+        });
+        if slide_position.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.turn = None;
+        }
         // Keep only the on-screen pages rasterized for the current scroll position.
         if !waiting_for_initial_fit {
             self.ensure_window(window, cx);
@@ -55,15 +65,6 @@ impl Render for PdfView {
         let page_width = self.page_width();
         let current = self.current_page_index();
         let paired = self.spread.is_some();
-        let turn = self.turn.and_then(|(start, forward)| {
-            let t = start.elapsed().as_secs_f32() / 0.22;
-            (t < 1.).then_some((forward, (1. - t).powi(3)))
-        });
-        if turn.is_some() {
-            window.request_animation_frame();
-        } else {
-            self.turn = None;
-        }
 
         // Page slots are *direct* children of the scroll container (assembled below), so
         // `ScrollHandle::bounds_for_item(i)` yields page `i`'s real laid-out bounds —
@@ -74,16 +75,15 @@ impl Render for PdfView {
             a: if style.is_dark { 0.14 } else { 0.06 },
             ..style.border
         };
-        // The two outer pages stay underneath the moving sheet, painted last.
-        let count = if turn.is_some() { 3 } else if paired { 2 } else { total };
-        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(count);
-        for index in 0..count {
-            let i = if let Some((forward, _)) = turn {
-                let middle = current + usize::from(!forward);
-                [middle - 1, middle + 1, middle][index]
-            } else {
-                self.spread.unwrap_or(0) + index
-            };
+        let visible = if let Some(position) = slide_position {
+            position.floor() as usize..position.ceil() as usize + 2
+        } else if paired {
+            current..current + 2
+        } else {
+            0..total
+        };
+        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len());
+        for i in visible {
             let disp_h = display_height(self.dims[i], page_width);
             let slot = div()
                 .relative()
@@ -816,17 +816,25 @@ impl Render for PdfView {
             } else {
                 slot
             };
-            let slot = if let Some((forward, remaining)) = turn && index == 2 {
-                let vp = self.scroll.bounds().size;
-                let left = (f32::from(vp.width) - 2. * page_width - PAGE_GAP) / 2.;
-                let fraction = if forward { remaining } else { 1. - remaining };
+            let slot = if let Some(position) = slide_position {
+                let height = f32::from(self.scroll.bounds().size.height) - 2. * PAGE_PAD_Y;
                 slot.absolute()
-                    .left(px(left + (page_width + PAGE_GAP) * fraction))
-                    .top(px((f32::from(vp.height) - disp_h) / 2.))
+                    .left(px((i as f32 - position) * (page_width + PAGE_GAP)))
+                    .top(px((height - disp_h) / 2.))
             } else {
                 slot
             };
             slots.push(slot.into_any_element());
+        }
+        // Clip the moving strip to the spread, including on very wide screens.
+        if slide_position.is_some() {
+            slots = vec![div()
+                .relative()
+                .w(px(2. * page_width + PAGE_GAP))
+                .h_full()
+                .overflow_hidden()
+                .children(slots)
+                .into_any_element()];
         }
 
         // Bottom-right floating control capsule:
