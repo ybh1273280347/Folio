@@ -35,13 +35,13 @@
   `EPERM: operation not permitted, rename '...jsonl.partial.json.tmp' -> '...jsonl.partial.json'`。
 
 ### 真实根因
-- [resources/pi-host/host.mjs](../resources/pi-host/host.mjs) 原先在每个 `message_update` token 回调里同步执行 `fs.writeFileSync('.tmp') + fs.renameSync('.tmp', '.partial.json')`：
+- [pi-host/host.mjs](../pi-host/host.mjs) 原先在每个 `message_update` token 回调里同步执行 `fs.writeFileSync('.tmp') + fs.renameSync('.tmp', '.partial.json')`：
   1. Windows/NTFS 上反复关闭新文件再覆盖重命名，极易与 Windows Defender 实时扫描或系统过滤驱动短暂持有的句柄冲突，直接抛出 `EPERM`。
   2. 每 token 全量序列化并把恢复时根本不用的 `toolCall` 大参数也重写一遍，造成 $O(N^2)$ 写放大与高频撞锁。
   3. 辅助恢复快照在 `session.subscribe` 主路径裸抛异常，旁路 I/O 失败直接打断 `session.prompt()`。
 
 ### 修复要点
-- 新增 [resources/pi-host/sessions/partial-log.mjs](../resources/pi-host/sessions/partial-log.mjs)，将流式中断恢复改为**单次打开长驻 FD + 仅追加增量 JSONL**（`.partial.jsonl`）：
+- 新增 [pi-host/sessions/partial-log.mjs](../pi-host/sessions/partial-log.mjs)，将流式中断恢复改为**单次打开长驻 FD + 仅追加增量 JSONL**（`.partial.jsonl`）：
   - 零 `renameSync`、零每 token 反复开关文件，并直接跳过 `toolcall_*` 事件。
   - 重启回放自动忽略末尾因强杀截断的残行，天然行级崩溃安全，同时兼容迁移旧 `.partial.json` / `.partial.json.tmp`。
   - 旁路写日志与清理错误隔离在 `PartialStreamLog` 内部，只记录错误并降级，绝不中断主对话。

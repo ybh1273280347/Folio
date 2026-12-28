@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 test('the Draw.io App integration reads selection and applies ID-based edits atomically', () => {
-  const appPath = fileURLToPath(new URL('../../drawio/js/diagramly/App.js', import.meta.url));
+  const appPath = fileURLToPath(new URL('../../resources/drawio/js/diagramly/App.js', import.meta.url));
   const appSource = fs.readFileSync(appPath, 'utf8');
   const methodStart = appSource.indexOf('App.prototype.installFolioDrawioTools = function()');
   const methodEnd = appSource.indexOf('\n};\n\n/**\n * Initializes the UI', methodStart) + 3;

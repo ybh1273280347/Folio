@@ -140,7 +140,7 @@ impl Host {
         let script = if packaged.is_file() {
             packaged
         } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pi-host/host.mjs")
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pi-host/host.mjs")
         };
         if !script
             .parent()

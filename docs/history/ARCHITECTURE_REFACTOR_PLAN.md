@@ -67,7 +67,7 @@
 ## 验证基线
 
 - 窗口测试和基准等待 GPUI 的异步窗口初始化；流式基准通过现行公开接口验证渲染后的文本和源码位置，不再引用已移除的内部布局与高亮缓存接口。
-- GPUI Kit Fork 恢复脚注编辑导入、HTML 前景色、CJK 标点强调和流式引用定义。颜色沿用 [Folio Markdown 技能](../../resources/pi-host/skills/folio-markdown/SKILL.md) 的规范输出，如 `red` 保存为 `#ef4444`。
+- GPUI Kit Fork 恢复脚注编辑导入、HTML 前景色、CJK 标点强调和流式引用定义。颜色沿用 [Folio Markdown 技能](../../pi-host/skills/folio-markdown/SKILL.md) 的规范输出，如 `red` 保存为 `#ef4444`。
 - `cargo test --locked --no-fail-fast` 可在编译内存紧张时以 `CARGO_BUILD_JOBS=2` 运行。环境依赖测试共四项：真实 TeX 构建需要 TeX Live；CUDA 基准需要 NVIDIA SM≥8.0 和本地 Qwen GGUF；知识库真实端到端需要本地 llama-server 和 GGUF；PDF 精修端到端另需 PaddleOCR token。
 
 文件树和数据库工具现在共用文档搬移入口，搬移预检不会覆盖同名目标；`.base` 更新复核文件版本并保护打开的草稿。知识库侧栏和 AI 工具共用项目索引入口，保留侧栏查询的只读行为。AI 撰写器、画布删除事务和数据库筛选候选也已按所有权归位。源码边界检查已接入 CI；当前归属以 [架构指南](../../ARCHITECTURE.md) 为准。

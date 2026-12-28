@@ -16,7 +16,7 @@
 
 ## 3. 计划接入的工具集
 
-沿用 `resources/pi-host/tools/workspace/canvas-tools.mjs` 入口并升级契约：
+沿用 `pi-host/tools/workspace/canvas-tools.mjs` 入口并升级契约：
 
 | 工具名 | 职责 | 关键字段与行为 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@
    - 目标 `.canvas` 已在主标签页或分屏阅读栏打开时，通过 Workspace 通知对应 `CanvasPane` 在内存 `Scene` 上执行事务、压入 `History` 快照并触发持久化，确保用户按 `Ctrl+Z` 即可一键撤销整轮 AI 生成。
    - 未打开时直接读写 `.canvas` JSON 并刷新 `canvas_links` 索引。
 3. **技能提示词同步**：
-   - 同步更新 `resources/pi-host/skills/folio-canvas/SKILL.md`，引导 AI 合理利用圆角矩形、条纹/网格/实心配色、文档卡片与外链挂载，避免节点重叠。
+   - 同步更新 `pi-host/skills/folio-canvas/SKILL.md`，引导 AI 合理利用圆角矩形、条纹/网格/实心配色、文档卡片与外链挂载，避免节点重叠。
 
 ## 5. 接入验收标准
 

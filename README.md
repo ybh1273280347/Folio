@@ -105,7 +105,7 @@
 
 - 内置 draw.io v32.7.4 离线资源，通过 WebView2 虚拟宿主 `folio-drawio.localhost` 打开；画布固定简体中文、预置 10px 浅色网格，外链交给系统浏览器。
 - 左侧栏「新建」下拉的「新建 .drawio」可创建原生 `.drawio`（也识别 `.drawio.svg`）文件并保存在项目内；编辑器支持自动保存与外部改动检测，工具栏可导出 PDF / SVG / PNG 伴生文件。
-- AI 可用 `folio_drawio_read` / `folio_drawio_create` / `folio_drawio_update` 读写整份 XML，或用 `folio_drawio_get_selection` / `folio_drawio_edit_cells` 按选区与元素 ID 在一次事务内增删 / 更新节点与连线并自动保存；由内置 `folio-drawio` 技能指导，调用无需审批。工具说明见 [Pi 宿主扩展开发指南](resources/pi-host/README.md)。
+- AI 可用 `folio_drawio_read` / `folio_drawio_create` / `folio_drawio_update` 读写整份 XML，或用 `folio_drawio_get_selection` / `folio_drawio_edit_cells` 按选区与元素 ID 在一次事务内增删 / 更新节点与连线并自动保存；由内置 `folio-drawio` 技能指导，调用无需审批。工具说明见 [Pi 宿主扩展开发指南](pi-host/README.md)。
 
 ### 7\. Markdown 导出 PDF
 
@@ -146,7 +146,7 @@
 - **文档选页预览**：可读取 Word / PowerPoint / PDF 的指定页，页码从 1 开始；先用 `scripts/install-document-renderers.ps1` 把渲染脚本装入本机 Magpie 的 `pdf`/`docx`/`pptx` 技能，Office 格式依赖本机 Microsoft Office，结果以 PNG 供模型查看。
 - **隐私**：输入、附件与选区会发送到配置的网关和所选联网服务；每次运行还会追加一条隐藏的本地日期/时间与时区上下文到 Pi JSONL。工具结果区分 `ok` / `empty` / `error` / `cancelled`，凭证不出现在参数或结果里。
 - **批量 TeX 编译**：`folio_tex_compile` 调用 Folio 内置 `latexmk` 管线，把一个或多个 `.tex` 编译为同目录同名 PDF；`paths`（1–50 个具体文件）与 `under_directory`（递归，`"."` 为项目根）二选一，`engine` 可选（`xelatex` / `pdflatex` / `lualatex`，省略沿用项目设置）。后台最多 4 个并行、与界面编译槽隔离，可取消、无需审批；AI 应优先用它而非 shell 直接调 `latexmk`。
-- **工具桥接与扩展**：宿主与 Folio 通过统一的 `workspace_tool_request` / `workspace_tool_cancel` / `workspace_tool_response` 协议通信；新增工具的目录结构与打包规则见 [resources/pi-host/README.md](resources/pi-host/README.md)。
+- **工具桥接与扩展**：宿主与 Folio 通过统一的 `workspace_tool_request` / `workspace_tool_cancel` / `workspace_tool_response` 协议通信；新增工具的目录结构与打包规则见 [pi-host/README.md](pi-host/README.md)。
 - **内置写作技能**：宿主随包提供 `folio-markdown` 技能，让 AI 按 Folio 实际支持的 GFM、公式、颜色、折叠块与 Markdown 扩展写作；用户已安装同名技能时以用户版本为准。
 
 </details>

@@ -35,14 +35,14 @@ cargo test --manifest-path crates/folio-properties/Cargo.toml --target-dir targe
 cargo test --locked --bin folio-gpui-prototype -- markdown::frontmatter:: database::
 cargo test --manifest-path crates/folio-graph/Cargo.toml --target-dir target --lib
 cargo test --locked --bin folio-gpui-prototype graph::
-node --test resources/pi-host/test/graph-tools.test.mjs
-node --test resources/pi-host/test/canvas-tools.test.mjs
-node --test resources/pi-host/test/database-tools.test.mjs
-node --test resources/pi-host/test/drawio-plugin.test.mjs
+node --test pi-host/test/graph-tools.test.mjs
+node --test pi-host/test/canvas-tools.test.mjs
+node --test pi-host/test/database-tools.test.mjs
+node --test pi-host/test/drawio-plugin.test.mjs
 cargo test --manifest-path crates/folio-rag/Cargo.toml --target-dir target
 ```
 
-独立 crate 可以用 `cargo test --manifest-path crates/<name>/Cargo.toml --target-dir target` 运行。宿主协议和工具的完整测试使用 `npm test --prefix resources/pi-host`，流式协议测量使用 `node scripts/pi-host-stream-benchmark.mjs`。
+独立 crate 可以用 `cargo test --manifest-path crates/<name>/Cargo.toml --target-dir target` 运行。宿主协议和工具的完整测试使用 `npm test --prefix pi-host`，流式协议测量使用 `node scripts/pi-host-stream-benchmark.mjs`。
 
 ## 桌面验收
 

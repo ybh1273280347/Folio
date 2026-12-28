@@ -35,7 +35,7 @@ fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers:
 } } }));
 fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'benchmark-model' }));
 
-const child = spawn(process.execPath, [fileURLToPath(new URL('../resources/pi-host/host.mjs', import.meta.url))], {
+const child = spawn(process.execPath, [fileURLToPath(new URL('../pi-host/host.mjs', import.meta.url))], {
   env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, FOLIO_USER_DATA: root,
     FOLIO_AI_SETTINGS: JSON.stringify({ baseUrl, titleModelId: '' }) },
   windowsHide: true,

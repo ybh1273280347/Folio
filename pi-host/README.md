@@ -1,6 +1,6 @@
 # Folio `pi-host` 扩展开发指南
 
-`resources/pi-host` 是 Folio 桌面端的 Node.js AI 运行时宿主（基于 `@earendil-works/pi-coding-agent`），通过 JSONL over stdio 与 Rust 侧通信。
+`pi-host` 是 Folio 桌面端的 Node.js AI 运行时宿主（基于 `@earendil-works/pi-coding-agent`），通过 JSONL over stdio 与 Rust 侧通信。
 
 ---
 
@@ -22,15 +22,15 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 - 联网工具：[tools/web/](tools/web/) 管理搜索、抓取和抓取脚本。
 - 共用工具错误类型：[ToolFailure](tools/tool-result.mjs)
 - 开发测试：`test/`（仅测试用，不进入发行包）
-- 打包脚本：[../../scripts/package.ps1](../../scripts/package.ps1)
+- 打包脚本：[../scripts/package.ps1](../scripts/package.ps1)
 
 > [!IMPORTANT]
-> `package.ps1` 使用 `robocopy /E` 全量同步 `resources/pi-host` 到发行包的 `pi-host/`，仅排除 `test`、`__pycache__`、`.pytest_cache` 与 `*.log`/`*.tmp`。
+> `package.ps1` 使用 `robocopy /E` 全量同步 `pi-host` 到发行包的 `pi-host/`，仅排除 `test`、`__pycache__`、`.pytest_cache` 与 `*.log`/`*.tmp`。
 > - 新增运行时 `.mjs` 模块或子目录会自动打包，无需修改 `package.ps1`。
-> - 不要把本机调试文件、大体积临时数据放到 `resources/pi-host` 根目录下。
+> - 不要把本机调试文件、大体积临时数据放到 `pi-host` 根目录下。
 
 Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`folio_drawio_update`，以及当前画布级 `folio_drawio_get_selection` 和 `folio_drawio_edit_cells`。画布级工具操作当前活动的 `.drawio` 页签。修改支持新增顶点/连线、按 ID 更新文本/样式/几何/端点，以及按 ID 删除。文件级工具只接受项目内 `.drawio` 相对路径，创建不会覆盖已有文件，写入内容必须是根元素为 `mxfile` 的有效 XML。
-新版知识画布的 AI 通道尚待接入。[工具定义](tools/workspace/canvas-tools.mjs)保留了读写和布局参数，[Rust 处理入口](../../src/workspace/tools/canvas.rs)对非取消请求返回 `canvas_ai_pending_phase4`。接入计划见[画布 AI 路线图](../../docs/development/CANVAS_AI_ROADMAP.md)。
+新版知识画布的 AI 通道尚待接入。[工具定义](tools/workspace/canvas-tools.mjs)保留了读写和布局参数，[Rust 处理入口](../src/workspace/tools/canvas.rs)对非取消请求返回 `canvas_ai_pending_phase4`。接入计划见[画布 AI 路线图](../docs/development/CANVAS_AI_ROADMAP.md)。
 
 ---
 
@@ -38,7 +38,7 @@ Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`fol
 
 ### 方式 A：纯 JS / 本地子进程工具
 适用于不需要读写 Folio 内存状态（编辑器未保存缓冲、项目配置、文件树、标签库等）的工具。
-1. 在 `resources/pi-host/tools/local/` 新增工具模块，按 `@sinclair/typebox` 定义参数。
+1. 在 `pi-host/tools/local/` 新增工具模块，按 `@sinclair/typebox` 定义参数。
 2. 在 `host.mjs` 的 `createAgentSession({ customTools: [...] })` 中展开注册。
 3. 若需命令审批弹窗，在 `host.mjs` 的 `tool_call` 钩子中处理确认逻辑。
 
@@ -53,11 +53,11 @@ Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`fol
 2. **注册 JS 通道**（[host.mjs](host.mjs)）：
    - 在 `workspaceToolChannels` 中登记 `channel`、工具工厂和该通道的超时、重试规则。
    - 宿主创建对应的 bridge，注册工具并按 `channel` 路由响应。会话释放时清理该会话的待完成请求。
-3. **Rust RPC 协议**（[rpc.rs](../../src/ai/rpc.rs) 与 [manager.rs](../../src/ai/manager.rs)）
+3. **Rust RPC 协议**（[rpc.rs](../src/ai/rpc.rs) 与 [manager.rs](../src/ai/manager.rs)）
    - 各通道复用 `workspace_tool_request`、`workspace_tool_cancel` 与 `workspace_tool_response`。通道、请求 ID 和会话归属由现有 RPC 与宿主处理。
-4. **Rust Workspace 接入**（[workspace/tools/](../../src/workspace/tools/) 与 [workspace/mod.rs](../../src/workspace/mod.rs)）
+4. **Rust Workspace 接入**（[workspace/tools/](../src/workspace/tools/) 与 [workspace/mod.rs](../src/workspace/mod.rs)）
    - 在 `AiPaneEvent::WorkspaceTool` 按 `channel` 分派。工具接入代码取得当前项目或文档、维护当前用例的取消状态，再直接调用功能模块。
-   - 如需友好工具卡片标题，在 [../../src/ai/mod.rs](../../src/ai/mod.rs) 的 `summarize_tool_call` 与 [../../src/i18n/ai.rs](../../src/i18n/ai.rs) 中补充文案。
+   - 如需友好工具卡片标题，在 [../src/ai/mod.rs](../src/ai/mod.rs) 的 `summarize_tool_call` 与 [../src/i18n/ai.rs](../src/i18n/ai.rs) 中补充文案。
 
 Pi `message_update` 的 live JSONL 事件只传 usage 与当前 assistant delta；工具调用增量附带当前完整工具调用参数。累计消息仍由宿主持有，并只通过显式 snapshot 返回，用于会话恢复。
 
@@ -68,7 +68,7 @@ Pi `message_update` 的 live JSONL 事件只传 usage 与当前 assistant delta�
 1. **`stdout` 是纯 JSONL 协议通道**
    - 禁止向 `stdout` 打印调试文本；`host.mjs` 已将 `console.log` 重定向到 `console.error`，第三方模块或子进程也不得污染 `stdout`。
 2. **开发态与打包态的路径差异**
-   - `cargo run` 读取仓库中的 `resources/pi-host/host.mjs`；打包版 `dist/Folio/Folio.exe` 读取可执行文件同级 `pi-host/host.mjs`。验证桌面打包版前务必重新运行打包脚本或同步 `dist/Folio/pi-host/`。
+   - `cargo run` 读取仓库中的 `pi-host/host.mjs`；打包版 `dist/Folio/Folio.exe` 读取可执行文件同级 `pi-host/host.mjs`。验证桌面打包版前务必重新运行打包脚本或同步 `dist/Folio/pi-host/`。
 3. **Rust 工具模块按需导入**
    - `src/workspace/mod.rs` 引入了 GPUI 的宏。工具子模块显式导入需要的父模块类型，避免把 GPUI 测试宏带入普通 Rust 测试。
 4. **不要切走前台标签页或占用全局 `Workspace::build`**
@@ -83,7 +83,7 @@ Pi `message_update` 的 live JSONL 事件只传 usage 与当前 assistant delta�
 
 ```pwsh
 # JS 宿主、工具桥接与协议端到端测试
-npm --prefix resources/pi-host test
+npm --prefix pi-host test
 
 # Rust 二进制单元测试（排除集成/耗时 UI 用例）
 cargo test --bin folio-gpui-prototype

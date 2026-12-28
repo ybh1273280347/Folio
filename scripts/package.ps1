@@ -54,7 +54,7 @@ foreach ($fontDestination in @((Join-Path $destination 'fonts'), (Join-Path $sta
     Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\Xiaolai-Regular.ttf') -Destination $fontDestination -Force
 }
 # The SDK stays out of the executable; ship its locked dependencies and isolated fetch environment.
-$sdkSource = Join-Path $projectDirectory 'resources/pi-host'
+$sdkSource = Join-Path $projectDirectory 'pi-host'
 if (-not (Test-Path -LiteralPath (Join-Path $sdkSource 'node_modules'))) { throw 'Run scripts/setup-ai.ps1 before packaging.' }
 if (-not (Test-Path -LiteralPath (Join-Path $sdkSource '.venv/Scripts/python.exe'))) { throw 'The web fetch Python environment is missing; run scripts/setup-ai.ps1.' }
 foreach ($hostDestination in @((Join-Path $destination 'pi-host'), (Join-Path $stableDirectory 'pi-host'))) {

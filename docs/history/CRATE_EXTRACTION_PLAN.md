@@ -42,7 +42,7 @@ pwsh -NoProfile -File .\scripts\fast-release.ps1
 cargo test --locked -j 3 -p folio-graph --lib
 cargo test --locked -j 3 --bin folio-gpui-prototype graph::
 cargo test --locked -j 3 --test architecture_boundaries
-node --test resources/pi-host/test/graph-tools.test.mjs
+node --test pi-host/test/graph-tools.test.mjs
 pwsh -NoProfile -File .\scripts\fast-release.ps1
 ```
 
@@ -69,7 +69,7 @@ cargo tree --locked -p folio-properties --depth 2
 cargo test --locked -j 3 -p folio-properties --lib
 cargo test --locked -j 3 --bin folio-gpui-prototype -- markdown::frontmatter:: database:: workspace::documents::buffer::behavior_tests workspace::documents::save_batch::behavior_tests workspace::documents::base_source_tests workspace::documents::relocation_tests tags::tests::
 cargo test --locked -j 3 --test architecture_boundaries
-node --test resources/pi-host/test/database-tools.test.mjs
+node --test pi-host/test/database-tools.test.mjs
 pwsh -NoProfile -File .\scripts\fast-release.ps1
 ```
 

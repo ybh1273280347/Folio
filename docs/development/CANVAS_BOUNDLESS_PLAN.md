@@ -115,4 +115,4 @@ src/canvas/                   # Folio 主包薄适配层
 - **Phase 3**：`feat(canvas): 接通新版画布双链反链索引与 SVG/PNG/PDF 导出`
   - 切换 `src/canvas/index.rs`、`src/workspace/documents/canvas_links.rs` 与标签栏右侧导出/网格入口；通过定向测试并构建桌面测试版交付体验验收。
 - **Phase 4（体验通过后）**：`feat(canvas): 接入新版画布 Pi AI 工具并清理遗留代码`
-  - 升级 `resources/pi-host/tools/workspace/canvas-tools.mjs` 与 `src/workspace/tools/canvas.rs`（移除导图布局工具，接入新白板原语与 `NoteCard` 事务编辑 + 单步撤销），清理遗留代码与 i18n。
+  - 升级 `pi-host/tools/workspace/canvas-tools.mjs` 与 `src/workspace/tools/canvas.rs`（移除导图布局工具，接入新白板原语与 `NoteCard` 事务编辑 + 单步撤销），清理遗留代码与 i18n。

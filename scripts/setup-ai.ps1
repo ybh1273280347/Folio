@@ -1,6 +1,6 @@
 param([switch]$InstallBrowser)
 $ErrorActionPreference = 'Stop'
-$hostDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'resources/pi-host'
+$hostDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'pi-host'
 Push-Location $hostDirectory
 try {
     & npm.cmd ci --omit=dev --no-audit --no-fund
