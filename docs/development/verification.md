@@ -8,6 +8,9 @@
 # 桌面编译检查
 cargo check --locked --bin folio-gpui-prototype
 cargo test --locked --test architecture_boundaries
+
+# 文件、项目会话、设置迁移、公式、翻译和 Markdown 网页卡片
+cargo test --locked --profile fast-release --bin folio-gpui-prototype -- files:: model:: storage:: math:: translate:: markdown::embeds::
 ```
 
 ## 编辑器与文档

@@ -32,7 +32,9 @@ flowchart LR
 | --- | --- | --- |
 | 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs)、[model/project.rs](src/model/project.rs) | 管理项目配置、当前空间和已保存的导航会话。`Project::root_path` 是项目根路径的统一投影，Workspace 的 `canonical_project_root` 统一提供需要磁盘边界判断的规范根路径，调用方不直接从 `folder` 字段重新构造路径。空间菜单切换时先建立监听，最近离开的三个目录空间可复用内存中的文件树快照。恢复文档后后台核对目录和反链，文件树版本变化时重扫，避免覆盖本地操作。构建、图谱、标签、数据库、反链、回收站和 workspace tools 均通过这些项目路径入口获得根路径。 |
 | 文件格式、打开与保存 | [files/](src/files/)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断。TeX 入口包括主文件选择、编译目标、批量编译、项目登记和工具参数校验，统一使用 `files::is_tex`。该模块同时负责路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
-| 文件分类与读写 | [files/](src/files/) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
+| 文件分类与读写 | [files/mod.rs](src/files/mod.rs) | [kind](src/files/kind.rs) 统一格式和可打开性，[path](src/files/path.rs) 校验项目边界与搬移路径，[discovery](src/files/discovery.rs) 发现目录与文件，[document](src/files/document.rs) 处理 UTF-8 和版本化读写，[operations](src/files/operations.rs) 管理创建、复制、改名和搬移。 |
+| Markdown 网页卡片 | [pane/embeds.rs](src/markdown/pane/embeds.rs)、[embeds/](src/markdown/embeds/) | 窗格负责插入和回写。[书签](src/markdown/embeds/bookmark/)与[推文](src/markdown/embeds/tweet/)各自维护围栏内容、抓取、缓存和绘制。书签遇到推文链接时可使用推文元数据。[CDP](src/markdown/embeds/cdp.rs) 只管理本机浏览器会话、临时页面和脚本执行，提取脚本与结果解析由各卡片提供。 |
+| 选区翻译 | [translate/](src/translate/) | Markdown 与 PDF 共用[翻译浮层](src/translate/popover.rs)。[语言规则和结果类型](src/translate/mod.rs)由翻译模块定义，[服务选择、请求和响应解析](src/translate/provider.rs)独立于浮层。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree/](src/workspace/file_tree/) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件树拖放与数据库搬移共享文档模块的搬移入口。`files` 负责目标预检和禁止覆盖的实际移动，文档模块迁移已打开草稿、窗格和引用。 |
 | 窗口布局、右侧面板和弹窗 | [workspace/mod.rs](src/workspace/mod.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，窗格查找与替换由 [pane/search.rs](src/markdown/pane/search.rs) 管理，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [crates/folio-markdown-editor](crates/folio-markdown-editor/)。 |
@@ -48,7 +50,11 @@ flowchart LR
 | AI 会话、工具和取消 | [ai/](src/ai/)、[workspace/tools/](src/workspace/tools/)、[pi-host/](resources/pi-host/) | Rust AI 层负责面板、会话视图和消息路由，[composer](src/ai/composer.rs) 管理发送确认与草稿恢复。Node 负责 Pi 会话和工具注册。Workspace 工具模块持有待完成的请求，按通道分派；项目切换时取消旧知识库请求，不把其结果发布到新项目的面板。 |
 | 设置、主题、文案与终端 | [model/settings.rs](src/model/settings.rs)、[preferences/](src/preferences/)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | `AppSettings` 定义默认值和显示范围。`storage` 负责旧设置迁移，界面和快捷操作使用相同范围，Workspace 应用变更并同步各面板。[theme.rs](src/theme.rs) 将设置投影到全局主题。[i18n/](src/i18n/) 与 [terminal/](src/terminal/) 分别负责文案和终端生命周期。 |
 
-新增代码先按行为归属现有模块。模块目录收纳同一功能的实现、状态和测试。顶层共享组件服务于实际存在的多个调用方。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
+新增代码先按行为归属现有模块。顶层只放应用入口与进程生命周期、已有多个业务调用方的基础能力、跨模块数据契约，或没有合适上级的独立业务。一个领域拆成多个文件时，用同名目录的 `mod.rs` 作为入口，子模块收纳实现、状态和测试。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
+
+应用的持久化契约由 [model](src/model/mod.rs) 统一提供。[项目](src/model/project.rs)和[导航会话](src/model/session.rs)分别记录项目配置和打开状态。[应用设置](src/model/settings.rs)组合[显示参数](src/model/appearance.rs)、[主题配色与预设迁移](src/model/theme.rs)和[快捷键](src/model/shortcuts.rs)。[theme.rs](src/theme.rs) 将配色应用到 GPUI，[storage.rs](src/storage.rs) 读写配置并调用迁移规则。
+
+[回收站](src/trash.rs) 持有条目、保留周期及文件与关联数据的恢复规则。[窗口层](src/workspace/trash.rs) 管理列表、选择和确认，[工具入口](src/workspace/tools/trash.rs) 解析 AI 请求。回收文件时，文件树和未使用新文档的清理流程均使用同一套回收规则。
 
 工作区子模块显式导入依赖。右栏、构建面板、图谱、知识库、标签和回收站的可变状态由各自模块维护。窗口装配通过状态查询和操作入口协调面板显隐、专注模式与空间切换。文件树与工具读取文件或标签快照，修改标签统一经过快照发布与 Markdown 属性同步。
 
