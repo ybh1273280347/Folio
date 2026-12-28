@@ -102,9 +102,9 @@ pub use math::{StreamingMath, normalize_math};
 /// `"BlockEditor"` key context, e.g. `KeyBinding::new("cmd-shift-t", ToggleToolbar, Some("BlockEditor"))`.
 pub use state::{
     BlockEditorEvent, BlockEditorPerfStats, BlockEditorState, BlockHandleTarget, ClipboardPolicy,
-    EditImageCaption, EditLink, HoveredLinkInfo, PasteRequest, SubmitPolicy, ToggleBold,
-    ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough, ToggleToolbar,
-    ToggleUnderline, image_caption_font_size,
+    EditImageCaption, EditLink, HoveredLinkInfo, PasteRequest, SearchOptions, SearchOutcome,
+    SubmitPolicy, ToggleBold, ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough,
+    ToggleToolbar, ToggleUnderline, image_caption_font_size,
 };
 pub use style::{
     BlockEditorStyle, BlockStyle, CalloutStyle, block_bg_rgb, callout_container, callout_header,

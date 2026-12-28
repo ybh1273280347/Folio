@@ -180,6 +180,7 @@ pub const PDF_DELETE_NOTE: BiText = BiText::new("删除批注", "Delete note");
 pub const PDF_ANN_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
 pub const PDF_ANN_REGION_LABEL: BiText = BiText::new("框选区域", "Selected region");
 pub const PDF_SEARCH_PLACEHOLDER: BiText = BiText::new("查找 PDF", "Find in PDF");
+pub const PDF_SEARCHING: BiText = BiText::new("搜索中…", "Searching…");
 pub const PDF_HIGHLIGHT: BiText = BiText::new("荧光高亮", "Highlight");
 pub const PDF_HIGHLIGHTER: BiText = BiText::new("荧光笔", "Highlighter");
 pub const PDF_CLEAR: BiText = BiText::new("清除", "Clear");

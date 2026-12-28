@@ -18,13 +18,10 @@ use crate::ui::{FolioContextMenuExt, RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensions},
-    component::{
-        Sizable,
-        input::{
-            BufferPoint, Editor, EditorState, Input, InputEvent, InputState, Position,
-            RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt,
-            TextareaState,
-        },
+    component::input::{
+        BufferPoint, Editor, EditorState, Input, InputEvent, InputState, Position,
+        RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt,
+        TextareaState,
     },
     prelude::FluentBuilder,
     *,
@@ -979,9 +976,9 @@ impl MarkdownPane {
         cx.subscribe_in(
             &replace_input,
             window,
-            |pane: &mut Self, _, event: &InputEvent, _, cx| {
+            |pane: &mut Self, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    pane.replace_current(cx);
+                    pane.replace_current(window, cx);
                 }
             },
         )
@@ -1964,7 +1961,6 @@ impl MarkdownPane {
                 .line_number(show_line_numbers)
                 .soft_wrap(true)
                 .background_wrap_for_large_values(PREVIEW_BYTES)
-                .searchable(true)
                 .context_menu(false)
         });
         let heading_highlight = editor.update(cx, |editor, cx| {
@@ -1995,6 +1991,9 @@ impl MarkdownPane {
                     pane.parse_outline();
                     if !pane.questions.is_empty() {
                         pane.sync_source_question_highlights(cx);
+                    }
+                    if pane.search.is_open() {
+                        pane.sync_source_search_metrics(cx);
                     }
                     cx.emit(MarkdownEvent::Change(next_text));
                     cx.notify();
@@ -2046,18 +2045,28 @@ impl MarkdownPane {
             if self.source_needs_sync {
                 self.load_source(false, window, cx);
             }
+            if self.search.is_open() {
+                self.sync_active_search_to_source(cx);
+            }
             source_editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else {
             // Keep the editor once opened: the rope, undo history, selection and
             // viewport are source-mode state and cannot be restored from Markdown text.
             if let Some(source) = &self.source_state {
-                source.editor.update(cx, |editor, _| editor.cancel_background_wrap());
+                source.editor.update(cx, |editor, cx| {
+                    editor.cancel_background_wrap();
+                    editor.close_search(cx);
+                });
             }
             self.pending_source_jump = None;
             if self.visual_needs_sync {
                 self.load_visual(false, cx);
             } else if self.loading.is_none() {
                 self.sync_outline_from_visual(cx);
+            }
+            if self.search.is_open() {
+                let query = self.search_input.read(cx).value().to_string();
+                self.run_search(&query, 0, cx);
             }
             self.defer_focus_visual(window, cx);
         }

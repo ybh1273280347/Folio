@@ -108,7 +108,8 @@ icon_assets!(
         Paperclip,
         ArrowUp,
         CircleDot,
-        Bookmark
+        Bookmark,
+        ReplaceAll
     ]
 );
 

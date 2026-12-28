@@ -76,6 +76,9 @@ version = "1.0.0"
 [dependencies.markup5ever_rcdom]
 version = "0.3"
 
+[dependencies.regex]
+version = "1"
+
 [dependencies.ropey]
 version = "1.6.1"
 

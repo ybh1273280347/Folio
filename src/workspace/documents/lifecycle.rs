@@ -342,6 +342,11 @@ impl Workspace {
                 pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
                 self.documents.image_panes.insert(new_key.clone(), pane);
             }
+            if let Some(bar) = self.documents.code_find_bars.remove(&old_key)
+                && new_kind == FileKind::Text
+            {
+                self.documents.code_find_bars.insert(new_key.clone(), bar);
+            }
             let remount = (role == PaneRole::Tab && self.documents.tabs.iter().any(|tab| tab == key))
                 || (role == PaneRole::Reading && self.documents.reading_panes.iter().any(|pane| pane == key));
             self.release_pdf_pane(&old_key, window, cx);

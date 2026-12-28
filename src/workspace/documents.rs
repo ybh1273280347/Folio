@@ -4,6 +4,7 @@
 mod base_source_tests;
 mod buffer;
 mod canvas_links;
+mod find_bar;
 mod links;
 #[cfg(test)]
 mod relocation_tests;
@@ -332,6 +333,7 @@ pub(super) struct Documents {
     focused_markdown: Option<String>,
     focused_reading_editor: Option<String>,
     reading_editors: BTreeMap<String, (Entity<EditorState>, ReadingEditorSubs)>,
+    code_find_bars: BTreeMap<PaneKey, Entity<find_bar::CodeEditorFindBar>>,
     markdown_panes: BTreeMap<PaneKey, Entity<MarkdownPane>>,
     canvas_panes: BTreeMap<PaneKey, Entity<CanvasPane>>,
     base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
@@ -702,6 +704,9 @@ impl Documents {
         }
         for pane in self.canvas_panes.values() {
             pane.update(cx, |_, cx| cx.notify());
+        }
+        for bar in self.code_find_bars.values() {
+            bar.update(cx, |bar, cx| bar.refresh_locale(window, cx));
         }
     }
 

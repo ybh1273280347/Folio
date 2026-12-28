@@ -423,6 +423,9 @@ impl Workspace {
         if key.role == PaneRole::Reading {
             self.documents.reading_editors.remove(&key.path);
         }
+        if let Some(bar) = self.documents.code_find_bars.remove(key) {
+            bar.update(cx, |bar, cx| bar.dismiss_silently(cx));
+        }
     }
 
     /// The file tree calls this only after moving the file to trash succeeds.
@@ -476,6 +479,7 @@ impl Workspace {
         }
         self.documents.open.clear();
         self.documents.reading_editors.clear();
+        self.documents.code_find_bars.clear();
         self.documents.tabs.clear();
         self.documents.recent_tabs.clear();
         self.documents.active.clear();
@@ -1096,7 +1100,6 @@ impl Workspace {
                 .language(language)
                 .line_number(show_lines)
                 .folding(language == "latex")
-                .searchable(true)
                 .context_menu(false);
             if language == "plaintext" {
                 editor.tab_size(gpui_kit::component::input::TabSize {

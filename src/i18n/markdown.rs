@@ -145,6 +145,8 @@ pub const FM_KEY_PLACEHOLDER: BiText = BiText::new("属性名", "Property name")
 
 pub const FIND_CASE_SENSITIVE: BiText = BiText::new("区分大小写", "Match Case");
 pub const FIND_WHOLE_WORD: BiText = BiText::new("全字匹配", "Match Whole Word");
+pub const FIND_REGEX: BiText = BiText::new("正则表达式 (Alt+R)", "Regular Expression (Alt+R)");
+pub const FIND_INVALID_REGEX: BiText = BiText::new("无效正则", "Invalid regex");
 pub const FIND_TOGGLE_REPLACE: BiText = BiText::new("替换 (Ctrl+H)", "Replace (Ctrl+H)");
 pub const FIND_PREV: BiText = BiText::new("上一个 (Shift+Enter)", "Previous (Shift+Enter)");
 pub const FIND_NEXT: BiText = BiText::new("下一个 (Enter)", "Next (Enter)");

@@ -650,10 +650,25 @@ impl ListIndentMotion {
     pub(crate) const DURATION: Duration = Duration::from_millis(170);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub matched_index: usize,
+    pub total: usize,
+    pub invalid_regex: bool,
+}
+
 struct SearchCache {
     query: String,
-    case_sensitive: bool,
-    whole_word: bool,
+    options: SearchOptions,
+    compiled_regex: Option<regex::Regex>,
+    invalid_regex: bool,
     revision: u64,
     structure_revision: u64,
     order: Vec<BlockId>,

@@ -2,6 +2,7 @@
 
 mod disclosure;
 mod dropdown_search;
+mod find_bar;
 pub mod hover_intent;
 pub mod motion;
 mod question_badge;
@@ -15,6 +16,7 @@ pub mod tooltip;
 
 pub use disclosure::{disclosure_body, fold_chevron, sample_disclosure};
 pub use dropdown_search::{DropdownSearch, DropdownSearchField};
+pub use find_bar::{FindBar, FindBarColors, FindBarReplace, FindBarToggle, floating_find_bar};
 pub use hover_intent::{
     CARD_ENTER_MS, CARD_EXIT_MS, CARD_LEAVE_GRACE_MS, CARD_OPEN_DELAY_MS,
     FAST_POINTER_SPEED_PX_PER_MS, HoverIntentClock, InPlaceSwap, LABEL_ENTER_MS, LABEL_EXIT_MS,

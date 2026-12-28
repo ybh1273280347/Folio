@@ -379,24 +379,105 @@ impl BlockEditorModel {
 
 }
 
+fn compile_search_regex(
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<regex::Regex> {
+    let compile = |pattern: &str| {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(!case_sensitive)
+            .multi_line(true)
+            .crlf(true)
+            .build()
+            .ok()
+    };
+    let pattern = compile(query)?;
+    if whole_word {
+        ["", "\n"]
+            .into_iter()
+            .find_map(|end| compile(&format!(r"\b{{start-half}}(?:{query}{end})\b{{end-half}}")))
+    } else {
+        Some(pattern)
+    }
+}
+
+fn delimit_group_numbers(replacement: &str, groups: usize) -> String {
+    let mut result = String::with_capacity(replacement.len());
+    let mut rest = replacement;
+    while let Some((before, after)) = rest.split_once('$') {
+        result.push_str(before);
+        result.push('$');
+        if let Some(after) = after.strip_prefix('$') {
+            result.push('$');
+            rest = after;
+            continue;
+        }
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let len = (1..=digits)
+            .rev()
+            .find(|&len| after[..len].parse().is_ok_and(|ix: usize| ix < groups))
+            .unwrap_or(digits);
+        let (number, after) = after.split_at(len);
+        if !number.is_empty() {
+            result.push('{');
+            result.push_str(number);
+            result.push('}');
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
+fn expand_regex_replacement(
+    pattern: &regex::Regex,
+    text: &str,
+    start: usize,
+    replacement: &str,
+) -> String {
+    if !replacement.contains('$') {
+        return replacement.to_owned();
+    }
+    let delimited = delimit_group_numbers(replacement, pattern.captures_len());
+    let Some(captures) = pattern.captures_at(text, start) else {
+        return replacement.to_owned();
+    };
+    let mut expanded = String::new();
+    captures.expand(&delimited, &mut expanded);
+    expanded
+}
+
 impl BlockEditorState {
-    /// Case-insensitively selects and reveals the wrapped `index`-th match of `query`,
-    /// returning `(1_based_index, total_matches)` or `(0, 0)` when no matches exist.
     fn scan_leaf_matches(
         text: &str,
         query: &str,
-        case_sensitive: bool,
-        whole_word: bool,
+        options: SearchOptions,
+        compiled_regex: Option<&regex::Regex>,
     ) -> Vec<(usize, usize)> {
+        if options.regex {
+            let Some(pattern) = compiled_regex else {
+                return Vec::new();
+            };
+            return pattern
+                .find_iter(text)
+                .map(|m| (m.start(), m.end()))
+                .filter(|(start, end)| start < end)
+                .collect();
+        }
         let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let query_chars: Vec<char> = if case_sensitive {
+        let query_chars: Vec<char> = if options.case_sensitive {
             Vec::new()
         } else {
             query.chars().flat_map(char::to_lowercase).collect()
         };
         let mut matches = Vec::new();
+        let mut previous_end = 0usize;
         for (start, _) in text.char_indices() {
-            let matched_end = if case_sensitive {
+            if start < previous_end {
+                continue;
+            }
+            let matched_end = if options.case_sensitive {
                 text[start..].starts_with(query).then_some(start + query.len())
             } else {
                 let mut qi = 0usize;
@@ -421,13 +502,14 @@ impl BlockEditorState {
             let Some(end) = matched_end else {
                 continue;
             };
-            if whole_word {
+            if options.whole_word {
                 let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
                 let next_word = text[end..].chars().next().is_some_and(is_word_char);
                 if prev_word || next_word {
                     continue;
                 }
             }
+            previous_end = end;
             matches.push((start, end));
         }
         matches
@@ -436,20 +518,17 @@ impl BlockEditorState {
     fn collect_search_matches(
         &self,
         query: &str,
-        case_sensitive: bool,
-        whole_word: bool,
-    ) -> Vec<(BlockId, usize, usize)> {
+        options: SearchOptions,
+    ) -> (Vec<(BlockId, usize, usize)>, Option<regex::Regex>, bool) {
         if query.is_empty() {
-            return Vec::new();
+            return (Vec::new(), None, false);
         }
         let revision = self.model.revision();
         let structure_revision = self.model.structure_revision();
         let mut cache = self.search_cache.borrow_mut();
-        let reusable = cache.as_ref().is_some_and(|cached| {
-            cached.query == query
-                && cached.case_sensitive == case_sensitive
-                && cached.whole_word == whole_word
-        });
+        let reusable = cache
+            .as_ref()
+            .is_some_and(|cached| cached.query == query && cached.options == options);
         if !reusable {
             cache.take();
         } else {
@@ -459,12 +538,13 @@ impl BlockEditorState {
                     && let Some(changed) = self.model.doc.edited_leaves_since(cached.revision)
                 {
                     let changed: Vec<_> = changed.collect();
+                    let compiled = cached.compiled_regex.as_ref();
                     for id in changed {
                         let next = self
                             .model
                             .doc
                             .leaf_text(id)
-                            .map(|text| Self::scan_leaf_matches(text, query, case_sensitive, whole_word))
+                            .map(|text| Self::scan_leaf_matches(text, query, options, compiled))
                             .unwrap_or_default();
                         cached.matches.insert(id, next);
                     }
@@ -475,20 +555,33 @@ impl BlockEditorState {
             }
         }
         if cache.is_none() {
+            let compiled_regex = if options.regex {
+                compile_search_regex(query, options.case_sensitive, options.whole_word)
+            } else {
+                None
+            };
+            let invalid_regex = options.regex && compiled_regex.is_none();
             let order: Vec<_> = self.model.document().leaves().map(|leaf| leaf.id()).collect();
-            let matches = order
-                .iter()
-                .filter_map(|&id| {
-                    self.model
-                        .doc
-                        .leaf_text(id)
-                        .map(|text| (id, Self::scan_leaf_matches(text, query, case_sensitive, whole_word)))
-                })
-                .collect();
+            let matches = if invalid_regex {
+                HashMap::new()
+            } else {
+                order
+                    .iter()
+                    .filter_map(|&id| {
+                        self.model.doc.leaf_text(id).map(|text| {
+                            (
+                                id,
+                                Self::scan_leaf_matches(text, query, options, compiled_regex.as_ref()),
+                            )
+                        })
+                    })
+                    .collect()
+            };
             *cache = Some(SearchCache {
                 query: query.to_owned(),
-                case_sensitive,
-                whole_word,
+                options,
+                compiled_regex,
+                invalid_regex,
                 revision,
                 structure_revision,
                 order,
@@ -496,7 +589,7 @@ impl BlockEditorState {
             });
         }
         let cached = cache.as_ref().expect("search cache initialized");
-        cached
+        let list = cached
             .order
             .iter()
             .flat_map(|id| {
@@ -507,7 +600,8 @@ impl BlockEditorState {
                     .flatten()
                     .map(move |&(start, end)| (*id, start, end))
             })
-            .collect()
+            .collect();
+        (list, cached.compiled_regex.clone(), cached.invalid_regex)
     }
 
     pub fn search_occurrence(
@@ -527,10 +621,26 @@ impl BlockEditorState {
         whole_word: bool,
         cx: &mut Context<Self>,
     ) -> (usize, usize) {
-        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        let outcome = self.search_occurrence_with_options(
+            query,
+            index,
+            SearchOptions { case_sensitive, whole_word, regex: false },
+            cx,
+        );
+        (outcome.matched_index, outcome.total)
+    }
+
+    pub fn search_occurrence_with_options(
+        &mut self,
+        query: &str,
+        index: isize,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) -> SearchOutcome {
+        let (matches, _, invalid_regex) = self.collect_search_matches(query, options);
         let total = matches.len();
         if total == 0 {
-            return (0, 0);
+            return SearchOutcome { matched_index: 0, total: 0, invalid_regex };
         }
         let chosen = index.rem_euclid(total as isize) as usize;
         let (block, start, end) = matches[chosen];
@@ -540,7 +650,7 @@ impl BlockEditorState {
         });
         self.selection_changed(cx);
         self.reveal_caret(cx);
-        (chosen + 1, total)
+        SearchOutcome { matched_index: chosen + 1, total, invalid_regex: false }
     }
 
     pub fn replace_search_occurrence(
@@ -552,15 +662,42 @@ impl BlockEditorState {
         whole_word: bool,
         cx: &mut Context<Self>,
     ) -> (usize, usize) {
+        let outcome = self.replace_search_occurrence_with_options(
+            query,
+            replacement,
+            index,
+            SearchOptions { case_sensitive, whole_word, regex: false },
+            cx,
+        );
+        (outcome.matched_index, outcome.total)
+    }
+
+    pub fn replace_search_occurrence_with_options(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        index: isize,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) -> SearchOutcome {
         if self.readonly {
-            return (0, 0);
+            return SearchOutcome::default();
         }
-        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        let (matches, compiled_regex, invalid_regex) = self.collect_search_matches(query, options);
         if matches.is_empty() {
-            return (0, 0);
+            return SearchOutcome { matched_index: 0, total: 0, invalid_regex };
         }
         let chosen = index.rem_euclid(matches.len() as isize) as usize;
         let (block, start, end) = matches[chosen];
+        let resolved_replacement = match compiled_regex.as_ref() {
+            Some(pattern) => self
+                .model
+                .doc
+                .leaf_text(block)
+                .map(|text| expand_regex_replacement(pattern, text, start, replacement))
+                .unwrap_or_else(|| replacement.to_owned()),
+            None => replacement.to_owned(),
+        };
         self.edit(
             EditOrigin::Api,
             |model| {
@@ -568,11 +705,11 @@ impl BlockEditorState {
                     anchor: BlockPosition::new(block, start),
                     head: BlockPosition::new(block, end),
                 })?;
-                model.insert_text(replacement, EditOrigin::Api)
+                model.insert_text(&resolved_replacement, EditOrigin::Api)
             },
             cx,
         );
-        self.search_occurrence_with(query, chosen as isize, case_sensitive, whole_word, cx)
+        self.search_occurrence_with_options(query, chosen as isize, options, cx)
     }
 
     pub fn replace_all_search_occurrences(
@@ -583,28 +720,59 @@ impl BlockEditorState {
         whole_word: bool,
         cx: &mut Context<Self>,
     ) -> usize {
+        self.replace_all_search_occurrences_with_options(
+            query,
+            replacement,
+            SearchOptions { case_sensitive, whole_word, regex: false },
+            cx,
+        )
+        .0
+    }
+
+    pub fn replace_all_search_occurrences_with_options(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) -> (usize, bool) {
         if self.readonly {
-            return 0;
+            return (0, false);
         }
-        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        let (matches, compiled_regex, invalid_regex) = self.collect_search_matches(query, options);
         let count = matches.len();
         if count == 0 {
-            return 0;
+            return (0, invalid_regex);
         }
+        let edits: Vec<(BlockId, usize, usize, String)> = matches
+            .into_iter()
+            .map(|(block, start, end)| {
+                let resolved = match compiled_regex.as_ref() {
+                    Some(pattern) => self
+                        .model
+                        .doc
+                        .leaf_text(block)
+                        .map(|text| expand_regex_replacement(pattern, text, start, replacement))
+                        .unwrap_or_else(|| replacement.to_owned()),
+                    None => replacement.to_owned(),
+                };
+                (block, start, end, resolved)
+            })
+            .collect();
         // Reverse order keeps earlier byte offsets valid within each leaf block.
         self.edit(
             EditOrigin::Api,
             |model| {
                 model.history.begin_transaction();
                 let mut result: Result<(), CommandError> = Ok(());
-                for (block, start, end) in matches.into_iter().rev() {
+                for (block, start, end, resolved) in edits.into_iter().rev() {
                     if let Err(err) = model
                         .set_selection(BlockSelection::Text {
                             anchor: BlockPosition::new(block, start),
                             head: BlockPosition::new(block, end),
                         })
                         .map_err(CommandError::from)
-                        .and_then(|_| model.insert_text(replacement, EditOrigin::Api))
+                        .and_then(|_| model.insert_text(&resolved, EditOrigin::Api))
                     {
                         result = Err(err);
                         break;
@@ -615,6 +783,42 @@ impl BlockEditorState {
             },
             cx,
         );
-        count
+        (count, false)
+    }
+}
+
+#[cfg(test)]
+mod search_unit_tests {
+    use super::*;
+
+    #[test]
+    fn literal_search_skips_overlapping_matches_without_missing_whole_words() {
+        let literal = SearchOptions::default();
+        assert_eq!(
+            BlockEditorState::scan_leaf_matches("aaa", "aa", literal, None),
+            vec![(0, 2)]
+        );
+        assert_eq!(
+            BlockEditorState::scan_leaf_matches("aaaa", "aa", literal, None),
+            vec![(0, 2), (2, 4)]
+        );
+        let whole = SearchOptions { case_sensitive: false, whole_word: true, regex: false };
+        assert_eq!(
+            BlockEditorState::scan_leaf_matches("foo barfoo foo", "foo", whole, None),
+            vec![(0, 3), (11, 14)]
+        );
+    }
+
+    #[test]
+    fn regex_search_supports_whole_word_invalid_patterns_and_capture_expansion() {
+        assert!(compile_search_regex("[unclosed", false, false).is_none());
+
+        let pat = compile_search_regex(r"(\w+)=(\d+)", false, true).expect("valid regex");
+        let opts = SearchOptions { case_sensitive: false, whole_word: true, regex: true };
+        let text = "a=12 foo=345";
+        let matches = BlockEditorState::scan_leaf_matches(text, r"(\w+)=(\d+)", opts, Some(&pat));
+        assert_eq!(matches, vec![(0, 4), (5, 12)]);
+        assert_eq!(expand_regex_replacement(&pat, text, 0, "$2:$1"), "12:a");
+        assert_eq!(expand_regex_replacement(&pat, text, 5, "$2_$1$$"), "345_foo$");
     }
 }
