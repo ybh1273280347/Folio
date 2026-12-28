@@ -211,7 +211,7 @@ impl Preferences {
                                 _ => super::parse_line_height(
                                     &panel.line_height_input.read(cx).value(),
                                 )
-                                .unwrap_or(crate::ui::MD_LINE_HEIGHT_RATIO),
+                                .unwrap_or(crate::model::MD_LINE_HEIGHT_RATIO),
                             };
                             panel.line_height_input.update(cx, |input, cx| {
                                 input.set_value(format_line_height(val), window, cx);

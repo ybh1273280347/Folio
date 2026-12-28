@@ -504,7 +504,7 @@ impl Preferences {
 
         let initial_line_height = match settings.markdown_line_height {
             crate::model::MarkdownLineHeight::Custom(value) => value,
-            _ => crate::ui::MD_LINE_HEIGHT_RATIO,
+            _ => crate::model::MD_LINE_HEIGHT_RATIO,
         };
         let line_height_input = cx.new(|cx| {
             let mut input = InputState::new(window, cx);

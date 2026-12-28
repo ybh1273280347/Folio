@@ -123,7 +123,6 @@ pub fn block_code_style(settings: &crate::model::AppSettings, body_size: Pixels)
     style
 }
 
-pub const MD_LINE_HEIGHT_RATIO: f32 = 1.82;
 pub const MD_PARAGRAPH_GAP_EM: f32 = 0.92;
 /// Body size of the Markdown link hover preview, relative to the document body.
 pub(crate) const MARKDOWN_PREVIEW_BODY_SCALE: f32 = 0.95;
