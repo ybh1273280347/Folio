@@ -306,8 +306,8 @@ mod tests {
         }"#).unwrap()).unwrap();
         assert_eq!(settings.theme.palette.divider, 123);
         assert_eq!(settings.theme.saved["custom"].divider, 456);
-        settings.theme.palette.set(crate::theme::ColorRole::Border, 789);
-        settings.theme.palette.set(crate::theme::ColorRole::Divider, 321);
+        settings.theme.palette.set(crate::model::ColorRole::Border, 789);
+        settings.theme.palette.set(crate::model::ColorRole::Divider, 321);
         let restored = decode_settings(serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap()).unwrap();
         assert_eq!(restored.theme.palette.border, 789);
         assert_eq!(restored.theme.palette.divider, 321);

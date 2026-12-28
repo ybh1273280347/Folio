@@ -1,4 +1,5 @@
 use super::appearance::*;
+use super::theme::ThemeSettings;
 use crate::i18n::Locale;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -129,7 +130,7 @@ pub struct AppSettings {
     /// Interface language (Simplified Chinese or English).
     pub locale: Locale,
     /// Themes store colors only; typography and layout remain independent settings.
-    pub theme: crate::theme::ThemeSettings,
+    pub theme: ThemeSettings,
     /// A local image path enables the workspace backdrop.
     pub background_image: Option<PathBuf>,
     /// Opacity of the image layer, as a percentage from 0 to 100.
@@ -242,7 +243,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             locale: Locale::default(),
-            theme: crate::theme::ThemeSettings::default(),
+            theme: ThemeSettings::default(),
             background_image: None,
             background_image_opacity: 35,
             interface_font: String::new(),
