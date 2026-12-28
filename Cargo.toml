@@ -86,6 +86,20 @@ codegen-units = 256
 [profile.test]
 debug = 0
 
+# readrs also emits a cdylib. Keep its image dependencies below MinGW's
+# DLL export limit in dev and test without optimizing Folio itself.
+[profile.dev.package.readrs]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.ravif]
+opt-level = 2
+
+[profile.dev.package.moxcms]
+opt-level = 2
+
 [patch.crates-io]
 gpui = { git = "https://github.com/ybh1273280347/gpui.git", rev = "c42be9a4" }
 gpui-macros = { git = "https://github.com/ybh1273280347/gpui.git", rev = "c42be9a4" }
