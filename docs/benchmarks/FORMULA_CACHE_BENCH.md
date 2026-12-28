@@ -1,6 +1,6 @@
 # 重复公式请求的缓存开销
 
-[NSH v0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1) 中的 [#7816](https://github.com/longbridge/nsh/pull/7816) 在流式更新之间复用公式排版和失败结果。Folio 的 `src/math.rs` 已有 512 项缓存、后台请求去重和导出期间的保留机制。Markdown、AI 回复和批注共用这条路径。
+[NSH v0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1) 中的 [#7816](https://github.com/longbridge/nsh/pull/7816) 在流式更新之间复用公式排版和失败结果。Folio 的 `src/math/mod.rs` 已有 512 项缓存、后台请求去重和导出期间的保留机制。Markdown、AI 回复和批注共用这条路径。
 
 原来的每次查询都在构造带版本前缀的字符串，再把 SHA-256 的每个字节格式化成十六进制。现在直接输入定长的数学字体标识、显示模式和回退字体 ID，再输入原始 TeX。缓存和工作线程传递 32 字节摘要。键只在当前进程内使用，缩放和主题仍在绘制阶段生效。
 
@@ -16,7 +16,7 @@
 第二组预置失败结果，计入错误字符串克隆。两组都执行真实查找，第一组检查只入队 128 次。优化版另在计时后检查缩放复用，以及显示模式、数学字体和回退字体分别触发新请求。
 
 ```powershell
-cargo test --release --locked --bin folio-gpui-prototype -- math::tests:: math_layout::tests:: --include-ignored --nocapture --test-threads=1
+cargo test --release --locked --bin folio-gpui-prototype -- math::tests:: math::layout::tests:: --include-ignored --nocapture --test-threads=1
 ```
 
 计时不含外层互斥锁、成功布局的 Arc 克隆、后台排版和 GPUI 绘制。两组中位数每批节省约 0.26 和 0.29 毫秒，不能据此推算帧率或首次排版耗时。

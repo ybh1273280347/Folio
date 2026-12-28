@@ -5,7 +5,7 @@ use super::{
     HoverPreviewContent, ImageThumbSlot, LatexFormulaEditorState, LatexHoverPreview,
 };
 use crate::math::{MathPreview, MathRenderer};
-use crate::math_layout::MathLayout;
+use crate::math::layout::MathLayout;
 use crate::ui::{PopoverDirection, RADIUS, SPACING, popover_enter};
 use folio_latex_core::editing;
 use folio_latex_core::index::MacroDef;

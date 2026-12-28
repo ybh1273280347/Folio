@@ -188,7 +188,7 @@ enum RecentBlockColor {
 struct FormulaEditorSession {
     editor: Entity<EditorState>,
     display: bool,
-    last_good: Rc<RefCell<Option<Arc<crate::math_layout::MathLayout>>>>,
+    last_good: Rc<RefCell<Option<Arc<crate::math::layout::MathLayout>>>>,
     _observe: Subscription,
 }
 

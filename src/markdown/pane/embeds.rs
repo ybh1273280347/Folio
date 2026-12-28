@@ -574,7 +574,7 @@ impl MarkdownPane {
         &self,
         editor: Entity<EditorState>,
         display: bool,
-        last_good: Rc<RefCell<Option<Arc<crate::math_layout::MathLayout>>>>,
+        last_good: Rc<RefCell<Option<Arc<crate::math::layout::MathLayout>>>>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {

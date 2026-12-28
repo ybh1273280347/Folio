@@ -55,7 +55,7 @@ flowchart LR
 | 1B.2 | 复用 `gpui-kit` 原生 `EditorState` 扩展点（`Lsp` 补全/悬停/定义跳转、`DiagnosticSet` 行内波浪线、`.folding(true)` 折叠），零改动外部 fork | 已完成 | `src/latex/lsp.rs` |
 | 1B.3 | 独立 `src/latex/` 模块接入上下文补全（`\cite`/`\ref`/`\cref`/`\input`/`\includegraphics`/宏/环境/命令）、F12/`Ctrl+单击` 跳转、Shift+F12 查找所有引用、F2 跨文件重命名 | 已完成 | 通过 `architecture_boundaries` 边界检查 |
 | 1B.4 | LaTeX 快捷编辑（`\begin{…}` 回车自动补 `\end{…}`、`\item` 续行与退出、`Ctrl+B` `\textbf`、`Ctrl+I` `\emph`、`Ctrl+Shift+M` `$…$`）与左侧统一导航面板（穿透 `\input` 大纲含 SyncTeX 页码 + 图表 Floats 一键插 `\ref{}`） | 已完成 | 严格遵循 `FrontExperience.md` 左侧 `26×26` 大纲槽位 |
-| 1B.5 | 基于 `latex-rust`（[src/math.rs](../../src/math.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
+| 1B.5 | 基于 `latex-rust`（[src/math/mod.rs](../../src/math/mod.rs)）的光标原生公式实时预览（自动展开项目自定义数学宏、Last-Good 淡化防闪烁）与 `\cite`/`\ref`/宏悬停 Markdown 卡片 | 已完成 | 零 WebView2 |
 | 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
 | 1B.7 | Phase 1A + 1B 体验打磨：标题栏状态移入 Tooltip、日志抽屉 36px 顶栏对齐 + 单复制图标 + 滑块指示器、SyncTeX 纯图标 + 多行/选区高亮修复、左侧导航抽屉对齐 PDF 动效与可折叠树、公式悬浮预览（Folio popover 规范）+ 双击进入 Markdown 同款编辑 Modal、补全 0ms 同步 + `Ctrl+Space` + 去斜体 + 全量中文化 | 已完成 | 验收包：`runtime/folio-latex-phase1b-r2-acceptance/` |
 

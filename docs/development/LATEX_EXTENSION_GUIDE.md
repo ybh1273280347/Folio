@@ -6,8 +6,8 @@
 
 ## 1. 整体渲染链路
 
-1. **Markdown 提取**：`src/math.rs` 中的 `MathPlugin` 从 Markdown AST 提取 `Node::Math` / `Node::InlineMath`。
-2. **解析与布局**：`src/math_layout.rs` 中的 `Typesetter::typeset` 调用：
+1. **Markdown 提取**：`src/math/mod.rs` 中的 `MathPlugin` 从 Markdown AST 提取 `Node::Math` / `Node::InlineMath`。
+2. **解析与布局**：`src/math/layout.rs` 中的 `Typesetter::typeset` 调用：
    - `latex_rust::parse(latex)` → `MathNode` AST
    - `latex_rust::layout(&ast, &font, style)` → `MathBox` 盒模型
 3. **`latex-rust` 内部流水线**：
@@ -82,8 +82,8 @@
 # 1. 快速检查编译（含 missing_docs 与 float_arithmetic 约束）
 cargo check --quiet
 
-# 2. 运行数学排版单元测试（用例位于 src/math_layout.rs）
-cargo test --bin folio-gpui-prototype math_layout::tests
+# 2. 运行数学排版单元测试（用例位于 src/math/layout.rs）
+cargo test --bin folio-gpui-prototype math::layout::tests
 ```
 
-新增语法后，建议在 `src/math_layout.rs` 的 `tests` 模块中补充对应的 `parse` + `layout` 测试用例。
+新增语法后，建议在 `src/math/layout.rs` 的 `tests` 模块中补充对应的 `parse` + `layout` 测试用例。

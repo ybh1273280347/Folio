@@ -1,9 +1,11 @@
 //! Shared in-process math layout worker and native GPUI formula glyph rendering.
+pub(crate) mod layout;
+
+pub(crate) use layout::register_font;
+use layout::MathLayout;
+
 use crate::theme::color as rgb;
-use crate::{
-    math_layout::MathLayout,
-    model::{AppSettings, MathFont},
-};
+use crate::model::{AppSettings, MathFont};
 use folio_ui::StickyId;
 use gpui_kit::{
     base::ScrollableMask,
@@ -252,7 +254,7 @@ impl MathRenderer {
         let worker_signal = Arc::clone(&signal);
         let text_system = cx.text_system().clone();
         thread::spawn(move || {
-            let mut typesetter = crate::math_layout::Typesetter::new(text_system);
+            let mut typesetter = layout::Typesetter::new(text_system);
             while let Ok(first) = jobs.recv() {
                 for request in std::iter::once(first).chain(jobs.try_iter()) {
                     if !results.lock().expect("math cache lock").pending.contains(&request.key) {
@@ -311,7 +313,7 @@ impl MathRenderer {
         }
     }
     pub fn set_appearance(&self, settings: &AppSettings, cx: &mut Context<Self>) {
-        crate::math_layout::register_font(settings.math_font, cx);
+        layout::register_font(settings.math_font, cx);
         let fallback_family = if settings.cjk_fallback_font.is_empty() {
             DEFAULT_CJK_FONT
         } else {

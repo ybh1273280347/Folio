@@ -9,7 +9,7 @@ pub(crate) mod math_preview;
 pub(crate) mod nav_panel;
 pub(crate) mod references;
 
-use crate::math_layout::MathLayout;
+use crate::math::layout::MathLayout;
 use crate::ui::SharedSelectionIndicator;
 use folio_latex_core::editing::SmartEdit;
 use folio_latex_core::index::ProjectIndex;

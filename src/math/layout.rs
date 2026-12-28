@@ -13,31 +13,31 @@ const EM: f32 = 10.;
 const FONTS: [(&str, &[u8]); 7] = [
     (
         "STIXTwoMath-Regular.otf",
-        include_bytes!("../resources/fonts/STIXTwoMath-Regular.otf"),
+        include_bytes!("../../resources/fonts/STIXTwoMath-Regular.otf"),
     ),
     (
         "STIXTwoText-Regular.otf",
-        include_bytes!("../resources/fonts/STIXTwoText-Regular.otf"),
+        include_bytes!("../../resources/fonts/STIXTwoText-Regular.otf"),
     ),
     (
         "STIXTwoText-Italic.otf",
-        include_bytes!("../resources/fonts/STIXTwoText-Italic.otf"),
+        include_bytes!("../../resources/fonts/STIXTwoText-Italic.otf"),
     ),
     (
         "STIXTwoText-Bold.otf",
-        include_bytes!("../resources/fonts/STIXTwoText-Bold.otf"),
+        include_bytes!("../../resources/fonts/STIXTwoText-Bold.otf"),
     ),
     (
         "STIXTwoText-BoldItalic.otf",
-        include_bytes!("../resources/fonts/STIXTwoText-BoldItalic.otf"),
+        include_bytes!("../../resources/fonts/STIXTwoText-BoldItalic.otf"),
     ),
     (
         "latinmodern-math.otf",
-        include_bytes!("../resources/fonts/latinmodern-math.otf"),
+        include_bytes!("../../resources/fonts/latinmodern-math.otf"),
     ),
     (
         "texgyrepagella-math.otf",
-        include_bytes!("../resources/fonts/texgyrepagella-math.otf"),
+        include_bytes!("../../resources/fonts/texgyrepagella-math.otf"),
     ),
 ];
 

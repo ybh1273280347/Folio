@@ -21,7 +21,6 @@ mod i18n;
 mod latex;
 mod markdown;
 mod math;
-mod math_layout;
 mod mermaid;
 mod model;
 mod ocr;
@@ -141,7 +140,7 @@ fn main() {
         markdown_editor::init(cx);
         canvas::bind_shortcuts(cx);
         let initial_settings = storage::load_settings().expect(i18n::workspace::ERR_LOAD_SETTINGS.get());
-        math_layout::register_font(initial_settings.math_font, cx);
+        math::register_font(initial_settings.math_font, cx);
         let canvas_font_dirs = folio_canvas::fonts::standard_font_dirs(Some(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts").as_path(),
         ));
