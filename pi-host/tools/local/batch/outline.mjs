@@ -530,17 +530,15 @@ function packOutlineLines(header, symbols, maxBytes) {
   return `${header}\n${body}${footer}`;
 }
 
-async function outlineSingleFile(projectRoot, rawPath, perFileByteCap) {
-  try {
-    const target = await resolveInsideProject(projectRoot, rawPath);
-    const { raw } = await readUtf8TextFile(target.canonicalPath);
-    const lines = raw.replace(/\r\n/g, '\n').split('\n');
-    const symbols = extractSymbolsForFile(target.relPath, lines);
-    const header = `## Outline: ${target.relPath} (${lines.length} lines)`;
-    return packOutlineLines(header, symbols, perFileByteCap);
-  } catch (err) {
-    return `## Outline: ${rawPath}\nError: ${err instanceof Error ? err.message : String(err)}`;
-  }
+async function readLines(target) {
+  const { raw } = await readUtf8TextFile(target.canonicalPath);
+  return raw.replace(/\r\n/g, '\n').split('\n');
+}
+
+function outlineSingleFile(target, lines, perFileByteCap) {
+  const symbols = extractSymbolsForFile(target.relPath, lines);
+  const header = `## Outline: ${target.relPath} (${lines.length} lines)`;
+  return packOutlineLines(header, symbols, perFileByteCap);
 }
 
 export async function executeQuickOutline(projectRoot, input, signal) {
@@ -554,13 +552,20 @@ export async function executeQuickOutline(projectRoot, input, signal) {
   const maxChars = Math.max(1000, Math.min(MAX_INLINE_BYTES, input?.maxChars ?? DEFAULT_MAX_CHARS));
   const perFileCap = Math.max(400, Math.floor(maxChars / Math.max(1, Math.min(paths.length, 10))));
 
+  let failed = false;
   const sections = await runWithConcurrency(paths, 8, async p => {
     if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-    return outlineSingleFile(projectRoot, p, perFileCap);
+    try {
+      const target = await resolveInsideProject(projectRoot, p);
+      return outlineSingleFile(target, await readLines(target), perFileCap);
+    } catch (err) {
+      failed = true;
+      return `## Outline: ${p}\nError: ${err.message}`;
+    }
   });
   return {
     text: fitSectionsToBudget(sections, maxChars, Math.min(maxChars, MAX_INLINE_BYTES)),
-    isError: false,
+    isError: failed,
     fileCount: paths.length,
   };
 }
@@ -579,25 +584,17 @@ function parseLineRangeSpec(spec) {
   return { filePath: match[1], startLine: start, endLine: end };
 }
 
-async function readSingleSlice(projectRoot, spec) {
-  try {
-    const { filePath, startLine, endLine } = parseLineRangeSpec(spec);
-    const target = await resolveInsideProject(projectRoot, filePath);
-    const { raw } = await readUtf8TextFile(target.canonicalPath);
-    const lines = raw.replace(/\r\n/g, '\n').split('\n');
-    const clampedStart = Math.min(startLine, Math.max(1, lines.length));
-    const cappedEnd = Math.min(endLine, clampedStart + MAX_SINGLE_SLICE_LINES - 1, lines.length);
-    const numbered = [];
-    for (let ln = clampedStart; ln <= cappedEnd; ln++) {
-      numbered.push(`${ln}: ${lines[ln - 1] ?? ''}`);
-    }
-    const extra = endLine > cappedEnd && cappedEnd < lines.length
-      ? `\n... (capped at ${MAX_SINGLE_SLICE_LINES} lines per slice; file has ${lines.length} lines)`
-      : '';
-    return `## Slice: ${target.relPath}:${clampedStart}-${cappedEnd} (of ${lines.length} lines)\n${numbered.join('\n')}${extra}`;
-  } catch (err) {
-    return `## Slice: ${spec}\nError: ${err instanceof Error ? err.message : String(err)}`;
+function readSingleSlice(target, lines, { startLine, endLine }) {
+  if (startLine > lines.length) throw new Error(`Start line ${startLine} exceeds ${lines.length} lines`);
+  const cappedEnd = Math.min(endLine, startLine + MAX_SINGLE_SLICE_LINES - 1, lines.length);
+  const numbered = [];
+  for (let ln = startLine; ln <= cappedEnd; ln++) {
+    numbered.push(`${ln}: ${lines[ln - 1]}`);
   }
+  const extra = endLine > cappedEnd && cappedEnd < lines.length
+    ? `\n... (capped at ${MAX_SINGLE_SLICE_LINES} lines per slice; file has ${lines.length} lines)`
+    : '';
+  return `## Slice: ${target.relPath}:${startLine}-${cappedEnd} (of ${lines.length} lines)\n${numbered.join('\n')}${extra}`;
 }
 
 export async function executeReadSlices(projectRoot, input, signal) {
@@ -615,16 +612,35 @@ export async function executeReadSlices(projectRoot, input, signal) {
   const maxChars = Math.max(1000, Math.min(MAX_INLINE_BYTES, input?.maxChars ?? DEFAULT_MAX_CHARS));
   const perOutlineCap = Math.max(400, Math.floor(maxChars / Math.max(1, outlines.length + lineRanges.length)));
 
-  const outlineSections = await runWithConcurrency(outlines, 8, async p => {
-    if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-    return outlineSingleFile(projectRoot, p, perOutlineCap);
+  const combined = [];
+  const groups = new Map();
+  let failed = false;
+  for (const [index, spec] of [...outlines, ...lineRanges].entries()) {
+    signal?.throwIfAborted();
+    const label = `${index < outlines.length ? 'Outline' : 'Slice'}: ${spec}`;
+    try {
+      const range = index < outlines.length ? null : parseLineRangeSpec(spec);
+      const target = await resolveInsideProject(projectRoot, range?.filePath ?? spec);
+      if (!groups.has(target.canonicalPath)) groups.set(target.canonicalPath, { target, entries: [] });
+      groups.get(target.canonicalPath).entries.push({ index, range, label });
+    } catch (err) {
+      failed = true;
+      combined[index] = `## ${label}\nError: ${err.message}`;
+    }
+  }
+  await runWithConcurrency([...groups.values()], 8, async ({ target, entries }) => {
+    signal?.throwIfAborted();
+    const snapshot = readLines(target);
+    for (const { index, range, label } of entries) {
+      try {
+        const lines = await snapshot;
+        combined[index] = range ? readSingleSlice(target, lines, range) : outlineSingleFile(target, lines, perOutlineCap);
+      } catch (err) {
+        failed = true;
+        combined[index] = `## ${label}\nError: ${err.message}`;
+      }
+    }
   });
-  const sliceSections = await runWithConcurrency(lineRanges, 8, async spec => {
-    if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-    return readSingleSlice(projectRoot, spec);
-  });
-
-  const combined = [...outlineSections, ...sliceSections];
   const { text } = truncateToBudget(
     fitSectionsToBudget(combined, maxChars, Math.min(maxChars, MAX_INLINE_BYTES)),
     maxChars,
@@ -632,7 +648,7 @@ export async function executeReadSlices(projectRoot, input, signal) {
   );
   return {
     text,
-    isError: false,
+    isError: failed,
     outlineCount: outlines.length,
     sliceCount: lineRanges.length,
   };

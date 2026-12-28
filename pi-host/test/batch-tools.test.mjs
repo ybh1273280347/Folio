@@ -69,6 +69,7 @@ test('batch_search blocks mutating git subcommands, shell operators, and path es
   assert.throws(() => validateReadonlyGitArgs('branch new-branch'), /--list/);
   assert.throws(() => validateReadonlyGitArgs('status && rm -rf .'), /Shell operator/);
   assert.throws(() => validateReadonlyGitArgs('diff --ext-diff'), /not allowed/);
+  assert.throws(() => validateReadonlyGitArgs('diff --out=report.txt'), /not allowed/);
 
   const cwd = await makeTempProject(t);
   const tool = getTool(cwd, 'batch_search');
@@ -76,6 +77,16 @@ test('batch_search blocks mutating git subcommands, shell operators, and path es
     queries: [{ type: 'text', pattern: 'abc', path: '..' }],
   });
   assert.match(res.content[0].text, /escapes the current Folio project root/i);
+  assert.equal(res.isError, true);
+});
+
+test('search output preserves literal backslashes for subsequent exact edits', async t => {
+  const cwd = await makeTempProject(t);
+  await fs.writeFile(path.join(cwd, 'paper.tex'), '\\section{Folio}');
+  const res = await getTool(cwd, 'batch_search').execute('tex', {
+    queries: [{ type: 'text', pattern: 'Folio', path: 'paper.tex' }],
+  });
+  assert.match(res.content[0].text, /paper\.tex:1:\\section\{Folio\}/);
 });
 
 test('quick_outline and read_slices extract Markdown, LaTeX, Rust, and exact line ranges', async t => {
@@ -134,7 +145,19 @@ test('quick_outline and read_slices extract Markdown, LaTeX, Rust, and exact lin
   assert.match(sliceRes.content[0].text, /6: E = mc\^2/);
 });
 
-test('apply_edits commits multi-file edits atomically, preserves CRLF/BOM, and emits unified patches', async t => {
+test('slices share one snapshot with the outline and report out-of-range requests', async t => {
+  const cwd = await makeTempProject(t);
+  await fs.writeFile(path.join(cwd, 'a.md'), '# Heading\nbody');
+  const reads = t.mock.method(fs, 'readFile');
+  const res = await getTool(cwd, 'read_slices').execute('slices', {
+    outlines: ['a.md'], lineRanges: ['./a.md:2', 'a.md:99'],
+  });
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /Heading[\s\S]*2: body[\s\S]*Error: Start line 99/);
+});
+
+test('apply_edits preserves CRLF/BOM and emits unified patches', async t => {
   const cwd = await makeTempProject(t);
   const aPath = path.join(cwd, 'a.md');
   await fs.writeFile(aPath, Buffer.concat([
@@ -190,6 +213,7 @@ test('apply_edits enforces all-or-nothing default, bestEffort partial commit, dr
   });
   assert.equal(dryRes.isError, false);
   assert.equal(dryRes.details.files.length, 0);
+  assert.equal(dryRes.details.summary.written, 0);
   assert.equal(await fs.readFile(path.join(cwd, 'ok.txt'), 'utf8'), 'alpha\nbeta\ngamma\n');
 
   // 3. bestEffort commits ok.txt while reporting bad.txt failure.
@@ -217,4 +241,86 @@ test('apply_edits enforces all-or-nothing default, bestEffort partial commit, dr
   assert.match(guardRes.content[0].text, /escapes the current Folio project root/i);
   assert.match(guardRes.content[0].text, /\.git/i);
   assert.match(guardRes.content[0].text, /binary/i);
+});
+
+test('a failed replacement rolls back existing files and removes only newly created directories', async t => {
+  const cwd = await makeTempProject(t);
+  await fs.mkdir(path.join(cwd, 'existing'));
+  await fs.writeFile(path.join(cwd, 'a'), 'old');
+  await fs.writeFile(path.join(cwd, 'b'), 'before');
+  const rename = t.mock.method(fs, 'rename');
+  rename.mock.mockImplementationOnce(async () => { throw new Error('rename rejected'); }, 1);
+  const result = await getTool(cwd, 'apply_edits').execute('rollback', { edits: [
+    { path: 'a', create: 'new', overwrite: true },
+    { path: 'existing/nested/sub/c', create: 'new' },
+    { path: 'b', create: 'after', overwrite: true },
+  ] });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /rename rejected.*No changes retained/);
+  assert.equal(await fs.readFile(path.join(cwd, 'a'), 'utf8'), 'old');
+  assert.equal(await fs.readFile(path.join(cwd, 'b'), 'utf8'), 'before');
+  assert.deepEqual(await fs.readdir(path.join(cwd, 'existing')), []);
+  assert.deepEqual((await fs.readdir(cwd)).sort(), ['a', 'b', 'existing']);
+});
+
+test('concurrent creation and subsequent external changes survive failed rollback', async t => {
+  const cwd = await makeTempProject(t);
+  const a = path.join(cwd, 'a');
+  await fs.writeFile(a, 'initial');
+  const link = fs.link;
+  t.mock.method(fs, 'link', async (temp, target) => {
+    await fs.writeFile(a, 'external');
+    await fs.writeFile(target, 'competing creation');
+    return link(temp, target);
+  });
+  const result = await getTool(cwd, 'apply_edits').execute('race', { edits: [
+    { path: 'a', create: 'new', overwrite: true },
+    { path: 'b', create: 'new' },
+  ] });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Rollback incomplete: a: File changed/);
+  assert.equal(await fs.readFile(a, 'utf8'), 'external');
+  assert.equal(await fs.readFile(path.join(cwd, 'b'), 'utf8'), 'competing creation');
+});
+
+test('cancellation after the first publish rolls back the batch', async t => {
+  const cwd = await makeTempProject(t);
+  const abort = new AbortController();
+  const link = fs.link;
+  t.mock.method(fs, 'link', async (temp, target) => {
+    await link(temp, target);
+    abort.abort();
+  });
+  const result = await getTool(cwd, 'apply_edits').execute('cancel', { edits: [
+    { path: 'a', create: 'first' }, { path: 'b', create: 'second' },
+  ] }, abort.signal);
+  assert.equal(result.isError, true);
+  assert.deepEqual(await fs.readdir(cwd), []);
+});
+
+test('overlapping batches preserve independent changes in opposite file order', async t => {
+  const cwd = await makeTempProject(t);
+  await fs.writeFile(path.join(cwd, 'a'), 'one two');
+  await fs.writeFile(path.join(cwd, 'b'), 'one two');
+  const tool = getTool(cwd, 'apply_edits');
+  const first = [{ target: 'one', replacement: '1' }];
+  const second = [{ target: 'two', replacement: '2' }];
+  const [a, b] = await Promise.all([
+    tool.execute('1', { edits: [{ path: 'a', hunks: first }, { path: 'b', hunks: first }] }),
+    tool.execute('2', { edits: [{ path: 'b', hunks: second }, { path: 'a', hunks: second }] }),
+  ]);
+  assert.equal(a.isError, false);
+  assert.equal(b.isError, false);
+  assert.equal(await fs.readFile(path.join(cwd, 'a'), 'utf8'), '1 2');
+  assert.equal(await fs.readFile(path.join(cwd, 'b'), 'utf8'), '1 2');
+});
+
+test('bestEffort rejects conflicting aliases as one file and keeps unrelated edits', async t => {
+  const cwd = await makeTempProject(t);
+  const result = await getTool(cwd, 'apply_edits').execute('duplicate', { bestEffort: true, edits: [
+    { path: 'a', create: 'one' }, { path: './a', create: 'two' }, { path: 'b', create: 'three' },
+  ] });
+  assert.equal(result.isError, true);
+  assert.deepEqual(await fs.readdir(cwd), ['b']);
+  assert.equal(result.details.files[0].path, 'b');
 });

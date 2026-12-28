@@ -109,9 +109,10 @@ export function batchTools(cwd) {
     },
     {
       name: 'apply_edits',
+      executionMode: 'sequential',
       label: '批量编辑',
-      description: '对当前 Folio 项目内的 1–50 个文本文件执行原子多处/跨文件编辑或新建文件。每个条目指定 path 及 hunks（精确 target→replacement，支持 startLine/endLine 行窗口与 replaceAll）或 create（新建整文件，配合 overwrite: true 覆写）。默认全量预校验后原子落盘；大批量可传 bestEffort: true 逐文件原子提交并仅返回失败项的相近行提示；传 dryRun: true 仅校验不落盘。注意：修改 .canvas、.drawio、.base 文件请继续使用各自的专用 Folio 工具。',
-      promptSnippet: 'Atomically apply multi-hunk or cross-file text edits/creations within the current Folio project',
+      description: '对当前 Folio 项目内的 1–50 个文本文件执行多处/跨文件编辑或新建文件。每个条目指定 path 及 hunks（精确 target→replacement，支持 startLine/endLine 行窗口与 replaceAll）或 create（新建整文件，配合 overwrite: true 覆写）。默认全量预校验后逐文件替换，失败时尝试回滚并报告未恢复项；大批量可传 bestEffort: true 逐文件原子提交并仅返回失败项的相近行提示；传 dryRun: true 仅校验不落盘。注意：修改 .canvas、.drawio、.base 文件请继续使用各自的专用 Folio 工具。',
+      promptSnippet: 'Preflight multi-file text edits and attempt rollback on failure within the current Folio project',
       parameters: Type.Object({
         edits: Type.Array(
           Type.Object({

@@ -16,7 +16,6 @@ import {
   rankFuzzyPaths,
   resolveInsideProject,
   runWithConcurrency,
-  toPosixPath,
   walkFiles,
 } from './shared.mjs';
 
@@ -143,7 +142,7 @@ export function validateReadonlyGitArgs(pattern) {
     const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
     if (
       FORBIDDEN_GIT_GLOBAL_FLAGS.has(flagName)
-      || arg.startsWith('--output=')
+      || (flagName.startsWith('--') && flagName.length > 2 && '--output'.startsWith(flagName))
       || flagName === '--ext'
       || flagName.startsWith('--ext-')
       || flagName.startsWith('--textc')
@@ -271,7 +270,7 @@ function matchesFileFilters(relPosix, globRe, typeRes) {
   return true;
 }
 
-async function runTextOrRegexQuery(query, targetInfo, projectRoot, signal) {
+async function runTextOrRegexQuery(query, targetInfo, signal) {
   const caseSensitive = query.caseSensitive ?? true;
   const outputMode = query.outputMode ?? 'content';
   const maxResults = Math.max(1, Math.min(200, query.maxResults ?? 40));
@@ -280,7 +279,7 @@ async function runTextOrRegexQuery(query, targetInfo, projectRoot, signal) {
   const isLiteral = query.type === 'text';
 
   if (hasRipgrep()) {
-    const args = ['--color=never', '--no-heading', '--line-number'];
+    const args = ['--color=never', '--no-heading', '--line-number', '--with-filename', '--path-separator', '/'];
     if (isLiteral) args.push('--fixed-strings');
     if (!caseSensitive) args.push('--ignore-case');
     if (multiline) args.push('--multiline', '--multiline-dotall');
@@ -296,17 +295,17 @@ async function runTextOrRegexQuery(query, targetInfo, projectRoot, signal) {
     if (typeGlobs) {
       for (const g of typeGlobs) args.push('--glob', g);
     }
-    args.push('--', query.pattern, targetInfo.canonicalPath);
+    args.push('--', query.pattern, targetInfo.relPath);
 
-    const res = await execDirect('rg', args, { cwd: projectRoot, timeoutMs: 15_000, signal });
-    if (res.timedOut) return 'Error: search timed out';
+    const res = await execDirect('rg', args, { cwd: targetInfo.realRoot, timeoutMs: 15_000, signal });
+    if (res.timedOut) throw new Error('search timed out');
     if (res.code !== 0 && res.code !== 1) {
-      return `Error: ${res.stderr.trim() || `rg exited with code ${res.code}`}`;
+      throw new Error(res.stderr.trim() || `rg exited with code ${res.code}`);
     }
     const rawLines = res.stdout.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
     if (rawLines.length === 0) return '(no matches)';
 
-    const normalized = rawLines.map(line => normalizeRgLinePath(line, targetInfo.realRoot));
+    const normalized = rawLines.map(line => line.replace(/^\.\//, ''));
     if (outputMode === 'files_with_matches' || outputMode === 'count') {
       const sliced = normalized.slice(0, maxResults);
       const extra = normalized.length > maxResults ? `\n... (+${normalized.length - maxResults} more files)` : '';
@@ -324,17 +323,6 @@ async function runTextOrRegexQuery(query, targetInfo, projectRoot, signal) {
   });
 }
 
-function normalizeRgLinePath(line, realRoot) {
-  const rootPosix = toPosixPath(realRoot).replace(/\/+$/, '');
-  const linePosix = toPosixPath(line);
-  const lowerRoot = process.platform === 'win32' ? rootPosix.toLowerCase() : rootPosix;
-  const lowerLine = process.platform === 'win32' ? linePosix.toLowerCase() : linePosix;
-  if (lowerLine.startsWith(`${lowerRoot}/`)) {
-    return linePosix.slice(rootPosix.length + 1);
-  }
-  return linePosix;
-}
-
 async function runNodeTextOrRegexSearch(query, targetInfo, opts) {
   const { caseSensitive, outputMode, maxResults, contextLines, multiline, isLiteral, signal } = opts;
   let regex;
@@ -343,11 +331,11 @@ async function runNodeTextOrRegexSearch(query, targetInfo, opts) {
     const flags = `${caseSensitive ? '' : 'i'}${multiline ? 'gs' : 'g'}`;
     regex = new RegExp(source, flags);
   } catch (err) {
-    return `Error: invalid regex '${query.pattern}': ${err.message}`;
+    throw new Error(`invalid regex '${query.pattern}': ${err.message}`);
   }
 
   const stat = await fs.stat(targetInfo.canonicalPath).catch(() => null);
-  if (!stat) return `Error: path not found: ${query.path ?? '.'}`;
+  if (!stat) throw new Error(`path not found: ${query.path ?? '.'}`);
 
   let candidates;
   if (stat.isFile()) {
@@ -495,10 +483,10 @@ async function runFuzzyQuery(query, targetInfo, signal) {
 
 async function runGitQuery(query, targetInfo, signal) {
   const gitArgs = validateReadonlyGitArgs(query.pattern);
-  const res = await execDirect('git', gitArgs, { cwd: targetInfo.canonicalPath, timeoutMs: 12_000, signal });
-  if (res.timedOut) return 'Error: git command timed out';
+  const res = await execDirect('git', ['--no-optional-locks', ...gitArgs], { cwd: targetInfo.canonicalPath, timeoutMs: 12_000, signal });
+  if (res.timedOut) throw new Error('git command timed out');
   if (res.code !== 0) {
-    return `Error: ${res.stderr.trim() || `git exited with code ${res.code}`}`;
+    throw new Error(res.stderr.trim() || `git exited with code ${res.code}`);
   }
   const output = res.stdout.trimEnd();
   return output || '(empty output)';
@@ -514,6 +502,7 @@ export async function executeBatchSearch(projectRoot, input, signal) {
   }
   const maxChars = Math.max(1000, Math.min(MAX_INLINE_BYTES, input?.maxChars ?? DEFAULT_MAX_CHARS));
 
+  let failed = false;
   const sections = await runWithConcurrency(queries, 6, async (query, index) => {
     const scopeNote = query.path ? ` (in ${query.path})` : '';
     const header = `## Query ${index + 1} [${query.type}] ${query.pattern}${scopeNote}`;
@@ -521,7 +510,7 @@ export async function executeBatchSearch(projectRoot, input, signal) {
       const targetInfo = await resolveInsideProject(projectRoot, query.path ?? '.', { allowRoot: true });
       let body;
       if (query.type === 'text' || query.type === 'regex') {
-        body = await runTextOrRegexQuery(query, targetInfo, projectRoot, signal);
+        body = await runTextOrRegexQuery(query, targetInfo, signal);
       } else if (query.type === 'glob') {
         body = await runGlobQuery(query, targetInfo, signal);
       } else if (query.type === 'fuzzy') {
@@ -529,15 +518,16 @@ export async function executeBatchSearch(projectRoot, input, signal) {
       } else if (query.type === 'git') {
         body = await runGitQuery(query, targetInfo, signal);
       } else {
-        body = `Error: unsupported query type '${String(query.type)}'`;
+        throw new Error(`unsupported query type '${String(query.type)}'`);
       }
       return `${header}\n${body}`;
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      failed = true;
       return `${header}\nError: ${err instanceof Error ? err.message : String(err)}`;
     }
   });
 
   const text = fitSectionsToBudget(sections, maxChars, Math.min(maxChars, MAX_INLINE_BYTES));
-  return { text, isError: false, queryCount: queries.length };
+  return { text, isError: failed, queryCount: queries.length };
 }

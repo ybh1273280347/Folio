@@ -104,6 +104,23 @@ async function runWorkspaceTool(t, { name, args, message, configureAgent }) {
   return { client, project, sessionId, requests, run };
 }
 
+test('partial batch edits keep only committed diffs across SDK and JSONL', { timeout: 45000 }, async t => {
+  const { client, project, sessionId, run } = await runWorkspaceTool(t, {
+    name: 'apply_edits',
+    args: { bestEffort: true, edits: [
+      { path: 'ok.md', create: 'saved' },
+      { path: 'missing.md', hunks: [{ target: 'a', replacement: 'b' }] },
+    ] },
+    message: '批量修改两个文件',
+  });
+  const ended = await client.event(sessionId, 'tool_execution_end');
+  assert.equal(ended.isError, true);
+  assert.equal(ended.result.details.files.length, 1);
+  assert.equal(ended.result.details.files[0].path, 'ok.md');
+  assert.equal(fs.readFileSync(path.join(project.cwd, 'ok.md'), 'utf8'), 'saved');
+  assert.equal((await run).success, true);
+});
+
 test('annotation tools cross the real SDK and JSONL request/reply boundary', { timeout: 45000 }, async t => {
   const {client, project, sessionId, requests, run} = await runWorkspaceTool(t, {
     name: 'folio_annotation_create',

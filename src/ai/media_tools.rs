@@ -368,7 +368,10 @@ pub(super) fn build_diffs_for_tool(
             if diff.lines.is_empty() { Vec::new() } else { vec![diff] }
         }
         "apply_edits" => {
-            if let Some(files) = details.and_then(|d| d.get("files")).and_then(Value::as_array) {
+            if let Some(result) = details {
+                let Some(files) = result.get("files").and_then(Value::as_array) else {
+                    return Vec::new();
+                };
                 let mut diffs = Vec::new();
                 for file in files {
                     let Some(file_path) = file.get("path").and_then(Value::as_str) else { continue };
@@ -378,9 +381,7 @@ pub(super) fn build_diffs_for_tool(
                         diffs.push(diff);
                     }
                 }
-                if !diffs.is_empty() {
-                    return diffs;
-                }
+                return diffs;
             }
             if args.get("dryRun").and_then(Value::as_bool).unwrap_or(false) {
                 return Vec::new();
@@ -491,6 +492,8 @@ mod tests {
         assert!(!diffs[0].created);
         assert!(diffs[1].created);
 
+        let empty = json!({ "files": [] });
+        assert!(build_diffs_for_tool("apply_edits", &args, None, Some(&empty)).is_empty());
         let dry = json!({ "edits": args["edits"], "dryRun": true });
         assert!(build_diffs_for_tool("apply_edits", &dry, None, None).is_empty());
     }

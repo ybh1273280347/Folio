@@ -603,6 +603,12 @@ impl Session {
                                     let (output, is_error, details, approval) = pending_tool_results
                                         .remove(&id)
                                         .unwrap_or_default();
+                                    // Completed batches only display confirmed writes, even after reload.
+                                    let details = if done && name == "apply_edits" {
+                                        Some(details.unwrap_or(&Value::Null))
+                                    } else {
+                                        details
+                                    };
                                     let diffs = build_diffs_for_tool(&name, &args, None, details);
                                     let summary = summarize_tool_call(&name, &args, &diffs);
                                     parts.push(AssistantPart::Tool(ToolBlock {
@@ -908,16 +914,9 @@ impl Session {
                     {
                         block.diffs = build_diffs_for_tool(&name, &block.args, None, result_details);
                     } else if name == "apply_edits" {
-                        // Partial bestEffort runs still report details.files for committed files.
-                        if result_details
-                            .and_then(|d| d.get("files"))
-                            .and_then(Value::as_array)
-                            .is_some_and(|files| !files.is_empty())
-                        {
-                            block.diffs = build_diffs_for_tool(&name, &block.args, None, result_details);
-                        } else if is_err || block.args.get("dryRun").and_then(Value::as_bool).unwrap_or(false) {
-                            block.diffs.clear();
-                        }
+                        block.diffs = build_diffs_for_tool(
+                            &name, &block.args, None, Some(result_details.unwrap_or(&Value::Null)),
+                        );
                     }
                     if !block.diffs.is_empty() || name == "apply_edits" {
                         block.summary = summarize_tool_call(&block.name, &block.args, &block.diffs);

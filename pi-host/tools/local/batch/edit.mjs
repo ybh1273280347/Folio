@@ -1,21 +1,21 @@
 /**
- * Atomic multi-file / multi-hunk text editing engine for Folio's apply_edits tool.
+ * Multi-file / multi-hunk text editing engine for Folio's apply_edits tool.
  *
  * - Strictly confined to the current Folio project root (blocks escapes and .git internals).
  * - Preserves mixed CRLF/LF line endings, UTF-8 BOM, and permissions.
- * - Supports all-or-nothing atomic commits (default), per-file bestEffort mode, and dryRun.
+ * - Preflights the batch and rolls back on failure, or commits per file in bestEffort mode.
  * - Emits per-file unified diffs compatible with Folio's native GPUI FileDiff cards.
  * - Intentionally omits shell `verify` execution to preserve Folio's command-approval boundary.
  */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { withFileMutationQueue } from '@earendil-works/pi-coding-agent';
 import {
   DEFAULT_MAX_CHARS,
   MAX_INLINE_BYTES,
-  detectUtf16Bom,
+  canonicalizePath,
   isGitInternalPath,
-  isLikelyBinary,
   isPlainObject,
   readUtf8TextFile,
   resolveInsideProject,
@@ -263,11 +263,13 @@ function planHunksForContent(normalizedContent, hunks, displayPath) {
     }
 
     const foundOffsets = [];
+    let matchCount = 0;
     let pos = windowStart;
     while (pos <= windowEnd - normTarget.length) {
       const found = normalizedContent.indexOf(normTarget, pos);
       if (found === -1 || found + normTarget.length > windowEnd) break;
-      foundOffsets.push(found);
+      matchCount++;
+      if (hunk.replaceAll || matchCount <= 10) foundOffsets.push(found);
       pos = found + Math.max(1, normTarget.length);
     }
 
@@ -306,7 +308,7 @@ function planHunksForContent(normalizedContent, hunks, displayPath) {
     if (foundOffsets.length > 1 && !hunk.replaceAll) {
       const lines = foundOffsets.slice(0, 10).map(o => formatLineRange(lineStarts, o, normTarget.length, '')).join(', ');
       errors.push(
-        `${displayPath} hunk #${idx + 1}: target matched ${foundOffsets.length} times (lines: ${lines}). Provide startLine/endLine, more surrounding context, or set replaceAll: true.`,
+        `${displayPath} hunk #${idx + 1}: target matched ${matchCount} times (lines: ${lines}). Provide startLine/endLine, more surrounding context, or set replaceAll: true.`,
       );
       continue;
     }
@@ -381,7 +383,8 @@ function applySpansPreservingEol(rawContent, normLength, spans, fallbackEol) {
     const rawStart = normToRaw[span.start];
     const rawEnd = normToRaw[span.end];
     pieces.push(rawContent.slice(rawCursor, rawStart));
-    const localEol = detectLocalEol(rawContent, rawStart, rawEnd, fallbackEol);
+    const localEol = span.replacement.includes('\n')
+      ? detectLocalEol(rawContent, rawStart, rawEnd, fallbackEol) : '\n';
     pieces.push(localEol === '\r\n' ? span.replacement.replace(/\n/g, '\r\n') : span.replacement);
     rawCursor = rawEnd;
   }
@@ -405,8 +408,9 @@ function countDiffChanges(patch) {
   return { added, removed };
 }
 
-async function replaceFileAsync(tempPath, targetPath) {
+async function replaceFileAsync(tempPath, targetPath, checkSnapshot) {
   for (let attempt = 1; attempt <= 6; attempt++) {
+    await checkSnapshot();
     try {
       await fs.rename(tempPath, targetPath);
       return;
@@ -417,88 +421,96 @@ async function replaceFileAsync(tempPath, targetPath) {
   }
 }
 
-async function findMissingAncestorDirs(dir) {
-  const missing = [];
-  let current = path.resolve(dir);
-  while (true) {
-    try {
-      await fs.lstat(current);
-      break;
-    } catch (err) {
-      if (err?.code !== 'ENOENT') break;
-      missing.push(current);
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      current = parent;
+async function publishFile(plan, expected, next, signal) {
+  const target = plan.canonicalPath;
+  const dir = path.dirname(target);
+  const temp = path.join(dir, `.folio-edit-${randomUUID()}.tmp`);
+  const checkSnapshot = async () => {
+    if (await canonicalizePath(target) !== target) throw new Error('Target path changed');
+    if (expected !== null) {
+      const stat = await fs.stat(target);
+      if (stat.size !== expected.length || (process.platform !== 'win32' && stat.mode !== plan.originalMode) ||
+          !(await fs.readFile(target)).equals(expected)) {
+        throw new Error('File changed since validation');
+      }
     }
+    signal?.throwIfAborted();
+  };
+  if (next === null) {
+    await checkSnapshot();
+    await fs.unlink(target);
+    return;
   }
-  return missing;
+  const file = await fs.open(temp, 'wx');
+  let renamed = false;
+  try {
+    try {
+      await file.writeFile(next);
+      if (plan.originalMode !== null && process.platform !== 'win32') await file.chmod(plan.originalMode);
+    } finally {
+      await file.close();
+    }
+    if (expected === null) {
+      await checkSnapshot();
+      // Publish without replacing a file concurrently created by another writer.
+      await fs.link(temp, target);
+    } else {
+      await replaceFileAsync(temp, target, checkSnapshot);
+      renamed = true;
+    }
+    plan.published = true;
+  } finally {
+    if (!renamed) await fs.unlink(temp);
+  }
 }
 
-async function commitPlansAtomically(plans) {
+async function commitPlans(plans, signal) {
   const written = [];
   const createdDirs = [];
-  const createdDirSet = new Set();
+  let current;
   try {
     for (const plan of plans) {
+      current = plan;
+      signal?.throwIfAborted();
       if (plan.isNoOp) continue;
-      const target = plan.canonicalPath;
-      const dir = path.dirname(target);
-      const missing = await findMissingAncestorDirs(dir);
-      for (let i = missing.length - 1; i >= 0; i--) {
-        if (!createdDirSet.has(missing[i])) {
-          createdDirSet.add(missing[i]);
-          createdDirs.push(missing[i]);
-        }
-      }
-      await fs.mkdir(dir, { recursive: true });
-      const tmpPath = path.join(dir, `.folio-edit-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
-      const outBuffer = plan.bom
-        ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(plan.newRaw, 'utf8')])
-        : Buffer.from(plan.newRaw, 'utf8');
-      try {
-        await fs.writeFile(tmpPath, outBuffer);
-        if (plan.originalMode !== null && process.platform !== 'win32') {
-          await fs.chmod(tmpPath, plan.originalMode);
-        }
-      } catch (err) {
-        await fs.unlink(tmpPath).catch(() => {});
-        throw err;
-      }
-      try {
-        await replaceFileAsync(tmpPath, target);
-        written.push(plan);
-      } catch (renameErr) {
-        await fs.unlink(tmpPath).catch(() => {});
-        // Fallback direct write when atomic rename cannot cross a special filesystem boundary.
-        written.push(plan);
-        await fs.writeFile(target, outBuffer);
-        if (plan.originalMode !== null && process.platform !== 'win32') {
-          await fs.chmod(target, plan.originalMode).catch(() => {});
-        }
-        void renameErr;
-      }
-    }
-  } catch (err) {
-    for (let i = written.length - 1; i >= 0; i--) {
-      const item = written[i];
-      try {
-        if (item.existed && item.originalBuffer !== null) {
-          await fs.writeFile(item.canonicalPath, item.originalBuffer);
-          if (item.originalMode !== null && process.platform !== 'win32') {
-            await fs.chmod(item.canonicalPath, item.originalMode).catch(() => {});
+      if (!plan.existed) {
+        const dir = path.dirname(plan.canonicalPath);
+        if (await canonicalizePath(dir) !== dir) throw new Error('Parent path changed');
+        const first = await fs.mkdir(dir, { recursive: true });
+        if (first) {
+          let created = await fs.realpath(first);
+          createdDirs.push(created);
+          for (const part of path.relative(created, dir).split(path.sep).filter(Boolean)) {
+            created = path.join(created, part);
+            createdDirs.push(created);
           }
-        } else if (!item.existed) {
-          await fs.unlink(item.canonicalPath).catch(() => {});
         }
-      } catch {
-        // Best-effort rollback of prior files.
+      }
+      try {
+        await publishFile(plan, plan.originalBuffer, plan.output, signal);
+      } finally {
+        if (plan.published) written.push(plan);
       }
     }
-    for (let i = createdDirs.length - 1; i >= 0; i--) {
-      await fs.rmdir(createdDirs[i]).catch(() => {});
+  } catch (error) {
+    const failures = [];
+    for (const plan of written.reverse()) {
+      try {
+        await publishFile(plan, plan.output, plan.originalBuffer);
+      } catch (rollbackError) {
+        failures.push(`${plan.relPath}: ${rollbackError.message}`);
+      }
     }
-    throw err;
+    for (const dir of createdDirs.reverse()) {
+      try {
+        await fs.rmdir(dir);
+      } catch (cleanupError) {
+        failures.push(`${dir}: ${cleanupError.message}`);
+      }
+    }
+    const reason = `${current?.relPath ?? 'batch'}: ${error.message}`;
+    if (failures.length) throw new AggregateError(failures, `${reason}. Rollback incomplete: ${failures.join('; ')}`);
+    throw new Error(`${reason}. No changes retained.`);
   }
 }
 
@@ -514,6 +526,7 @@ export async function executeApplyEdits(projectRoot, input, signal) {
   const bestEffort = Boolean(input?.bestEffort);
   const dryRun = Boolean(input?.dryRun);
   const mergedByCanonical = new Map();
+  const rejected = new Set();
   const validationErrors = [];
 
   for (let i = 0; i < rawEdits.length; i++) {
@@ -536,6 +549,10 @@ export async function executeApplyEdits(projectRoot, input, signal) {
       continue;
     }
 
+    const key = process.platform === 'win32' ? resolved.canonicalPath.toLowerCase() : resolved.canonicalPath;
+    // A malformed duplicate invalidates the whole file, including earlier valid entries.
+    if (rejected.has(key)) continue;
+    rejected.add(key);
     const hasCreate = entry.create !== undefined;
     const hasHunks = entry.hunks !== undefined;
     if (hasCreate && hasHunks) {
@@ -577,7 +594,6 @@ export async function executeApplyEdits(projectRoot, input, signal) {
       if (hunkFailed) continue;
     }
 
-    const key = process.platform === 'win32' ? resolved.canonicalPath.toLowerCase() : resolved.canonicalPath;
     const prev = mergedByCanonical.get(key);
     if (!prev) {
       mergedByCanonical.set(key, {
@@ -590,9 +606,31 @@ export async function executeApplyEdits(projectRoot, input, signal) {
       prev.hunks.push(...normalizedHunks);
     } else {
       validationErrors.push(`${resolved.relPath}: duplicate entry cannot combine 'create' with another edit`);
+      continue;
     }
+    rejected.delete(key);
   }
 
+  for (const [key, item] of mergedByCanonical) {
+    for (let dir = path.dirname(key); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+      const parent = mergedByCanonical.get(dir);
+      if (parent) {
+        rejected.add(dir);
+        rejected.add(key);
+        validationErrors.push(`${parent.relPath} cannot be both a file and a directory for ${item.relPath}`);
+      }
+    }
+  }
+  for (const key of rejected) mergedByCanonical.delete(key);
+  // Use the SDK's edit/write queues in a fixed order across concurrent sessions.
+  const paths = [...mergedByCanonical.keys()].sort();
+  const run = index => index === paths.length
+    ? applyBatch(mergedByCanonical, validationErrors, bestEffort, dryRun, signal)
+    : withFileMutationQueue(mergedByCanonical.get(paths[index]).canonicalPath, () => run(index + 1));
+  return run(0);
+}
+
+async function applyBatch(mergedByCanonical, validationErrors, bestEffort, dryRun, signal) {
   const plans = [];
   for (const item of mergedByCanonical.values()) {
     if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -623,15 +661,7 @@ export async function executeApplyEdits(projectRoot, input, signal) {
           originalMode = existing.mode;
           bom = existing.bom;
         } catch (err) {
-          const rawBuf = await fs.readFile(item.canonicalPath).catch(() => null);
-          const utf16 = rawBuf ? detectUtf16Bom(rawBuf) : null;
-          if (utf16) {
-            validationErrors.push(`${item.relPath}: UTF-16 file is not supported (${utf16})`);
-          } else if (rawBuf && isLikelyBinary(rawBuf)) {
-            validationErrors.push(`${item.relPath}: cannot overwrite binary file with text`);
-          } else {
-            validationErrors.push(`${item.relPath}: ${err instanceof Error ? err.message : String(err)}`);
-          }
+          validationErrors.push(`${item.relPath}: ${err.message}`);
           continue;
         }
       }
@@ -675,7 +705,7 @@ export async function executeApplyEdits(projectRoot, input, signal) {
     const oldNorm = loaded.raw.replace(/\r\n/g, '\n');
     const planned = planHunksForContent(oldNorm, item.hunks, item.relPath);
     if (planned.errors.length > 0) {
-      validationErrors.push(...planned.errors);
+      validationErrors.push(planned.errors.join('\n  '));
       continue;
     }
     const fallbackEol = detectDominantEol(loaded.raw);
@@ -709,26 +739,37 @@ export async function executeApplyEdits(projectRoot, input, signal) {
 
   const committedPlans = [];
   const runtimeErrors = [...validationErrors];
+  const rollbackFailures = [];
+  for (const plan of plans) {
+    if (plan.isNoOp) continue;
+    plan.patch = generateUnifiedPatch(plan.relPath, plan.oldNorm, plan.newNorm, 4);
+    if (!dryRun) plan.output = Buffer.from((plan.bom ? '\uFEFF' : '') + plan.newRaw);
+  }
 
   if (!dryRun) {
     if (bestEffort) {
       for (const plan of plans) {
         try {
-          await commitPlansAtomically([plan]);
+          await commitPlans([plan], signal);
           committedPlans.push(plan);
         } catch (err) {
+          if (err instanceof AggregateError) rollbackFailures.push(...err.errors);
           runtimeErrors.push(`${plan.relPath}: write failed (${err instanceof Error ? err.message : String(err)})`);
         }
       }
     } else {
       try {
-        await commitPlansAtomically(plans);
+        await commitPlans(plans, signal);
         committedPlans.push(...plans);
       } catch (err) {
         return {
-          text: `Write failed (all changes rolled back): ${err instanceof Error ? err.message : String(err)}`,
+          text: `Write failed: ${err.message}`,
           isError: true,
-          details: { files: [], summary: { written: 0, created: 0, unchanged: 0, failed: plans.length, dryRun } },
+          details: {
+            files: [],
+            ...(err instanceof AggregateError ? { rollbackFailures: err.errors } : {}),
+            summary: { written: 0, created: 0, unchanged: 0, failed: plans.length, dryRun },
+          },
         };
       }
     }
@@ -748,11 +789,11 @@ export async function executeApplyEdits(projectRoot, input, signal) {
       summaryLines.push(`- ${plan.relPath}: unchanged`);
       continue;
     }
-    const patch = generateUnifiedPatch(plan.relPath, plan.oldNorm, plan.newNorm, 4);
+    const patch = plan.patch;
     const { added, removed } = countDiffChanges(patch);
-    if (plan.action === 'created') created++;
-    else written++;
     if (!dryRun) {
+      if (plan.action === 'created') created++;
+      else written++;
       fileDetails.push({
         path: plan.relPath,
         action: plan.action,
@@ -780,7 +821,9 @@ export async function executeApplyEdits(projectRoot, input, signal) {
   }
   if (summaryLines.length > 0) parts.push(summaryLines.join('\n'));
   if (hasFailures) {
-    parts.push(`Failed (retry ONLY these failed file(s); do NOT re-send applied files):\n- ${runtimeErrors.join('\n- ')}`);
+    const advice = rollbackFailures.length ? 'inspect rollback failures before retrying'
+      : dryRun ? 'correct the invalid entries before applying' : 'retry ONLY failed files';
+    parts.unshift(`Failed (${advice}):\n- ${runtimeErrors.join('\n- ')}`);
   }
 
   const output = truncateToBudget(parts.join('\n\n'), DEFAULT_MAX_CHARS, MAX_INLINE_BYTES).text;
@@ -789,6 +832,7 @@ export async function executeApplyEdits(projectRoot, input, signal) {
     isError: hasFailures,
     details: {
       files: fileDetails,
+      ...(rollbackFailures.length ? { rollbackFailures } : {}),
       summary: { written, created, unchanged, failed: runtimeErrors.length, dryRun },
     },
   };

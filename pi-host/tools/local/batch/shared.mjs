@@ -54,7 +54,7 @@ export async function resolveInsideProject(projectRoot, inputPath, { allowRoot =
     throw new Error('Path must be a non-empty string');
   }
   const cleanInput = inputPath.trim();
-  const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const realRoot = await fs.realpath(projectRoot);
   const candidate = path.isAbsolute(cleanInput)
     ? path.resolve(cleanInput)
     : path.resolve(realRoot, cleanInput);
@@ -81,22 +81,22 @@ export async function resolveInsideProject(projectRoot, inputPath, { allowRoot =
 }
 
 export async function canonicalizePath(absPath) {
-  try {
-    return await fs.realpath(absPath);
-  } catch {
-    const trailing = [];
-    let current = path.resolve(absPath);
-    while (true) {
-      const parent = path.dirname(current);
-      if (parent === current) return absPath;
-      trailing.push(path.basename(current));
-      current = parent;
+  const trailing = [];
+  let current = path.resolve(absPath);
+  while (true) {
+    try {
+      return path.join(await fs.realpath(current), ...trailing.reverse());
+    } catch (error) {
+      if (error.code !== 'ENOENT' || path.dirname(current) === current) throw error;
+      // A dangling link is not a missing directory we can safely create.
       try {
-        const realAncestor = await fs.realpath(current);
-        return path.join(realAncestor, ...trailing.reverse());
-      } catch {
-        // Keep walking up until an existing ancestor is found.
+        await fs.lstat(current);
+        throw new Error(`Cannot resolve existing path: ${current}`);
+      } catch (statError) {
+        if (statError.code !== 'ENOENT') throw statError;
       }
+      trailing.push(path.basename(current));
+      current = path.dirname(current);
     }
   }
 }
