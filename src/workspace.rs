@@ -181,8 +181,9 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (projects, initial_location) = Projects::load();
+    pub fn new(settings: AppSettings, arguments: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let external_files = !arguments.is_empty() && arguments.iter().all(|path| path.is_file() && files::is_relevant(path));
+        let (projects, initial_location) = Projects::load(external_files);
         let math = cx.new(MathRenderer::new);
         math.update(cx, |renderer, cx| renderer.set_appearance(&settings, cx));
         cx.subscribe(&math, |_, _, _: &crate::math::MathReady, cx| {
@@ -455,16 +456,8 @@ impl Workspace {
         if let Err(error) = result {
             app.report(error, cx);
         }
-        let arguments: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-        // Windows launches a fresh process for the first GPUI Jump List task.
-        #[cfg(windows)]
-        let arguments = if arguments == [Path::new("--dock-action"), Path::new("0")] {
-            Vec::new()
-        } else {
-            arguments
-        };
         if !arguments.is_empty() {
-            app.open_paths(arguments, window, cx);
+            app.open_paths(arguments, true, window, cx);
         }
         app.focus.focus(window, cx);
         app
@@ -850,6 +843,22 @@ impl Workspace {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.projects.sync_loose_files() {
+            Ok(true) => cx.notify(),
+            Ok(false) => {}
+            Err(error) => self.report(error, cx),
+        }
+        #[cfg(windows)]
+        if let Some(path) = self.projects.file_events.iter()
+            .find_map(|(path, event)| event.requested().then(|| path.clone()))
+        {
+            window.activate_window();
+            if self.documents.tabs().contains(&path) && self.projects.loose_files.contains(&path) {
+                self.activate_tab(&path, window, cx);
+            } else if let Err(error) = self.open_standalone_file(Path::new(&path), window, cx) {
+                self.report(error, cx);
+            }
+        }
         if let Err(error) = self.sync_preferences(window, cx) {
             self.report(error, cx);
         }

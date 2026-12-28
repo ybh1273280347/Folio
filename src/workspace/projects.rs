@@ -12,7 +12,7 @@ use gpui_kit::{
     assets::IconName, base::StyledExt, component::{input::{InputEvent, InputState}},
     prelude::FluentBuilder, *,
 };
-use std::{collections::BTreeMap, io, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}};
 use super::documents::DocumentWatch;
 use crate::model::{ProjectConfig, WorkspaceSession};
 use crate::markdown::links;
@@ -121,6 +121,10 @@ pub(super) struct Projects {
     default_workspace: Project,
     config: ProjectConfig,
     workspace_sessions: BTreeMap<String, WorkspaceSession>,
+    pub(super) loose_files: BTreeSet<String>,
+    loose_modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    pub(super) file_events: BTreeMap<String, crate::instance::FileEvent>,
     active_session: Option<String>,
     switch_task: Option<(WorkspaceLocation, Task<()>)>,
     pub(super) link_task: Option<Task<()>>,
@@ -195,7 +199,7 @@ impl Projects {
         }
     }
 
-    pub(super) fn load() -> (Self, WorkspaceLocation) {
+    pub(super) fn load(external_files: bool) -> (Self, WorkspaceLocation) {
         let config = storage::load_projects().expect(crate::i18n::workspace::ERR_LOAD_PROJECTS.get());
         let mut workspace_sessions =
             storage::load_workspace_sessions().expect(crate::i18n::workspace::ERR_LOAD_SESSIONS.get());
@@ -203,7 +207,9 @@ impl Projects {
         if let Some(session) = workspace_sessions.remove("default") {
             workspace_sessions.insert("loose".into(), session);
         }
-        // On cold start, keep only the last active tab per workspace instead of inheriting all old tabs.
+        let loose_files = storage::load_loose_files(!external_files)
+            .expect(crate::i18n::workspace::ERR_LOAD_SESSIONS.get());
+        // Only the active tab is restored. Membership is independent of open tabs.
         for session in workspace_sessions.values_mut() {
             let keep = if !session.active.is_empty() && session.tabs.contains(&session.active) {
                 Some(session.active.clone())
@@ -213,13 +219,18 @@ impl Projects {
             session.tabs = keep.iter().cloned().collect();
             session.active = keep.unwrap_or_default();
         }
-        let initial_location = config.active_workspace.clone().unwrap_or_else(|| {
-            config.active_id.clone().map(WorkspaceLocation::Project).unwrap_or(
-                if workspace_sessions.contains_key("loose") {
-                    WorkspaceLocation::LooseFiles
-                } else { WorkspaceLocation::Default }
-            )
-        });
+        let initial_location = if external_files {
+            workspace_sessions.remove("loose");
+            WorkspaceLocation::LooseFiles
+        } else {
+            config.active_workspace.clone().unwrap_or_else(|| {
+                config.active_id.clone().map(WorkspaceLocation::Project).unwrap_or(
+                    if workspace_sessions.contains_key("loose") {
+                        WorkspaceLocation::LooseFiles
+                    } else { WorkspaceLocation::Default }
+                )
+            })
+        };
         let default_workspace = Project {
             id: "__folio_default".into(),
             name: "默认空间".into(),
@@ -230,7 +241,10 @@ impl Projects {
             document_engines: Default::default(),
         };
         (Self {
-            default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions,
+            default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions, loose_files,
+            loose_modified: None,
+            #[cfg(windows)]
+            file_events: BTreeMap::new(),
             active_session: None, switch_task: None, link_task: None, awaiting_drafts: None,
             recent_listings: Vec::new(),
         }, initial_location)
@@ -304,8 +318,24 @@ impl Projects {
         ordered
     }
 
-    pub(super) fn loose_tab_count(&self) -> usize {
-        self.workspace_sessions.get("loose").map_or(0, |session| session.tabs.len())
+    pub(super) fn record_loose_file(&mut self, path: &str) -> io::Result<()> {
+        if self.directory().is_none() && !self.loose_files.contains(path) {
+            self.loose_files = storage::update_loose_files(|paths| { paths.insert(path.to_owned()); })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_loose_files(&mut self) -> io::Result<bool> {
+        let path = storage::data_directory()?.join("loose-files.json");
+        let modified = std::fs::metadata(&path)?.modified()?;
+        if self.loose_modified == Some(modified) {
+            return Ok(false);
+        }
+        let files = storage::read_json(&path)?;
+        self.loose_modified = Some(modified);
+        let changed = self.loose_files != files;
+        self.loose_files = files;
+        Ok(changed)
     }
 
     pub(super) fn save(&mut self) -> io::Result<()> {
@@ -457,6 +487,18 @@ impl Workspace {
             reading_panes: self.documents.reading_panes().to_vec(),
             collapsed_folders: Some(self.tree.collapsed_folders().clone()),
         };
+        #[cfg(windows)]
+        {
+            let events = &mut self.projects.file_events;
+            events.retain(|path, _| key == "loose" && (session.tabs.contains(path) || session.reading_panes.contains(path)));
+            if key == "loose" {
+                for path in session.tabs.iter().chain(&session.reading_panes) {
+                    if !events.contains_key(path) {
+                        events.insert(path.clone(), crate::instance::FileEvent::open(Path::new(path))?.0);
+                    }
+                }
+            }
+        }
         storage::save_workspace_session(&key, Some(&session))?;
         self.projects.workspace_sessions.insert(key, session);
         Ok(())
@@ -505,6 +547,7 @@ impl Workspace {
             .cloned()
             .unwrap_or_default();
         for path in &session.tabs {
+            if !self.projects.loose_files.contains(path) { continue; }
             let path = Path::new(path);
             if files::is_relevant(path) && path.is_file()
                 && let Err(error) = self.open_standalone_file(path, window, cx)
@@ -513,6 +556,7 @@ impl Workspace {
             }
         }
         for path in &session.reading_panes {
+            if !self.projects.loose_files.contains(path) { continue; }
             let path = Path::new(path);
             if files::is_relevant(path) && path.is_file() {
                 match self.prepare_standalone_file(path) {
@@ -804,15 +848,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = if paths
-            .first()
-            .is_some_and(|path| path.to_string_lossy() == "--open")
-        {
-            paths.into_iter().skip(1).collect()
-        } else {
-            paths
-        };
+    pub(super) fn open_paths(&mut self, paths: Vec<PathBuf>, external: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Result<Vec<_>, _> = paths
             .into_iter()
             .map(|path| dunce::canonicalize(path))
@@ -844,7 +880,9 @@ impl Workspace {
                 );
                 return;
             }
-            if let Some(root) = &project_root
+            if external {
+                default_files.push(path);
+            } else if let Some(root) = &project_root
                 && let Ok(relative) = path.strip_prefix(root)
             {
                 let relative = relative.to_string_lossy().replace('\\', "/");
@@ -866,7 +904,7 @@ impl Workspace {
         }
         if !default_space_files.is_empty() {
             let retry_paths = default_space_files.clone();
-            if !self.confirm_drafts(cx, move |app, window, cx| app.open_paths(retry_paths.clone(), window, cx)) {
+            if !self.confirm_drafts(cx, move |app, window, cx| app.open_paths(retry_paths, external, window, cx)) {
                 return;
             }
             if let Err(error) = self.select_project("__folio_default", window, cx) {
@@ -885,7 +923,7 @@ impl Workspace {
         if self.projects.directory().is_some() {
             let retry_paths = default_files.clone();
             if !self.confirm_drafts(cx, move |app, window, cx| {
-                app.open_paths(retry_paths.clone(), window, cx);
+                app.open_paths(retry_paths, external, window, cx);
             }) {
                 return;
             }
@@ -909,7 +947,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        self.open_paths(vec![path.to_path_buf()], window, cx);
+        self.open_paths(vec![path.to_path_buf()], false, window, cx);
         Ok(())
     }
 
@@ -966,8 +1004,7 @@ impl Workspace {
     }
 
     pub(super) fn open_new_window(&mut self, cx: &mut Context<Self>) {
-        let _ = self.remember_session();
-        let result = std::env::current_exe().and_then(|exe| {
+        let result = self.remember_session().and_then(|_| std::env::current_exe()).and_then(|exe| {
             std::process::Command::new(exe)
                 .spawn()
                 .map(|_| ())
@@ -1249,11 +1286,7 @@ impl Workspace {
         let active_id = self.projects.active_id();
         let is_default = self.projects.is_default();
         let is_loose = self.projects.directory().is_none();
-        let loose_count = if self.projects.directory().is_none() {
-            self.documents.tabs().len()
-        } else {
-            self.projects.loose_tab_count()
-        };
+        let loose_count = self.projects.loose_files.len();
 
         let hover_bg = gpui_kit::rgb(palette.hover);
         let active_bg = gpui_kit::rgb(palette.selection);

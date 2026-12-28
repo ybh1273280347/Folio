@@ -84,6 +84,7 @@ flowchart LR
 | Markdown 编辑事务 | 可视编辑器在 [SourceDocument](crates/folio-markdown-editor/src/source.rs) 保存原始 Markdown 和语法范围。命令提交时更新源码与编辑投影，撤销历史共享各版 Rope。窗格在同一轮 GPUI 事件中向工作区发布不可变源码快照。源码视图编辑也发布最新文本。保存、构建和获取草稿不再要求窗格生成 Markdown。详见[源码编辑和验收](docs/development/MARKDOWN_SOURCE.md)。 |
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
+| 独立文件清单 | 同一数据目录内的窗口共享 `loose-files.json`。首次启动从旧独立文件会话迁入标签和分屏路径。增删、改名在工作区锁内按路径更新，关闭标签不移除记录。Windows 外部打开通过 [instance](src/instance.rs) 的路径事件唤回已打开该文件的独立窗口。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
 | 视图与属性定义 | `.base` 视图定义以纯文本 JSON 保存于原路径，打开时走 `DocumentBuffer`。项目类型和选项以 `project_property_schemas` 为准。[Workspace](src/workspace/database.rs) 只从已有 `.base` 补入项目表中缺少的定义。 |
 | Markdown 属性与草稿 | 属性值来自正文 YAML。打开文档的写入走共享草稿，冲突或删除时拒绝数据库写回。关闭文档按磁盘版本保存。[扫描](src/database/store.rs) 优先读取有效草稿，只把磁盘解析结果写入 `document_properties_cache`。标签操作合并到 Markdown，正文中的 tags 经 [标签同步](src/workspace/tags/actions.rs) 更新 SQLite 分配。 |

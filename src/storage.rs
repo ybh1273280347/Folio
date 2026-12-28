@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -128,6 +129,45 @@ pub fn save_projects(config: &ProjectConfig, previous: &[Project]) -> io::Result
         disk.recent_project_ids.clone_from(&config.recent_project_ids);
         disk.recent_project_ids.retain(|id| disk.projects.iter().any(|p| &p.id == id));
     })
+}
+
+pub fn load_loose_files(check_paths: bool) -> io::Result<BTreeSet<String>> {
+    let dir = data_directory()?;
+    let path = dir.join("loose-files.json");
+    if !path.try_exists()? {
+        let _lock = lock_workspace(&dir)?;
+        if !path.try_exists()? {
+            let mut sessions = load_workspace_sessions()?;
+            let session = sessions.remove("loose").or_else(|| sessions.remove("default")).unwrap_or_default();
+            let paths: BTreeSet<_> = session.tabs.into_iter().chain(session.reading_panes).collect();
+            publish_json(&path, &paths)?;
+        }
+    }
+    let paths: BTreeSet<String> = read_json(&path)?;
+    if check_paths {
+        // Never hold the workspace lock while checking potentially slow external drives.
+        let missing: Vec<_> = paths.iter().filter(|path| {
+            matches!(fs::metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        }).collect();
+        if !missing.is_empty() {
+            return update_loose_files(|disk| {
+                for path in missing { disk.remove(path); }
+            });
+        }
+    }
+    Ok(paths)
+}
+
+pub fn update_loose_files(
+    update: impl FnOnce(&mut BTreeSet<String>),
+) -> io::Result<BTreeSet<String>> {
+    let dir = data_directory()?;
+    let _lock = lock_workspace(&dir)?;
+    let path = dir.join("loose-files.json");
+    let mut paths = read_json(&path)?;
+    update(&mut paths);
+    publish_json(&path, &paths)?;
+    Ok(paths)
 }
 
 pub fn load_workspace_sessions() -> io::Result<std::collections::BTreeMap<String, WorkspaceSession>>

@@ -14,6 +14,8 @@ mod files;
 mod graph;
 mod http;
 mod image;
+#[cfg(windows)]
+mod instance;
 mod web_view;
 mod i18n;
 mod latex;
@@ -95,11 +97,40 @@ fn write_panic_report(info: &std::panic::PanicHookInfo<'_>) -> std::io::Result<(
 
 fn main() {
     install_panic_hook();
+    let mut paths: Vec<_> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
+    #[cfg(windows)]
+    if paths == [std::path::Path::new("--dock-action"), std::path::Path::new("0")] {
+        paths.clear();
+    }
+    if paths.first().is_some_and(|path| path == std::path::Path::new("--open")) {
+        paths.remove(0);
+    }
+    #[cfg(windows)]
+    let mut reservations = Vec::new();
+    #[cfg(windows)]
+    if !paths.is_empty() && paths.iter().all(|path| path.is_file()) {
+        paths.retain(|path| {
+            let Ok(full) = dunce::canonicalize(path) else { return true };
+            if reservations.iter().any(|(path, _)| path == &full) {
+                return false;
+            }
+            let (event, existing) = instance::FileEvent::open(&full).expect("Register launch path");
+            if existing {
+                event.activate().expect("Activate Folio reader");
+            } else {
+                reservations.push((full, event));
+            }
+            !existing
+        });
+        if paths.is_empty() {
+            return;
+        }
+    }
     #[cfg(target_os = "windows")]
     unsafe {
         std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "true");
     }
-    gpui_kit::application().with_assets(ui::Assets).run(|cx| {
+    gpui_kit::application().with_assets(ui::Assets).run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::input::set_language_config(
             "plaintext",
@@ -137,7 +168,12 @@ fn main() {
                 ..Default::default()
             },
             cx,
-            move |window, cx| cx.new(|cx| Workspace::new(initial_settings, window, cx)),
+            move |window, cx| cx.new(|cx| {
+                let workspace = Workspace::new(initial_settings, paths, window, cx);
+                #[cfg(windows)]
+                drop(reservations);
+                workspace
+            }),
         )
         .detach_and_log_err(cx);
     });

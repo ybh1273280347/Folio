@@ -55,6 +55,9 @@ impl Workspace {
                 .reading_pane_initial_widths
                 .insert(file.path.clone(), width);
         }
+        if let Err(error) = self.projects.record_loose_file(&file.path) {
+            self.report(error, cx);
+        }
         self.documents.reading_panes.push(file.path.clone());
         if self.projects.directory().is_none() {
             self.mark_database_dirty(cx);
@@ -75,7 +78,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn close_reading_pane(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_document_pane(path, PaneRole::Reading, window, cx);
+        self.close_document_pane(path, PaneRole::Reading, false, window, cx);
     }
 
     pub(in crate::workspace) fn render_reading_pane(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {

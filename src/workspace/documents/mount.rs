@@ -427,6 +427,12 @@ impl Workspace {
 
     /// The file tree calls this only after moving the file to trash succeeds.
     pub(in crate::workspace) fn detach_removed_document(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.loose_files.contains(path) {
+            match storage::update_loose_files(|paths| { paths.remove(path); }) {
+                Ok(paths) => self.projects.loose_files = paths,
+                Err(error) => self.report(error, cx),
+            }
+        }
         self.documents.open.remove(path);
         for role in [PaneRole::Tab, PaneRole::Reading] {
             self.release_document_pane(&PaneKey::new(path, role), window, cx);
@@ -676,6 +682,9 @@ impl Workspace {
         self.documents.clear_reading_focus();
         let tab = PaneKey::tab(&file.path);
         self.mount_document_pane(&tab, window, cx)?;
+        if let Err(error) = self.projects.record_loose_file(&file.path) {
+            self.report(error, cx);
+        }
         if !self.documents.tabs.contains(&file.path) {
             self.documents.tabs.push(file.path.clone());
         }

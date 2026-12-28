@@ -20,6 +20,7 @@ pub(super) use save_batch::SaveOpenBuffersError;
 use self::buffer::{DocumentBuffer, SaveOutcome};
 use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
 use crate::{
+    storage,
     files::{self, FileKind, ProjectFile},
     model::{AppSettings, Project},
 };
@@ -1358,7 +1359,12 @@ impl Workspace {
 
     pub(super) fn close_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.cancel_pending_selection(cx);
-        self.close_document_pane(path, PaneRole::Tab, window, cx);
+        self.close_document_pane(path, PaneRole::Tab, false, window, cx);
+    }
+
+    pub(super) fn remove_loose_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.cancel_pending_selection(cx);
+        self.close_document_pane(path, PaneRole::Tab, true, window, cx);
     }
 
     pub(super) fn close_other_tabs(&mut self, keep_path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1429,6 +1435,7 @@ impl Workspace {
         &mut self,
         path: &str,
         role: PaneRole,
+        remove_from_list: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1451,7 +1458,7 @@ impl Workspace {
                 String::new(),
                 DialogButtons::SaveDiscardCancel,
                 cx,
-                move |app, window, cx| app.close_document_pane(&retry_path, role, window, cx),
+                move |app, window, cx| app.close_document_pane(&retry_path, role, remove_from_list, window, cx),
             ) {
                 Some(rfd::MessageDialogResult::Yes) => match self.save_file(path, false, cx) {
                     Ok(true) => {}
@@ -1463,6 +1470,16 @@ impl Workspace {
                 },
                 Some(rfd::MessageDialogResult::No) => {}
                 _ => return,
+            }
+        }
+        if remove_from_list {
+            match storage::update_loose_files(|paths| { paths.remove(path); }) {
+                Ok(paths) => self.projects.loose_files = paths,
+                Err(error) => return self.report(error, cx),
+            }
+            if !self.documents.tabs.iter().any(|tab| tab == path) {
+                cx.notify();
+                return;
             }
         }
         self.finalize_close_document_pane(path, role, has_other_pane, &mut None, window, cx);

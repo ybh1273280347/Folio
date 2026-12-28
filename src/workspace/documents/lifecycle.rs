@@ -266,6 +266,14 @@ impl Workspace {
     }
 
     fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.loose_files.contains(key) {
+            match storage::update_loose_files(|paths| {
+                if paths.remove(key) { paths.insert(renamed.to_owned()); }
+            }) {
+                Ok(paths) => self.projects.loose_files = paths,
+                Err(error) => self.report(error, cx),
+            }
+        }
         self.relocate_document(key, renamed, window, cx);
         self.tree.relocate_file(key, renamed);
         self.projects.relocate_main_file(key, renamed);

@@ -73,7 +73,7 @@ impl Workspace {
         };
         let mut entries = BTreeMap::new();
         if self.projects.directory().is_none() {
-            let mut paths: BTreeSet<_> = self.documents.tabs().iter().collect();
+            let mut paths: BTreeSet<_> = self.projects.loose_files.iter().collect();
             if self.tags.is_filtered() {
                 paths.extend(self.tags.snapshot().assigned.keys());
             }
@@ -189,7 +189,7 @@ impl Workspace {
                     let rename_app = cx.entity();
                     let tags_app = rename_app.clone();
                     let tag_path = key.clone();
-                    let is_open = self.documents.tabs().contains(&key);
+                    let is_listed = self.projects.loose_files.contains(&key);
                     let full = PathBuf::from(path);
                     let reveal = full.clone();
                     let copy = full.clone();
@@ -246,7 +246,7 @@ impl Workspace {
                                 .child(crate::ui::measure_text_truncation(name, name_truncated)),
                         )
                         .children(self.render_file_tags(&key, depth, cx))
-                        .when(is_open, |row| row.child(
+                        .when(is_listed, |row| row.child(
                             crate::ui::control(close_id, IconName::Close)
                                 .size(px(22.))
                                 .opacity(0.)
@@ -254,7 +254,7 @@ impl Workspace {
                                 .on_click(cx.listener(
                                     move |app, _, window, cx| {
                                         cx.stop_propagation();
-                                        app.close_tab(&close, window, cx);
+                                        app.remove_loose_file(&close, window, cx);
                                     },
                                 )),
                         ))
@@ -1193,11 +1193,7 @@ impl Workspace {
         } else {
             SidebarSpaceKind::LooseFiles
         };
-        let loose_count = if self.projects.directory().is_none() {
-            self.documents.tabs().len()
-        } else {
-            self.projects.loose_tab_count()
-        };
+        let loose_count = self.projects.loose_files.len();
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let hover_bg = gpui_kit::rgb(palette.hover);
