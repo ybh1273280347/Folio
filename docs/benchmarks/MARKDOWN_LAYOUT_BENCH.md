@@ -84,4 +84,4 @@ Folio 已经避免对屏外 block 做 projection，并让 `HeightIndex` 只更�
 
 ## 验证结果
 
-`cargo check --locked --bin folio-gpui-prototype --example markdown_layout_bench -j 8` 通过。仓库已有 `src/workspace.rs` 的 `StyledExt` unused warning。最终 benchmark 通过。按要求没有运行任何 test，也没有运行 vendor 单测。未验证真实桌面窗口中的 Taffy 节点总数和长时间帧分布。
+`cargo check --locked --bin folio-gpui-prototype --example markdown_layout_bench -j 8` 通过。仓库已有 `src/workspace/mod.rs` 的 `StyledExt` unused warning。最终 benchmark 通过。按要求没有运行任何 test，也没有运行 vendor 单测。未验证真实桌面窗口中的 Taffy 节点总数和长时间帧分布。

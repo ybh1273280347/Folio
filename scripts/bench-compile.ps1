@@ -24,8 +24,8 @@ if ($Case -eq 'release' -and !$Resume) {
         New-Item -ItemType Junction -Path "$snapshot/$dir" -Target "$root/$dir" | Out-Null
     }
 } else {
-    Copy-Item src/workspace.rs,src/files.rs "$snapshot/src"
-    Copy-Item src/workspace/graph.rs "$snapshot/src/workspace"
+    Copy-Item src/files.rs "$snapshot/src"
+    Copy-Item src/workspace/mod.rs,src/workspace/graph.rs "$snapshot/src/workspace"
 }
 $package = 'folio-gpui-prototype'
 $build = @('rustc','--locked','--release','--bin',$package,'--target-dir',"$bench/cache")
@@ -46,9 +46,9 @@ $edits = [ordered]@{
     warm = $null
     unchanged = $null
     width = @'
---- a/src/workspace.rs
-+++ b/src/workspace.rs
-@@ -85 +85 @@
+--- a/src/workspace/mod.rs
++++ b/src/workspace/mod.rs
+@@ -96 +96 @@
 -const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 +const SIDEBAR_MAX_WIDTH: f32 = 521.0;
 '@

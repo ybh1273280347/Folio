@@ -52,9 +52,9 @@ $edits = [ordered]@{
     warm = $null
     unchanged = $null
     workspace = @'
---- a/src/workspace.rs
-+++ b/src/workspace.rs
-@@ -428 +428 @@
+--- a/src/workspace/mod.rs
++++ b/src/workspace/mod.rs
+@@ -473 +473 @@
 -                .timer(Duration::from_millis(250))
 +                .timer(Duration::from_millis(251))
 '@

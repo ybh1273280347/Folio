@@ -55,7 +55,7 @@ Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`fol
    - 宿主创建对应的 bridge，注册工具并按 `channel` 路由响应。会话释放时清理该会话的待完成请求。
 3. **Rust RPC 协议**（[rpc.rs](../../src/ai/rpc.rs) 与 [manager.rs](../../src/ai/manager.rs)）
    - 各通道复用 `workspace_tool_request`、`workspace_tool_cancel` 与 `workspace_tool_response`。通道、请求 ID 和会话归属由现有 RPC 与宿主处理。
-4. **Rust Workspace 接入**（[workspace/tools/](../../src/workspace/tools/) 与 [workspace.rs](../../src/workspace.rs)）
+4. **Rust Workspace 接入**（[workspace/tools/](../../src/workspace/tools/) 与 [workspace/mod.rs](../../src/workspace/mod.rs)）
    - 在 `AiPaneEvent::WorkspaceTool` 按 `channel` 分派。工具接入代码取得当前项目或文档、维护当前用例的取消状态，再直接调用功能模块。
    - 如需友好工具卡片标题，在 [../../src/ai/mod.rs](../../src/ai/mod.rs) 的 `summarize_tool_call` 与 [../../src/i18n/ai.rs](../../src/i18n/ai.rs) 中补充文案。
 
@@ -70,7 +70,7 @@ Pi `message_update` 的 live JSONL 事件只传 usage 与当前 assistant delta�
 2. **开发态与打包态的路径差异**
    - `cargo run` 读取仓库中的 `resources/pi-host/host.mjs`；打包版 `dist/Folio/Folio.exe` 读取可执行文件同级 `pi-host/host.mjs`。验证桌面打包版前务必重新运行打包脚本或同步 `dist/Folio/pi-host/`。
 3. **Rust 工具模块按需导入**
-   - `src/workspace.rs` 引入了 GPUI 的宏。工具子模块显式导入需要的父模块类型，避免把 GPUI 测试宏带入普通 Rust 测试。
+   - `src/workspace/mod.rs` 引入了 GPUI 的宏。工具子模块显式导入需要的父模块类型，避免把 GPUI 测试宏带入普通 Rust 测试。
 4. **不要切走前台标签页或占用全局 `Workspace::build`**
    - AI 后台工具应拥有独立的取消句柄（如 `Arc<AtomicBool>`）与隔离的工作目录，不应调用 `open_file` 切换用户当前视图或锁死手动编译。
    - 读写工作区文件前，静默检查 `self.documents.open` 中的 `buffer.deleted` / `buffer.conflict` 与 `is_dirty()`，遇到冲突直接返回结构化错误而非弹出阻塞窗口。
