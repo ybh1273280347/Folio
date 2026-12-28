@@ -10,8 +10,10 @@ cargo check --locked --bin folio-gpui-prototype
 cargo test --locked --test architecture_boundaries
 
 # 文件、项目会话、设置迁移、公式、翻译和 Markdown 网页卡片
-cargo test --locked --profile fast-release --bin folio-gpui-prototype -- files:: model:: storage:: math:: translate:: markdown::embeds::
+cargo test --locked --bin folio-gpui-prototype -- files:: model:: storage:: math:: translate:: markdown::embeds::
 ```
+
+日常定向测试使用默认 `cargo test`。根目录 `Cargo.toml` 对 `readrs` 和三个图像依赖单独开启优化，避免 MinGW 链接 `readrs.dll` 时触发 `export ordinal too large`。升级这些依赖后，用默认配置运行一项主程序测试即可验证链接，`cargo check` 不覆盖此步骤。
 
 ## 编辑器与文档
 
