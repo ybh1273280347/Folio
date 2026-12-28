@@ -125,6 +125,12 @@ pub const LINE_HEIGHT_RELAXED: BiText = BiText::new("宽松", "Relaxed");
 pub const LINE_HEIGHT_CUSTOM: BiText = BiText::new("自定义", "Custom");
 pub const LINE_HEIGHT_CUSTOM_LABEL: BiText = BiText::new("自定义行高倍数", "Custom Line Height");
 pub const LINE_HEIGHT_CUSTOM_DESC: BiText = BiText::new("支持 1.0 及以上任意倍数，可微调步进。", "Custom multiplier (1.0 or higher).");
+pub const SECTION_EDITOR_PDF: BiText = BiText::new("PDF 阅读", "PDF Reading");
+pub const PDF_DEFAULT_TWO_PAGE: BiText = BiText::new("默认以双页模式打开", "Open in Two-Page View by Default");
+pub const PDF_DEFAULT_TWO_PAGE_DESC: BiText = BiText::new(
+    "直接打开多页 PDF 文档时默认使用双页翻阅（单页文档与编译预览保持单页滚动）。",
+    "Use two-page spread view when opening multi-page PDFs directly (single-page files and build previews stay continuous).",
+);
 
 // Terminal section
 pub const SECTION_TERMINAL_DISPLAY: BiText = BiText::new("外观与尺寸", "Display & Layout");

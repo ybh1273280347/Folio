@@ -682,6 +682,11 @@ impl Documents {
                 pane.update(cx, |pane, cx| pane.refresh_typography(cx));
             }
         }
+        if previous.pdf_default_two_page != settings.pdf_default_two_page {
+            for pane in self.pdf_panes.values() {
+                pane.update(cx, |pane, _| pane.set_default_two_page(settings.pdf_default_two_page));
+            }
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -1682,7 +1687,7 @@ impl Workspace {
                 .unwrap_or_else(|| PathBuf::from(file));
             self.release_pdf_pane(&key, window, cx);
             self.documents.pdf_panes
-                .insert(key, self.new_pdf_pane(full, window, cx));
+                .insert(key, self.new_pdf_pane(full, self.settings.pdf_default_two_page, window, cx));
         }
         if !changed.is_empty() {
             for pane in self.documents.html_panes.values() {

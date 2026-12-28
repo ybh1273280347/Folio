@@ -231,6 +231,29 @@ impl Preferences {
             )
             .render(palette, scale);
 
+        let pdf_two_page_row = RowSpec::new(p::PDF_DEFAULT_TWO_PAGE.get())
+            .desc(p::PDF_DEFAULT_TWO_PAGE_DESC.get())
+            .highlighted(self.is_highlighted("pdf-default-two-page"))
+            .reset(
+                (self.settings.pdf_default_two_page != defaults.pdf_default_two_page).then(|| {
+                    reset_icon_btn("reset-pdf-default-two-page", palette)
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.settings.pdf_default_two_page =
+                                AppSettings::default().pdf_default_two_page;
+                            panel.changed(cx);
+                        }))
+                        .into_any_element()
+                }),
+            )
+            .control(
+                toggle_switch("pdf-default-two-page", self.settings.pdf_default_two_page, palette)
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.settings.pdf_default_two_page = !panel.settings.pdf_default_two_page;
+                        panel.changed(cx);
+                    })),
+            )
+            .render(palette, scale);
+
         div()
             .flex()
             .flex_col()
@@ -248,6 +271,14 @@ impl Preferences {
                 None,
                 None,
                 settings_group(vec![limit_width_row, line_height_row], palette),
+                palette,
+                scale,
+            ))
+            .child(settings_section(
+                p::SECTION_EDITOR_PDF.get(),
+                None,
+                None,
+                settings_group(vec![pdf_two_page_row], palette),
                 palette,
                 scale,
             ))

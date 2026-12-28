@@ -129,6 +129,13 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         title: p::LINE_HEIGHT_LABEL,
         keywords: "line height spacing standard relaxed custom 行高 行距",
     },
+    SearchEntry {
+        id: "pdf-default-two-page",
+        tab: PreferencesTab::Editor,
+        scroll_hint_px: 380.,
+        title: p::PDF_DEFAULT_TWO_PAGE,
+        keywords: "pdf two page spread dual facing reading view 双页 单页 翻阅 阅读 默认",
+    },
     // Terminal
     SearchEntry {
         id: "font-terminal",

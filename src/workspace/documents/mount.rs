@@ -291,10 +291,11 @@ impl Workspace {
     pub(in crate::workspace) fn new_pdf_pane(
         &self,
         path: PathBuf,
+        default_two_page: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PdfPane> {
-        let pane = cx.new(|cx| PdfPane::new(path, self.math.clone(), window, cx));
+        let pane = cx.new(|cx| PdfPane::new(path, self.math.clone(), default_two_page, window, cx));
         if let Some(questions) = self.ai.read(cx).questions(cx) {
             pane.update(cx, |pane, cx| pane.set_questions(questions, cx));
         }
@@ -1045,7 +1046,7 @@ impl Workspace {
     ) {
         match kind {
             FileKind::Pdf if !self.documents.pdf_panes.contains_key(key) => {
-                let pane = self.new_pdf_pane(full, window, cx);
+                let pane = self.new_pdf_pane(full, self.settings.pdf_default_two_page, window, cx);
                 let links = self.canvas_backlinks_for_source(&key.path, cx);
                 pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
                 self.documents.pdf_panes.insert(key.clone(), pane);

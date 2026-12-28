@@ -605,6 +605,8 @@ pub struct PdfView {
     scroll: ScrollHandle,
     /// Left page of a horizontal pair. None keeps the continuous column.
     spread: Option<usize>,
+    /// Whether the first loaded multi-page document starts in two-page spread mode.
+    default_two_page: bool,
     turn: Option<PageSlide>,
     /// While the scrollbar thumb is being dragged: the pointer's vertical offset (px)
     /// from the thumb's top at grab time, so the thumb tracks the cursor. `None` when
@@ -784,6 +786,7 @@ impl PdfView {
             document_generation: 0,
             scroll: ScrollHandle::new(),
             spread: None,
+            default_two_page: false,
             turn: None,
             scrollbar_drag: None,
             pan_drag: None,
@@ -840,16 +843,42 @@ impl PdfView {
         cx.notify();
     }
 
+    pub fn set_two_page(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.default_two_page = enabled;
+        if self.dims.is_empty() {
+            cx.notify();
+            return;
+        }
+        let page = self.current_page_index();
+        let next = if enabled && self.dims.len() >= 2 {
+            Some(page.min(self.dims.len() - 2))
+        } else {
+            None
+        };
+        if self.spread == next {
+            return;
+        }
+        self.spread = next;
+        self.turn = None;
+        self.page_input = None;
+        self.page_wheel_accum = 0.;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.fit = Some(FitMode::Page);
+        self.apply_fit(page, cx);
+        self.go_to_page(page, cx);
+    }
+
     /// Store a freshly parsed document + its measurements and clear the lock — the
     /// shared tail of the initial load, a successful [`PdfView::unlock`], and
     /// [`PdfView::replace_bytes`].
     fn install_document(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
         let n = prepared.dims.len();
+        let initial_load = self.document_generation == 0;
         self.document_generation = self.document_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
         self.dims = prepared.dims;
-        self.spread = self.spread.filter(|_| n >= 2).map(|i| i.min(n - 2));
+        self.spread = resolve_spread(self.spread, self.default_two_page, initial_load, n);
         self.turn = None;
         self.outline = prepared.toc;
         self.links = prepared.links;
@@ -1920,5 +1949,32 @@ mod tests {
         assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(-25.0))), &mut accum), 0);
         assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))), &mut accum), 0);
         assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))), &mut accum), -1);
+    }
+
+    #[test]
+    fn resolve_spread_applies_default_on_initial_load_and_preserves_on_reload() {
+        assert_eq!(resolve_spread(None, true, true, 5), Some(0));
+        assert_eq!(resolve_spread(None, true, true, 1), None);
+        assert_eq!(resolve_spread(None, false, true, 5), None);
+        // Reload keeps the user's current mode rather than re-applying the default.
+        assert_eq!(resolve_spread(None, true, false, 5), None);
+        assert_eq!(resolve_spread(Some(3), false, false, 4), Some(2));
+        assert_eq!(resolve_spread(Some(2), true, false, 1), None);
+    }
+}
+
+fn resolve_spread(
+    current: Option<usize>,
+    default_two_page: bool,
+    initial_load: bool,
+    page_count: usize,
+) -> Option<usize> {
+    if page_count < 2 {
+        return None;
+    }
+    if initial_load {
+        default_two_page.then_some(0)
+    } else {
+        current.map(|i| i.min(page_count - 2))
     }
 }

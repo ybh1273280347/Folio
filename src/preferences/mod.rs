@@ -1144,6 +1144,7 @@ impl Preferences {
                     || s.recycle_unused_documents != d.recycle_unused_documents
                     || s.line_width_limited != d.line_width_limited
                     || s.markdown_line_height != d.markdown_line_height
+                    || s.pdf_default_two_page != d.pdf_default_two_page
             }
             PreferencesTab::Terminal => s.terminal != d.terminal,
             PreferencesTab::Shortcuts => !s.keybindings.is_empty(),
@@ -1187,6 +1188,7 @@ impl Preferences {
                 self.settings.recycle_unused_documents = d.recycle_unused_documents;
                 self.settings.line_width_limited = d.line_width_limited;
                 self.settings.markdown_line_height = d.markdown_line_height;
+                self.settings.pdf_default_two_page = d.pdf_default_two_page;
             }
             PreferencesTab::Terminal => {
                 self.settings.terminal = d.terminal;

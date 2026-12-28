@@ -683,7 +683,7 @@ impl Workspace {
             }
         }
         self.build.release_preview(window, cx);
-        self.build.preview = Some(self.new_pdf_pane(path, window, cx));
+        self.build.preview = Some(self.new_pdf_pane(path, false, window, cx));
     }
 
     pub(super) fn synctex_forward(

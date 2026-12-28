@@ -44,6 +44,7 @@ pub struct PdfPane {
     questions: std::rc::Rc<Vec<crate::ai::Question>>,
     view_subscription: Option<Subscription>,
     visible: bool,
+    default_two_page: bool,
     annotations: Vec<AnnotationItem>,
     bookmarks: std::collections::BTreeSet<usize>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
@@ -255,6 +256,7 @@ impl PdfPane {
     pub fn new(
         path: PathBuf,
         math: Entity<MathRenderer>,
+        default_two_page: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -312,6 +314,7 @@ impl PdfPane {
             questions: Default::default(),
             view_subscription: None,
             visible: true,
+            default_two_page,
             annotations,
             bookmarks,
             canvas_backlinks: Vec::new(),
@@ -334,6 +337,10 @@ impl PdfPane {
         };
         this.mount_view(window, cx);
         this
+    }
+
+    pub fn set_default_two_page(&mut self, enabled: bool) {
+        self.default_two_page = enabled;
     }
 
     fn color_hsla(name: &str) -> Hsla {
@@ -460,6 +467,9 @@ impl PdfPane {
         let note_count = self.annotation_note_count();
         let weak_pane = cx.entity().downgrade();
         view.update(cx, |v, cx| {
+            if self.default_two_page {
+                v.set_two_page(true, cx);
+            }
             v.set_questions(self.question_marks(), cx);
             v.set_highlight_palette(palette, cx);
             v.set_highlights(highlights, cx);

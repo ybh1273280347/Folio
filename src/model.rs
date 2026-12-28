@@ -576,6 +576,8 @@ pub struct AppSettings {
     /// Shared by TeX and Markdown source editors; rendered Markdown has no source-line gutter.
     pub show_line_numbers: bool,
     pub recycle_unused_documents: bool,
+    /// Open directly opened PDF documents in two-page spread mode by default.
+    pub pdf_default_two_page: bool,
     pub editor_ratio: f32,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -607,6 +609,7 @@ impl AppSettings {
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
             math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
             internal_link_open_target, tool_execution_view, show_line_numbers, recycle_unused_documents,
+            pdf_default_two_page,
             terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
             translate, ai, rag, keybindings, text_color_presets,
         );
@@ -709,6 +712,7 @@ impl Default for AppSettings {
             tool_execution_view: ToolExecutionView::default(),
             show_line_numbers: false,
             recycle_unused_documents: true,
+            pdf_default_two_page: false,
             editor_ratio: 0.5,
             sidebar_open: true,
             sidebar_width: 240.,

@@ -903,19 +903,7 @@ impl Render for PdfView {
                         .size(px(22.))
                         .rounded(px(5.))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let page = this.current_page_index();
-                            this.spread = if this.spread.is_some() {
-                                None
-                            } else {
-                                Some(page.min(this.dims.len() - 2))
-                            };
-                            this.turn = None;
-                            this.page_input = None;
-                            this.page_wheel_accum = 0.;
-                            this.scroll.set_offset(point(px(0.), px(0.)));
-                            this.fit = Some(FitMode::Page);
-                            this.apply_fit(page, cx);
-                            this.go_to_page(page, cx);
+                            this.set_two_page(this.spread.is_none(), cx);
                             window.focus(&this.focus, cx);
                         }))
                         .folio_tooltip("pdf-viewport", self.tip_text(if paired {
