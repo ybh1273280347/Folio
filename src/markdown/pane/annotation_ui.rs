@@ -705,12 +705,14 @@ impl MarkdownPane {
                         preview: quote.clone(),
                     };
 
+                    let row_group: SharedString = format!("md-ann-row-{id}").into();
                     annotations::ui::drawer_row(
                         SharedString::from(format!("md-ann-card-{id}")),
                         is_selected,
                         is_editing,
                         palette,
                     )
+                    .group(row_group.clone())
                     .when(!is_editing, |row| {
                         row.on_drag(drawer_drag, |drag, _, _, cx| {
                             cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
@@ -747,6 +749,8 @@ impl MarkdownPane {
                                             .items_center()
                                             .gap(SPACING.inline_tight)
                                             .flex_shrink_0()
+                                            .opacity(0.0)
+                                            .group_hover(row_group, |s| s.opacity(1.0))
                                             .child(
                                                 crate::ui::control_sized(
                                                     SharedString::from(format!("pin-ann-{id}")),

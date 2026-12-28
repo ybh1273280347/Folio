@@ -1332,7 +1332,9 @@ impl PdfPane {
                                 }))
                         });
 
+                let row_group: SharedString = format!("pdf-ann-row-{id}").into();
                 annotations::ui::drawer_row(("pdf-ann-item", idx), is_selected, is_editing, palette)
+                    .group(row_group.clone())
                     .when(!is_editing, |row| {
                         row.on_drag(self.canvas_excerpt_drag(item), |drag, _, _, cx| {
                             cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
@@ -1397,6 +1399,8 @@ impl PdfPane {
                                             .items_center()
                                             .gap(ui::SPACING.inline_tight)
                                             .flex_shrink_0()
+                                            .opacity(0.0)
+                                            .group_hover(row_group, |s| s.opacity(1.0))
                                             .child(
                                                 ui::control_sized(
                                                     ("pdf-ann-edit", idx),
