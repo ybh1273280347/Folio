@@ -11,10 +11,12 @@ const INDEPENDENT_FEATURES: &[&str] = &[
     "files",
     "graph",
     "latex",
+    "math",
     "model",
     "rag",
     "storage",
     "tags",
+    "translate",
 ];
 
 #[derive(Default, Debug, PartialEq, Eq)]
