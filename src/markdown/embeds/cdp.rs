@@ -11,12 +11,9 @@ use std::{
 
 use base64::Engine as _;
 
-use super::{
-    BookmarkData, DEFAULT_CHROME_CDP_URL, sanitize_single_line,
-    fetch::{looks_incomplete_or_blocked, resolve_relative_url},
-};
 use crate::http::{self, RequestOptions};
-use crate::tweet::{TweetData, parse_tweet_url};
+
+const DEFAULT_CHROME_CDP_URL: &str = "http://127.0.0.1:9222";
 
 struct CdpSession {
     ws_url: String,
@@ -33,7 +30,7 @@ fn chrome_cdp_env_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn parse_devtools_active_port(content: &str) -> Option<(u16, String)> {
+fn parse_devtools_active_port(content: &str) -> Option<(u16, String)> {
     let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty());
     let port: u16 = lines.next()?.parse().ok()?;
     let ws_path = lines.next()?;
@@ -132,12 +129,32 @@ fn resolve_chrome_cdp_ws_url() -> Option<(String, Duration)> {
     Some((ws_url, Duration::from_secs(15)))
 }
 
-pub(crate) enum Preview {
-    Bookmark(BookmarkData),
-    Tweet(TweetData),
+pub(super) struct Page<'a> {
+    ws: &'a mut LoopbackWs,
+    next_id: &'a mut u64,
+    session_id: &'a str,
 }
 
-pub(crate) fn fetch_via_chrome_cdp(target_url: &str) -> Option<Preview> {
+impl Page<'_> {
+    pub(super) fn evaluate(&mut self, script: &str, await_promise: bool) -> Result<serde_json::Value, String> {
+        self.ws.cdp_call(
+            self.next_id,
+            Some(self.session_id),
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": script,
+                "returnByValue": true,
+                "awaitPromise": await_promise,
+            }),
+        )
+    }
+}
+
+pub(super) fn with_page<T>(
+    target_url: &str,
+    emulate_focus: bool,
+    extract: impl Fn(&mut Page<'_>) -> Result<Option<T>, String>,
+) -> Option<T> {
     let (ws_url, handshake_timeout) = resolve_chrome_cdp_ws_url()?;
     let mut slot = CDP_SESSION
         .get_or_init(|| Mutex::new(None))
@@ -148,7 +165,7 @@ pub(crate) fn fetch_via_chrome_cdp(target_url: &str) -> Option<Preview> {
     if let Some(session) = slot.as_mut()
         && session.ws_url == ws_url
     {
-        match fetch_bookmark_with_session(session, target_url) {
+        match visit(session, target_url, emulate_focus, &extract) {
             Ok(data) => return data,
             Err(_) => {
                 *slot = None;
@@ -162,7 +179,7 @@ pub(crate) fn fetch_via_chrome_cdp(target_url: &str) -> Option<Preview> {
         ws,
         next_id: 1,
     };
-    match fetch_bookmark_with_session(&mut session, target_url) {
+    match visit(&mut session, target_url, emulate_focus, &extract) {
         Ok(data) => {
             *slot = Some(session);
             data
@@ -171,10 +188,12 @@ pub(crate) fn fetch_via_chrome_cdp(target_url: &str) -> Option<Preview> {
     }
 }
 
-fn fetch_bookmark_with_session(
+fn visit<T>(
     session: &mut CdpSession,
     target_url: &str,
-) -> Result<Option<Preview>, String> {
+    emulate_focus: bool,
+    extract: &impl Fn(&mut Page<'_>) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
     let created = session.ws.cdp_call(
         &mut session.next_id,
         None,
@@ -217,9 +236,7 @@ fn fetch_bookmark_with_session(
         return Ok(None);
     };
 
-    let tweet = parse_tweet_url(target_url);
-    if tweet.is_some() {
-        // X defers off-screen media in background tabs.
+    if emulate_focus {
         guard.ws.cdp_call(
             guard.next_id, Some(&session_id), "Emulation.setFocusEmulationEnabled",
             serde_json::json!({"enabled": true}),
@@ -255,98 +272,11 @@ fn fetch_bookmark_with_session(
         }
     }
 
-    if let Some((url, id, _)) = tweet {
-        let js = crate::tweet::TWEET_DOM.replace("$STATUS_ID", &id);
-        let eval = guard.ws.cdp_call(
-            guard.next_id, Some(&session_id), "Runtime.evaluate",
-            serde_json::json!({"expression": js, "returnByValue": true, "awaitPromise": true}),
-        )?;
-        let Some(value) = eval.pointer("/result/value").filter(|v| !v.is_null()) else {
-            return Ok(None);
-        };
-        let mut post: TweetData = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        post.url = url;
-        return Ok(Some(Preview::Tweet(post)));
-    }
-
-    let js = r#"(() => {
-        const pick = (sel, attr='content') => {
-            const el = document.querySelector(sel);
-            return el ? (el.getAttribute(attr) || '').trim() : '';
-        };
-        const title = pick('meta[property="og:title"]')
-            || pick('meta[name="twitter:title"]')
-            || (document.title || '').trim();
-        let desc = pick('meta[property="og:description"]')
-            || pick('meta[name="twitter:description"]')
-            || pick('meta[name="description"]');
-        if (!desc) {
-            const p = document.querySelector('[data-testid="tweetText"], article p, main p');
-            if (p && p.innerText) desc = p.innerText.trim().slice(0, 220);
-        }
-        let image = pick('meta[property="og:image"]')
-            || pick('meta[name="twitter:image"]');
-        if (!image) {
-            const imgs = Array.from(document.querySelectorAll('article img, main img'));
-            const big = imgs.find(im => im.naturalWidth >= 200 && im.naturalHeight >= 100 && im.src);
-            if (big) image = big.src;
-        }
-        const iconEl = document.querySelector('link[rel*="icon"]');
-        const favicon = iconEl && iconEl.href ? iconEl.href : (location.origin + '/favicon.ico');
-        return { title, description: desc, image, favicon };
-    })()"#;
-
-    let base = url::Url::parse(target_url).ok();
-    let mut best: Option<BookmarkData> = None;
-
-    for attempt in 0..5 {
-        std::thread::sleep(Duration::from_millis(if attempt == 0 { 500 } else { 450 }));
-        let eval = guard.ws.cdp_call(
-            guard.next_id,
-            Some(&session_id),
-            "Runtime.evaluate",
-            serde_json::json!({
-                "expression": js,
-                "returnByValue": true,
-            }),
-        )?;
-        let Some(val) = eval.pointer("/result/value") else {
-            continue;
-        };
-        let str_opt = |k: &str| {
-            val.get(k)
-                .and_then(|v| v.as_str())
-                .map(sanitize_single_line)
-                .filter(|s| !s.is_empty())
-        };
-        let title = str_opt("title");
-        let description = str_opt("description");
-        let image = str_opt("image").and_then(|s| resolve_relative_url(base.as_ref(), &s));
-        let favicon = str_opt("favicon").and_then(|s| resolve_relative_url(base.as_ref(), &s));
-
-        // Never accept an anti-bot challenge page as valid metadata.
-        if title.as_deref().is_some_and(|t| {
-            let l = t.to_ascii_lowercase();
-            l.contains("just a moment") || l.contains("verify you are human") || l.contains("captcha")
-        }) {
-            return Ok(None);
-        }
-
-        let candidate = BookmarkData {
-            url: target_url.to_owned(),
-            title,
-            description,
-            favicon,
-            image,
-        };
-        let ready = !looks_incomplete_or_blocked(&candidate);
-        best = Some(candidate);
-        if ready {
-            break;
-        }
-    }
-
-    Ok(best.map(Preview::Bookmark))
+    extract(&mut Page {
+        ws: guard.ws,
+        next_id: guard.next_id,
+        session_id: &session_id,
+    })
 }
 
 /// Minimal RFC 6455 text WebSocket client restricted to local `ws://127.0.0.1` CDP sockets.
@@ -531,5 +461,25 @@ impl LoopbackWs {
             }
         }
         Err("cdp call timed out".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_devtools_active_port;
+
+    #[test]
+    fn parse_devtools_active_port_extracts_port_and_ws_path() {
+        let content = "9222\r\n/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a\r\n";
+        assert_eq!(
+            parse_devtools_active_port(content),
+            Some((
+                9222,
+                "/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a".to_owned()
+            ))
+        );
+        assert_eq!(parse_devtools_active_port("0\n/devtools/browser/x"), None);
+        assert_eq!(parse_devtools_active_port("9222\nrelative"), None);
+        assert_eq!(parse_devtools_active_port("not-a-port\n/devtools/browser/x"), None);
     }
 }

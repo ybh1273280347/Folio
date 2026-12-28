@@ -8,8 +8,8 @@ use crate::theme::color as rgb;
 use crate::math::{MathDisplaySize, MathPreview, MathReady, MathRenderer, formula_id};
 use std::{sync::Arc, time::Duration};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
-use crate::bookmark::{BookmarkEvent, BookmarkRenderer};
-use crate::tweet::{TweetEvent, TweetRenderer};
+use crate::markdown::embeds::bookmark::{BookmarkEvent, BookmarkRenderer};
+use crate::markdown::embeds::tweet::{TweetEvent, TweetRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
 use crate::model::AppSettings;
@@ -1299,7 +1299,7 @@ impl MarkdownPane {
                                 b.code_language()
                                     .is_some_and(|l| l.eq_ignore_ascii_case("bookmark"))
                                     && b.text().is_some_and(|code| {
-                                        crate::bookmark::normalize_bookmark_url(code)
+                                        crate::markdown::embeds::bookmark::normalize_bookmark_url(code)
                                             .is_some_and(|current| current == url)
                                     })
                             });
@@ -1330,7 +1330,7 @@ impl MarkdownPane {
                                 b.code_language()
                                     .is_some_and(|l| l.eq_ignore_ascii_case("tweet"))
                                     && b.text().is_some_and(|code| {
-                                        crate::tweet::parse_tweet_url(code)
+                                        crate::markdown::embeds::tweet::parse_tweet_url(code)
                                             .is_some_and(|(current, _, _)| current == url)
                                     })
                             });

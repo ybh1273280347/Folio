@@ -3,6 +3,7 @@
 /// Net text width inside the editor column, excluding horizontal padding.
 pub(crate) const LIMITED_LINE_WIDTH: f32 = 735.;
 
+mod embeds;
 pub(crate) mod extensions;
 pub(crate) mod frontmatter;
 #[cfg(test)]

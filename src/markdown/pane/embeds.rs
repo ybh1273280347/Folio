@@ -32,7 +32,7 @@ impl MarkdownPane {
             return;
         }
         let raw = self.bookmark_input.read(cx).value().trim().to_owned();
-        let Some(normalized) = crate::bookmark::normalize_bookmark_url(&raw) else {
+        let Some(normalized) = crate::markdown::embeds::bookmark::normalize_bookmark_url(&raw) else {
             if let Some(session) = self.bookmark_create.as_mut() {
                 session.error = Some(crate::i18n::markdown::BOOKMARK_INVALID_URL.get().into());
             }
@@ -40,7 +40,7 @@ impl MarkdownPane {
             return;
         };
         self.bookmark_create = None;
-        let fence = crate::bookmark::bookmark_fence(&normalized);
+        let fence = crate::markdown::embeds::bookmark::bookmark_fence(&normalized);
         let mut inserted_block: Option<BlockId> = None;
         self.visual_editor.update(cx, |editor, cx| {
             let before_ids: std::collections::HashSet<BlockId> = editor
@@ -104,7 +104,7 @@ impl MarkdownPane {
             return;
         }
         let raw = self.tweet_input.read(cx).value().trim().to_owned();
-        let Some((canonical, _, _)) = crate::tweet::parse_tweet_url(&raw) else {
+        let Some((canonical, _, _)) = crate::markdown::embeds::tweet::parse_tweet_url(&raw) else {
             if let Some(session) = self.tweet_create.as_mut() {
                 session.error = Some(crate::i18n::markdown::TWEET_INVALID_URL.get().into());
             }
@@ -112,7 +112,7 @@ impl MarkdownPane {
             return;
         };
         self.tweet_create = None;
-        let fence = crate::tweet::tweet_fence(&canonical);
+        let fence = crate::markdown::embeds::tweet::tweet_fence(&canonical);
         let mut inserted_block: Option<BlockId> = None;
         self.visual_editor.update(cx, |editor, cx| {
             let before_ids: std::collections::HashSet<BlockId> = editor

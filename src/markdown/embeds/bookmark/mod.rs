@@ -1,11 +1,9 @@
-//! Web bookmark cards (ookmark fenced code blocks): metadata model, disk cache,
+//! Web bookmark cards (`bookmark` fenced code blocks): metadata model, disk cache,
 //! HTTP/HTML fetching, Chrome CDP fallback, and GPUI card rendering.
 
-mod cdp;
 mod fetch;
 mod renderer;
 
-pub(crate) use cdp::{Preview, fetch_via_chrome_cdp};
 pub use renderer::{BookmarkEvent, BookmarkRenderer};
 
 use std::path::PathBuf;
@@ -13,12 +11,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::tweet::parse_tweet_url;
+use super::tweet::parse_tweet_url;
 
 const MAX_HTML_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_SILENT_HYDRATIONS_PER_DOC: usize = 4;
-const DEFAULT_CHROME_CDP_URL: &str = "http://127.0.0.1:9222";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookmarkData {
@@ -259,7 +256,6 @@ pub fn bookmark_fence(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::cdp::parse_devtools_active_port;
     use super::fetch::{parse_html_metadata, read_html_head_prefix};
     use super::*;
 
@@ -321,21 +317,6 @@ mod tests {
             data.favicon.as_deref(),
             Some("https://docs.example.org/icons/fav.png")
         );
-    }
-
-    #[test]
-    fn parse_devtools_active_port_extracts_port_and_ws_path() {
-        let content = "9222\r\n/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a\r\n";
-        assert_eq!(
-            parse_devtools_active_port(content),
-            Some((
-                9222,
-                "/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a".to_owned()
-            ))
-        );
-        assert_eq!(parse_devtools_active_port("0\n/devtools/browser/x"), None);
-        assert_eq!(parse_devtools_active_port("9222\nrelative"), None);
-        assert_eq!(parse_devtools_active_port("not-a-port\n/devtools/browser/x"), None);
     }
 
     #[test]

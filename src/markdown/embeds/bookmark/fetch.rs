@@ -1,14 +1,14 @@
 //! WinHTTP bookmark fetching, HTML metadata extraction, and image caching.
 
-use std::{collections::HashMap, io::Read, path::PathBuf};
+use std::{collections::HashMap, io::Read, path::PathBuf, time::Duration};
+
+use super::super::{cdp, tweet};
 
 use super::{
     BookmarkData, MAX_HTML_BYTES, MAX_IMAGE_BYTES, cache_root, detect_image_ext,
     existing_cached_image, sanitize_single_line, save_cached_metadata, url_hash,
-    cdp::{Preview, fetch_via_chrome_cdp},
 };
 use crate::http::{self, RequestOptions};
-use crate::tweet::parse_tweet_url;
 
 pub(super) fn http_get_url(url_str: &str, max_bytes: usize, timeout_ms: i32) -> Result<(u16, Vec<u8>), String> {
     let parsed = url::Url::parse(url_str).map_err(|e| e.to_string())?;
@@ -151,10 +151,10 @@ pub struct FetchedBookmark {
 }
 
 pub(crate) fn fetch_bookmark_blocking(url: &str) -> FetchedBookmark {
-    let tweet = parse_tweet_url(url);
+    let tweet = tweet::parse_tweet_url(url);
     let mut best = if let Some((canonical, id, _)) = &tweet {
-        let metadata = crate::tweet::fetch_tweet_metadata(canonical, id)
-            .or_else(|| crate::tweet::fetch_via_official_oembed(canonical));
+        let metadata = tweet::fetch_tweet_metadata(canonical, id)
+            .or_else(|| tweet::fetch_via_official_oembed(canonical));
         metadata.map(|post| {
             let title = match (post.author, post.handle) {
                 (Some(name), Some(handle)) => Some(format!("{name} (@{handle})")),
@@ -176,7 +176,7 @@ pub(crate) fn fetch_bookmark_blocking(url: &str) -> FetchedBookmark {
     });
 
     if tweet.is_none() && looks_incomplete_or_blocked(&best)
-        && let Some(Preview::Bookmark(cdp_data)) = fetch_via_chrome_cdp(url)
+        && let Some(cdp_data) = cdp::with_page(url, false, |page| extract_bookmark(page, url))
     {
         best = cdp_data.merge_missing_from(&best);
     }
@@ -203,7 +203,80 @@ pub(crate) fn fetch_bookmark_blocking(url: &str) -> FetchedBookmark {
     }
 }
 
-pub(super) fn looks_incomplete_or_blocked(data: &BookmarkData) -> bool {
+fn extract_bookmark(page: &mut cdp::Page<'_>, target_url: &str) -> Result<Option<BookmarkData>, String> {
+    let js = r#"(() => {
+        const pick = (sel, attr='content') => {
+            const el = document.querySelector(sel);
+            return el ? (el.getAttribute(attr) || '').trim() : '';
+        };
+        const title = pick('meta[property="og:title"]')
+            || pick('meta[name="twitter:title"]')
+            || (document.title || '').trim();
+        let desc = pick('meta[property="og:description"]')
+            || pick('meta[name="twitter:description"]')
+            || pick('meta[name="description"]');
+        if (!desc) {
+            const p = document.querySelector('[data-testid="tweetText"], article p, main p');
+            if (p && p.innerText) desc = p.innerText.trim().slice(0, 220);
+        }
+        let image = pick('meta[property="og:image"]')
+            || pick('meta[name="twitter:image"]');
+        if (!image) {
+            const imgs = Array.from(document.querySelectorAll('article img, main img'));
+            const big = imgs.find(im => im.naturalWidth >= 200 && im.naturalHeight >= 100 && im.src);
+            if (big) image = big.src;
+        }
+        const iconEl = document.querySelector('link[rel*="icon"]');
+        const favicon = iconEl && iconEl.href ? iconEl.href : (location.origin + '/favicon.ico');
+        return { title, description: desc, image, favicon };
+    })()"#;
+
+    let base = url::Url::parse(target_url).ok();
+    let mut best: Option<BookmarkData> = None;
+
+    for attempt in 0..5 {
+        std::thread::sleep(Duration::from_millis(if attempt == 0 { 500 } else { 450 }));
+        let eval = page.evaluate(js, false)?;
+        let Some(val) = eval.pointer("/result/value") else {
+            continue;
+        };
+        let str_opt = |k: &str| {
+            val.get(k)
+                .and_then(|v| v.as_str())
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+        };
+        let title = str_opt("title");
+        let description = str_opt("description");
+        let image = str_opt("image").and_then(|s| resolve_relative_url(base.as_ref(), &s));
+        let favicon = str_opt("favicon").and_then(|s| resolve_relative_url(base.as_ref(), &s));
+
+        // Never accept an anti-bot challenge page as valid metadata.
+        if title.as_deref().is_some_and(|t| {
+            let l = t.to_ascii_lowercase();
+            l.contains("just a moment") || l.contains("verify you are human") || l.contains("captcha")
+        }) {
+            return Ok(None);
+        }
+
+        let candidate = BookmarkData {
+            url: target_url.to_owned(),
+            title,
+            description,
+            favicon,
+            image,
+        };
+        let ready = !looks_incomplete_or_blocked(&candidate);
+        best = Some(candidate);
+        if ready {
+            break;
+        }
+    }
+
+    Ok(best)
+}
+
+fn looks_incomplete_or_blocked(data: &BookmarkData) -> bool {
     if data.is_degraded() {
         return true;
     }
@@ -437,7 +510,7 @@ fn decode_html_entities(input: &str) -> String {
     out
 }
 
-pub(super) fn resolve_relative_url(base: Option<&url::Url>, href: &str) -> Option<String> {
+fn resolve_relative_url(base: Option<&url::Url>, href: &str) -> Option<String> {
     let trimmed = href.trim();
     if trimmed.is_empty() || trimmed.starts_with("data:") {
         return None;
