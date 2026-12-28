@@ -1714,7 +1714,6 @@ impl Render for PdfPane {
                 if this.active_annotation.is_some() && !this.editing_note {
                     this.close_inline_mark(cx);
                 }
-                this.dismiss_selection_result(cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
