@@ -1801,6 +1801,10 @@ mod tests {
                 recent_project_ids: recent.iter().map(|id| (*id).to_owned()).collect(),
             },
             workspace_sessions: BTreeMap::new(),
+            loose_files: Default::default(),
+            loose_modified: None,
+            #[cfg(windows)]
+            file_events: BTreeMap::new(),
             active_session: None,
             switch_task: None,
             link_task: None,
