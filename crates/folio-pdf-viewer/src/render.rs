@@ -1360,90 +1360,73 @@ impl Render for PdfView {
                 }),
             );
 
-        // Find bar overlay (search): a floating bar with the query, match count, and
-        // prev/next/close. Deferred so it paints over the page area below the header.
+        // Find bar overlay (search): shared floating bar matching Markdown & code editors.
+        // Deferred so it paints over the page area below the header.
         let root = if self.search_open {
-            let count = if self.search_query.trim().is_empty() {
-                // Empty query: the field already shows the "Find…" placeholder, so the
-                // count reads "0 / 0" rather than repeating it.
-                "0 / 0".to_string()
+            let query_empty = self.search_query.trim().is_empty();
+            let status: Option<SharedString> = if query_empty {
+                None
             } else if self
                 .page_text
                 .values()
                 .any(|s| matches!(s, TextSlot::Loading))
             {
-                "searching…".to_string()
+                Some(self.strings.searching.into())
             } else if self.matches.is_empty() {
-                "no results".to_string()
+                Some("0/0".into())
             } else {
-                format!(
-                    "{} / {}",
-                    self.current_match.map_or(0, |i| i + 1),
-                    self.matches.len()
+                Some(
+                    format!(
+                        "{}/{}",
+                        self.current_match.map_or(0, |i| i + 1),
+                        self.matches.len()
+                    )
+                    .into(),
                 )
             };
-            let field = div()
-                .w(px(160.0))
-                .min_w(px(80.0))
-                .h(px(20.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .text_color(style.header_fg)
-                .child(Input::new(&self.search_input).xsmall().h(px(20.0)).text_size(px(12.0)));
+            let entity_key = cx.entity_id().as_u64() as usize;
+            let view_for_close = cx.entity().downgrade();
+            let colors = folio_ui::FindBarColors {
+                surface: style.surface,
+                card_border: style.card_border,
+                input_bg: style.bg,
+                input_border: style.border,
+                divider: style.divider,
+                text: style.header_fg,
+                muted: style.header_muted,
+                hover: style.hover,
+                pressed: style.pressed,
+                accent: style.accent,
+                danger: style.accent,
+                is_dark: style.is_dark,
+            };
+            let bar = folio_ui::FindBar::new(
+                ("pdf-search-bar", entity_key),
+                "pdf-search",
+                colors,
+                self.search_input.clone(),
+                ("pdf-find-prev", entity_key),
+                self.tip_text(self.strings.prev_match),
+                cx.listener(|this, _, _w, cx| this.prev_match(cx)),
+                ("pdf-find-next", entity_key),
+                self.tip_text(self.strings.next_match),
+                cx.listener(|this, _, _w, cx| this.next_match(cx)),
+                ("pdf-find-close", entity_key),
+                self.tip_text(self.strings.close_find),
+                move |window, cx| {
+                    let _ = view_for_close.update(cx, |this, cx| this.close_search(window, cx));
+                },
+            )
+            .has_matches(!self.matches.is_empty())
+            .status(status)
+            .animate_enter(("pdf-search-bar-enter", entity_key));
+
             root.child(deferred(
                 div()
                     .absolute()
-                    .top(px(14.0))
+                    .top_2p5()
                     .right(px(16.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(style.card_border)
-                    .bg(style.surface)
-                    .shadow(style.popover_shadow())
-                    .text_size(px(12.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(field)
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "escape" {
-                            this.close_search(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .px(px(2.0))
-                            .text_size(px(11.0))
-                            .text_color(style.header_muted)
-                            .child(count),
-                    )
-                    .child(div().w(px(1.0)).h(px(14.0)).bg(style.divider))
-                    .child(
-                        self.icon_control("pdf-find-prev", IconName::ChevronLeft, false)
-                            .size(px(22.0))
-                            .on_click(cx.listener(|this, _, _w, cx| this.prev_match(cx)))
-                            .folio_tooltip("pdf-search", self.tip_text(self.strings.prev_match)),
-                    )
-                    .child(
-                        self.icon_control("pdf-find-next", IconName::ChevronRight, false)
-                            .size(px(22.0))
-                            .on_click(cx.listener(|this, _, _w, cx| this.next_match(cx)))
-                            .folio_tooltip("pdf-search", self.tip_text(self.strings.next_match)),
-                    )
-                    .child(
-                        self.icon_control("pdf-find-close", IconName::Close, false)
-                            .size(px(22.0))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_search(window, cx)),
-                            )
-                            .folio_tooltip("pdf-search", self.tip_text(self.strings.close_find)),
-                    ),
+                    .child(bar),
             ))
         } else {
             root

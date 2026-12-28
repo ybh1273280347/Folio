@@ -357,8 +357,10 @@ impl PdfView {
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = !self.search_open;
         if self.search_open {
-            self.search_input
-                .update(cx, |input, cx| input.focus(window, cx));
+            self.search_input.update(cx, |input, cx| {
+                input.select_all(window, cx);
+                input.focus(window, cx);
+            });
             if !self.search_query.trim().is_empty() {
                 self.ensure_all_text(cx);
             }

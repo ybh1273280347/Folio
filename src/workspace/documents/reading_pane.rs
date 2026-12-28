@@ -397,6 +397,7 @@ impl Workspace {
             }
             pane = pane.child(self.render_code_editor_surface(
                 SharedString::from(format!("reading-code-editor-{path}")),
+                PaneKey::reading(path),
                 editor,
                 document,
                 (self.documents.focused_reading_editor.as_deref() == Some(path))

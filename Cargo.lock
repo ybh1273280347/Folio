@@ -2706,6 +2706,7 @@ dependencies = [
  "html5ever 0.27.0",
  "markdown",
  "markup5ever_rcdom",
+ "regex",
  "ropey 1.6.1",
  "unicode-general-category",
  "unicode-segmentation",

@@ -28,10 +28,7 @@ use gpui::{
 };
 use gpui_kit::{assets::IconName, component::Icon};
 use folio_ui::SharedSelectionIndicator;
-use gpui_kit::component::{
-    Sizable,
-    input::{Input, InputEvent, InputState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 
 use gpui::{ClickEvent, MouseMoveEvent, PathBuilder, canvas, deferred};
 
@@ -450,6 +447,7 @@ pub struct QuestionMark {
 /// Localized labels supplied at creation and on locale changes.
 pub struct PdfStrings {
     pub search_placeholder: &'static str,
+    pub searching: &'static str,
     pub highlight: &'static str,
     pub highlighter: &'static str,
     pub clear: &'static str,

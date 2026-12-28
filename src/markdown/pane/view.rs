@@ -123,6 +123,9 @@ impl Render for MarkdownPane {
                         source.child(div().absolute().inset_2().text_sm().text_color(rgb(0x787774))
                             .child(crate::i18n::markdown::LOADING_MORE_CONTENT.get()))
                     })
+                    .when(self.is_search_open(), |area| {
+                        area.child(self.render_search_bar(window, cx))
+                    })
                     .folio_context_menu(move |menu, _, cx| {
                         let ask_pane = menu_pane.clone();
                         crate::ui::populate_editor_context_menu(
@@ -1045,14 +1048,21 @@ impl Render for MarkdownPane {
                         pane.dismiss_block_menu_submenu(cx);
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
-                        pane.search.dismiss();
                         pane.translate.dismiss();
-                        if was_search || was_link_edit {
+                        if was_search {
+                            pane.close_search(window, cx);
+                        } else if was_link_edit {
                             pane.defer_focus_visual(window, cx);
                         }
                         cx.stop_propagation();
                         cx.notify();
                     }
+                } else if ev.keystroke.modifiers.alt
+                    && ev.keystroke.key.eq_ignore_ascii_case("r")
+                    && pane.search.is_open()
+                {
+                    pane.toggle_search_regex(cx);
+                    cx.stop_propagation();
                 }
             }))
             .on_mouse_down(
@@ -1106,9 +1116,12 @@ impl Render for MarkdownPane {
             }))
             .on_action(
                 cx.listener(|pane, _: &gpui_kit::component::input::Search, window, cx| {
-                    if !pane.source {
-                        pane.open_search(window, cx);
-                    }
+                    pane.open_search(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|pane, _: &gpui_kit::component::input::Replace, window, cx| {
+                    pane.open_replace(window, cx);
                 }),
             )
             .on_action(

@@ -90,6 +90,7 @@ fn pdf_strings() -> PdfStrings {
     use crate::i18n::media::*;
     PdfStrings {
         search_placeholder: PDF_SEARCH_PLACEHOLDER.get(),
+        searching: PDF_SEARCHING.get(),
         highlight: PDF_HIGHLIGHT.get(),
         highlighter: PDF_HIGHLIGHTER.get(),
         clear: PDF_CLEAR.get(),

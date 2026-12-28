@@ -1851,6 +1851,7 @@ impl Workspace {
                     ))
                     .child(self.render_code_editor_surface(
                         SharedString::from("code-editor-surface"),
+                        PaneKey::tab(&self.documents.active),
                         &document.editor,
                         document,
                         Some("editor-zoom-hud"),
@@ -1916,6 +1917,7 @@ impl Workspace {
             } else {
                 content = content.child(self.render_code_editor_surface(
                     SharedString::from("code-editor-surface"),
+                    PaneKey::tab(&self.documents.active),
                     &document.editor,
                     document,
                     Some("editor-zoom-hud"),
@@ -2098,9 +2100,28 @@ impl Workspace {
         None
     }
 
+    pub(super) fn open_code_find_bar(
+        &mut self,
+        key: PaneKey,
+        editor: Entity<EditorState>,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bar = self
+            .documents
+            .code_find_bars
+            .entry(key)
+            .or_insert_with(|| super::find_bar::CodeEditorFindBar::new(editor, window, cx))
+            .clone();
+        bar.update(cx, |bar, cx| bar.open(replace, window, cx));
+        cx.notify();
+    }
+
     pub(super) fn render_code_editor_surface(
         &self,
         id: SharedString,
+        pane_key: PaneKey,
         editor: &Entity<EditorState>,
         document: &OpenDocument,
         zoom_hud_id: Option<&'static str>,
@@ -2166,6 +2187,16 @@ impl Workspace {
                     .collect()
             }
         };
+        let find_key_search = pane_key.clone();
+        let find_editor_search = editor.clone();
+        let find_key_replace = pane_key.clone();
+        let find_editor_replace = editor.clone();
+        let find_bar = self
+            .documents
+            .code_find_bars
+            .get(&pane_key)
+            .filter(|bar| bar.read(cx).is_open())
+            .cloned();
         div()
             .id(id)
             .relative()
@@ -2175,6 +2206,28 @@ impl Workspace {
             .p(SPACING.inset_compact)
             .flex()
             .justify_center()
+            .on_action(cx.listener(
+                move |app, _: &gpui_kit::component::input::Search, window, cx| {
+                    app.open_code_find_bar(
+                        find_key_search.clone(),
+                        find_editor_search.clone(),
+                        false,
+                        window,
+                        cx,
+                    );
+                },
+            ))
+            .on_action(cx.listener(
+                move |app, _: &gpui_kit::component::input::Replace, window, cx| {
+                    app.open_code_find_bar(
+                        find_key_replace.clone(),
+                        find_editor_replace.clone(),
+                        true,
+                        window,
+                        cx,
+                    );
+                },
+            ))
             .child(crate::ui::ctrl_scroll_capture(cx.listener(
                 |app, event: &ScrollEvent, window, cx| {
                     if event.modifiers.control {
@@ -2213,6 +2266,7 @@ impl Workspace {
                     )
                     .children(question_badges),
             )
+            .when_some(find_bar, |area, bar| area.child(bar))
             .when(document.buffer.char_count() > 0, |area| {
                 area.child(crate::ui::char_count_badge(document.buffer.char_count(), None))
             })

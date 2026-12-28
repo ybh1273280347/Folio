@@ -20,7 +20,8 @@ pub use confirmation::confirmation_modal;
 pub use controls::*;
 pub use editor_brackets::attach_editor_bracket_highlight;
 pub use folio_ui::{
-    disclosure_body, fold_chevron, motion, sample_disclosure,
+    FindBar, FindBarColors, FindBarReplace, FindBarToggle, disclosure_body, floating_find_bar,
+    fold_chevron, motion, sample_disclosure,
     FolioTooltipExt, HoverIntentClock, InPlaceSwap, PointerVelocityTracker, RADIUS, SPACING,
     SafeTriangle, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors, TruncationProbe,
     hide_window_tooltip, is_instant_hover_modifier, measure_text_truncation,
@@ -65,5 +66,22 @@ pub fn toggle_switch_colors(palette: crate::theme::Palette) -> ToggleSwitchColor
         },
         thumb_on: rgb(palette.on_accent),
         thumb_off: rgb(palette.surface),
+    }
+}
+
+pub fn find_bar_colors(palette: crate::theme::Palette) -> FindBarColors {
+    FindBarColors {
+        surface: palette.elevated_surface().into(),
+        card_border: palette.card_border().into(),
+        input_bg: gpui_kit::rgb(palette.background).into(),
+        input_border: gpui_kit::rgb(palette.border).into(),
+        divider: gpui_kit::rgb(palette.divider).into(),
+        text: gpui_kit::rgb(palette.text).into(),
+        muted: gpui_kit::rgb(palette.muted).into(),
+        hover: gpui_kit::rgb(palette.hover).into(),
+        pressed: gpui_kit::rgb(palette.pressed).into(),
+        accent: gpui_kit::rgb(palette.accent).into(),
+        danger: gpui_kit::rgb(palette.danger).into(),
+        is_dark: palette.is_dark(),
     }
 }
