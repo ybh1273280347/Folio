@@ -1,7 +1,7 @@
 use super::{BiText, Locale, locale};
 use std::path::Path;
 
-// Translate popover (src/translate.rs)
+// Translate popover (src/translate/popover.rs)
 pub const TRANSLATE_TITLE: BiText = BiText::new("翻译", "Translate");
 pub const OCR_TITLE: BiText = BiText::new("识别文字", "Recognize text");
 pub const OCR_LOADING: BiText = BiText::new("正在识别文字…", "Recognizing text…");
