@@ -69,10 +69,14 @@ upstream tag
 
 主仓库当前固定使用以下来源与 Git revision。
 
-- `gpui-kit` Fork `c86b958f`
+- `gpui-kit` Fork `216b2774`（`folio/v1.2.0`，上游 [v1.2.0](https://github.com/longbridge/gpui-kit/releases/tag/v1.2.0) `418ca938`，上一版 `c86b958f`）
 - `gpui` runtime Fork `c42be9a4`
 - `folio-markdown-editor` 内部 crate：`crates/folio-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`
+
+1.2.0 在上游标签上重放 Folio 补丁。流式解析使用上游共享链接定义，保留尾部替换与 CJK 强调修复。同步测量使用全文替换。注入语言查询使用上游注册表缓存，编译仍走 Folio 的 tree-sitter-highlight 配置。独立的 `gpui-webview` 继续使用 crates.io 1.0.0。
+
+### 1.0 历史验证记录
 
 `cargo check --locked --bin folio-gpui-prototype -j 2` 已通过，验证范围覆盖 GPUI workspace、GPUI Kit 1.0、Markdown editor、xterm、PDF 和 Folio application 的编译链接。`gpui` Fork 已把矢量绘制捕获、路径边界、图片字节复制、外部文本事件、Windows OLE 文本读取和 DirectWrite 字体导出放回 runtime 生命周期。`gpui-kit` Fork 已提供 Markdown AST、编辑器 host、输入框兼容入口、内联对象兼容入口和平滑光标设置入口。
 
