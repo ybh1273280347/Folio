@@ -31,8 +31,8 @@ flowchart LR
 | 需求 | 从哪里进入 | 该模块负责什么 |
 | --- | --- | --- |
 | 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs)、[model.rs](src/model.rs) | 管理项目配置、当前空间和已保存的导航会话。`Project::root_path` 是项目根路径的统一投影，Workspace 的 `canonical_project_root` 统一提供需要磁盘边界判断的规范根路径，调用方不直接从 `folder` 字段重新构造路径。空间菜单切换时先建立监听，最近离开的三个目录空间可复用内存中的文件树快照。恢复文档后后台核对目录和反链，文件树版本变化时重扫，避免覆盖本地操作。构建、图谱、标签、数据库、反链、回收站和 workspace tools 均通过这些项目路径入口获得根路径。 |
-| 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断。TeX 入口包括主文件选择、编译目标、批量编译、项目登记和工具参数校验，统一使用 `files::is_tex`。该模块同时负责路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
-| 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
+| 文件格式、打开与保存 | [files/](src/files/)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断。TeX 入口包括主文件选择、编译目标、批量编译、项目登记和工具参数校验，统一使用 `files::is_tex`。该模块同时负责路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
+| 文件分类与读写 | [files/](src/files/) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree/](src/workspace/file_tree/) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件树拖放与数据库搬移共享文档模块的搬移入口。`files` 负责目标预检和禁止覆盖的实际移动，文档模块迁移已打开草稿、窗格和引用。 |
 | 窗口布局、右侧面板和弹窗 | [workspace/mod.rs](src/workspace/mod.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，窗格查找与替换由 [pane/search.rs](src/markdown/pane/search.rs) 管理，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [crates/folio-markdown-editor](crates/folio-markdown-editor/)。 |
@@ -98,11 +98,11 @@ flowchart LR
 
 ### 新增一种文档或编辑能力
 
-1. 从 [files.rs](src/files.rs) 与 [workspace/documents.rs](src/workspace/documents.rs) 检查文件分类、打开方式、标签页及阅读分栏的入口。涉及持久化文本时沿用文档缓冲、版本冲突和文件移动流程。类型创建入口在 [workspace/file_tree/](src/workspace/file_tree/)。
+1. 从 [files/](src/files/) 与 [workspace/documents.rs](src/workspace/documents.rs) 检查文件分类、打开方式、标签页及阅读分栏的入口。涉及持久化文本时沿用文档缓冲、版本冲突和文件移动流程。类型创建入口在 [workspace/file_tree/](src/workspace/file_tree/)。
 2. 界面交互放到拥有该面板的模块。若行为属于 Markdown 块模型、输入或通用选择，优先在 vendored 编辑器的已有接口处实现，然后由 Folio 接入。
 3. 用正常打开或编辑入口检查作用范围，特别是已打开文档与磁盘外部变化、保存后重新打开，以及适用时的阅读分栏。
 
-文件或目录完成重命名或拖放后，`Workspace::relocate_document_references` 依次调度标签、知识索引、画布、Markdown 引用与文档数据库属性迁移。各模块根据自己的数据契约更新引用。[files.rs](src/files.rs) 定义完整路径分段匹配，Markdown 链接在 Windows 上另保留对手写路径大小写的兼容。
+文件或目录完成重命名或拖放后，`Workspace::relocate_document_references` 依次调度标签、知识索引、画布、Markdown 引用与文档数据库属性迁移。各模块根据自己的数据契约更新引用。[files/](src/files/) 定义完整路径分段匹配，Markdown 链接在 Windows 上另保留对手写路径大小写的兼容。
 
 ### 修改原生知识画布
 

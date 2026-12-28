@@ -24,7 +24,7 @@ if ($Case -eq 'release' -and !$Resume) {
         New-Item -ItemType Junction -Path "$snapshot/$dir" -Target "$root/$dir" | Out-Null
     }
 } else {
-    Copy-Item src/files.rs "$snapshot/src"
+    Copy-Item src/files/path.rs,src/files/discovery.rs "$snapshot/src/files"
     Copy-Item src/workspace/mod.rs,src/workspace/graph.rs "$snapshot/src/workspace"
 }
 $package = 'folio-gpui-prototype'
@@ -60,16 +60,16 @@ $edits = [ordered]@{
 +                                .h(px(23.))
 '@
     function = @'
---- a/src/files.rs
-+++ b/src/files.rs
-@@ -108 +108 @@
+--- a/src/files/path.rs
++++ b/src/files/path.rs
+@@ -5 +5 @@
 -    let mut out = Vec::with_capacity(bytes.len());
 +    let mut out = Vec::with_capacity(bytes.len() + 1);
 '@
     struct = @'
---- a/src/files.rs
-+++ b/src/files.rs
-@@ -35,2 +35,2 @@
+--- a/src/files/discovery.rs
++++ b/src/files/discovery.rs
+@@ -6,2 +6,2 @@
 -    pub path: String,
      pub kind: FileKind,
 +    pub path: String,
@@ -79,7 +79,8 @@ Set-Location $snapshot
 $done = if ($Resume) { (Import-Csv "$results/results.csv").Step }
 foreach ($step in $edits.Keys) {
     if ($edits[$step]) {
-        $edits[$step] | git apply --no-index --unidiff-zero --whitespace=nowarn -
+        $edits[$step] | git apply --no-index --unidiff-zero --ignore-space-change --whitespace=nowarn -
+        if ($LASTEXITCODE) { throw "Benchmark patch failed: $step" }
     }
     if ($step -in $done) { continue }
     $log = "$results/$step.log"
