@@ -1,6 +1,6 @@
 # Folio 流式 Markdown 性能基准
 
-Folio 的 AI 回复可以在同一个未闭合代码块里连续追加几千行。2026-12-11 的 Windows Release 重放中，预填 4,000 行 Rust 后，追加期间的原生绘制 p95 从 241.7 ms 降到 8.67 ms。今后改动 Markdown 解析、代码高亮或 GPUI 文本布局时，可以用同一份输入定位回归。[基准源码](../../examples/streamed_code_bench.rs)
+Folio 的 AI 回复可以在同一个未闭合代码块里连续追加几千行。2026-12-11 的 Windows Release 重放中，预填 4,000 行 Rust 后，追加期间的原生绘制 p95 从 241.7 ms 降到 8.67 ms。今后改动 Markdown 解析、代码高亮或 GPUI 文本布局时，可以用同一份输入定位回归。[基准源码](../../benches/streamed_code_bench.rs)
 
 ## 如何复跑
 

@@ -1,6 +1,6 @@
 # Phase 4 · 知识库（RAG）与 AI 流式长对话性能对照
 
-分支 `perf/phase4-rag-ai` 从本地 `main@5fb12376` 分出。先提交 [基准入口](../../examples/phase4_perf_bench.rs) `925af3ad` 采集基线，再依次完成 4A `8bed7b0d`（RAG 存储原地无损迁移、部分索引、CJK 短词 FTS5、PDF 摘要与批量同步）、4B `07d51e77`（打包阴影块 `f32` 向量缓存、零小堆去重、草稿轻量分块与 BPE 冗余消除）、4C `9c6afc57`（AI 长对话虚拟化、样式/预览/参数缓存、`StreamingMath` 稳定块检查点与思考流分段裁剪）以及非测试告警清理与前缀等价测试 `0ef61c7b`。未合并 `main`（等待桌面端到端验收通过后再合入）。
+分支 `perf/phase4-rag-ai` 从本地 `main@5fb12376` 分出。先提交 [基准入口](../../../benches/phase4_perf_bench.rs) `925af3ad` 采集基线，再依次完成 4A `8bed7b0d`（RAG 存储原地无损迁移、部分索引、CJK 短词 FTS5、PDF 摘要与批量同步）、4B `07d51e77`（打包阴影块 `f32` 向量缓存、零小堆去重、草稿轻量分块与 BPE 冗余消除）、4C `9c6afc57`（AI 长对话虚拟化、样式/预览/参数缓存、`StreamingMath` 稳定块检查点与思考流分段裁剪）以及非测试告警清理与前缀等价测试 `0ef61c7b`。未合并 `main`（等待桌面端到端验收通过后再合入）。
 
 ## 复跑与口径
 
@@ -51,7 +51,7 @@ cargo build --locked --release -j 4 --example phase4_perf_bench --example stream
 > \* `4b_chunk_100kb_md` 终版第 1 次采样（366.8 ms）包含了全局 Qwen3 分词器 `OnceLock` 的一次性冷初始化：基线中该初始化已在前一项 `4b_dirty_search_5x20kb`（P95 643 ms）中被触发，而优化后 `4b_dirty_search` 完全不再调用 BPE，将首次加载延迟到了真正做索引分块时。去除一次性冷初始化后的稳态 P50 为 **64.45 ms → 18.35 ms（3.51×）**。
 
 要点与取舍：
-- **单项目 `f32` 扁平向量缓存（[vec_cache.rs](../../crates/folio-rag/src/vec_cache.rs)）**：直接顺序读取 `sqlite-vec` 打包阴影表 `chunks_vec_chunks` + `chunks_vec_vector_chunks00`（绕开 `vec0_get_vector_data` 逐行 `sqlite3_blob_open` 爬 4 MiB 溢出链导致的 6.5 s 冷载陷阱），按 `meta.vec_revision` 同步，支持 `std::thread::scope` 多核 8 路展开点积与过滤检索；硬上限 **256 MiB**（超限自动回退 `sqlite-vec`），并在切换项目、`disable_kb`、重建索引或 5 分钟空闲后释放。同时 `candidate_vectors`（MMR 重排）在缓存命中时直接零 SQL 读取。
+- **单项目 `f32` 扁平向量缓存（[vec_cache.rs](../../../crates/folio-rag/src/vec_cache.rs)）**：直接顺序读取 `sqlite-vec` 打包阴影表 `chunks_vec_chunks` + `chunks_vec_vector_chunks00`（绕开 `vec0_get_vector_data` 逐行 `sqlite3_blob_open` 爬 4 MiB 溢出链导致的 6.5 s 冷载陷阱），按 `meta.vec_revision` 同步，支持 `std::thread::scope` 多核 8 路展开点积与过滤检索；硬上限 **256 MiB**（超限自动回退 `sqlite-vec`），并在切换项目、`disable_kb`、重建索引或 5 分钟空闲后释放。同时 `candidate_vectors`（MMR 重排）在缓存命中时直接零 SQL 读取。
 - **去重零小堆分配**：`TrigramFingerprint` 将 3 个 Unicode 标量值（各 ≤ 21 位）打包进单个 63 位 `u64` 有序去重 `Vec`，按长度上界剪枝并双指针归并求 Jaccard，`collapse_and_format` 为已选结果缓存指纹不再重复构建。
 - **草稿轻量检索与分块**：`search_dirty_buffers` 先做整文词项预检，再走零 BPE 的 `chunk_text_document_lexical`（保留标题面包屑与精确行号）；`split_token_chunks` 在距 `HARD_MAX_TOKENS` 有 24 token 安全余量时跳过冗余 BPE 重编码，接近上限时改用 UTF-8 字符边界二分缩容。
 
@@ -67,14 +67,14 @@ CPU 组输入为 14,751 字节含 28 节中英文推导、行内代码、`\(...\
 | `4c_preview_120x12kb`（单次全量构建对照） | 20 | 28.372 ms / 1.419 ms / 1.288 ms、2.244 ms | 3.665 ms / 183.2 µs / 135.1 µs、310.5 µs | **7.74×**（面板内再按轮次 O(1) 缓存） |
 | `4c_gpui_120turns`（GPUI 原生绘制） | 20 | 227.898 ms / 11.395 ms / 11.564 ms、13.626 ms（首次采样 20.27 ms） | 24.651 ms / 1.233 ms / 1.081 ms、2.962 ms | **9.24×** |
 
-同步复跑既有 [流式代码基准](STREAMED_CODE_BENCH.md) 验证无回归：
+同步复跑既有 [流式代码基准](../STREAMED_CODE_BENCH.md) 验证无回归：
 - `streamed_code_bench --verify` 通过（前置/后置引用定义、UTF-8 源码映射、拆分结束围栏）。
 - `streamed_code_bench --costs`：`math_full` 2,343.28 ms（P95 23.00 ms）vs `math_stream` 16.12 ms（P95 0.302 ms），开放代码块快路径完好。
 
 要点与取舍：
 - **`StreamingMath` 稳定块检查点 + `StreamPacer` 增量更新**：在顶层闭合非延续块后的 `\n\n` 处冻结 `(stable_raw, stable_norm)`；`StreamingMath::update` 检测到稳定前缀未变时仅重规范化活跃尾段，使 `close_streaming_markdown` 变动尾部 `**` / `` ` `` 时不再整篇击穿缓存。`truncate_incomplete_table` 改为从末尾反向扫描连续 `|` 行。
-- **消息流虚拟化与每帧缓存**：新增 [transcript_layout.rs](../../src/ai/transcript_layout.rs)（`TranscriptHeightIndex`），按 `±1.5` 视口（≥ 900 px）缓冲挂载条目、上下以 Spacer 占位，自动钉住流式活跃尾项、内联编辑项、选区/提问浮层项与平滑跳转目标项；向上滚动加载未测条目时按测量差值自动锚定滚动偏移防跳动；Minimap 与 `locate_question` 复用高度索引。缓存 `TextViewStyle`（`MdStyleKey` 命中时保持同一 `Arc` 标题闭包指针）、`ToolBlock::args_pretty()` 与轮次预览，并将复制/导出全答 `full_answer` 延迟到点击时拼接。
-- **思考流分段塑形与视口裁剪**：[thinking.rs](../../src/ai/thinking.rs) 超过 8 KiB 后按 ~2 KiB 换行对齐分段在后台塑形，流式追加复用已完成前缀段；绘制期按 `window.content_mask().bounds` 二分裁剪，仅绘制可见行。
+- **消息流虚拟化与每帧缓存**：新增 [transcript_layout.rs](../../../src/ai/transcript_layout.rs)（`TranscriptHeightIndex`），按 `±1.5` 视口（≥ 900 px）缓冲挂载条目、上下以 Spacer 占位，自动钉住流式活跃尾项、内联编辑项、选区/提问浮层项与平滑跳转目标项；向上滚动加载未测条目时按测量差值自动锚定滚动偏移防跳动；Minimap 与 `locate_question` 复用高度索引。缓存 `TextViewStyle`（`MdStyleKey` 命中时保持同一 `Arc` 标题闭包指针）、`ToolBlock::args_pretty()` 与轮次预览，并将复制/导出全答 `full_answer` 延迟到点击时拼接。
+- **思考流分段塑形与视口裁剪**：[thinking.rs](../../../src/ai/thinking.rs) 超过 8 KiB 后按 ~2 KiB 换行对齐分段在后台塑形，流式追加复用已完成前缀段；绘制期按 `window.content_mask().bounds` 二分裁剪，仅绘制可见行。
 
 ## 验证命令与当前边界
 

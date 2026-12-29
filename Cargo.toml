@@ -3,16 +3,55 @@ name = "folio-gpui-prototype"
 version = "0.1.0"
 edition = "2024"
 publish = false
+autobenches = false
 
 [features]
 frame-bench = ["dep:gpui_platform_windows"]
 
 [[example]]
+name = "canvas_history_bench"
+path = "benches/canvas_history_bench.rs"
+
+[[example]]
+name = "markdown_layout_bench"
+path = "benches/markdown_layout_bench.rs"
+
+[[example]]
 name = "markdown_scroll_bench"
+path = "benches/markdown_scroll_bench.rs"
 required-features = ["gpui-kit/test-support"]
 
 [[example]]
+name = "markdown_source_bench"
+path = "benches/markdown_source_bench.rs"
+
+[[example]]
+name = "perf_nsh081_bench"
+path = "benches/perf_nsh081_bench.rs"
+
+[[example]]
+name = "phase1_perf_bench"
+path = "benches/phase1_perf_bench.rs"
+
+[[example]]
+name = "phase3_perf_bench"
+path = "benches/phase3_perf_bench.rs"
+
+[[example]]
+name = "phase4_perf_bench"
+path = "benches/phase4_perf_bench.rs"
+
+[[example]]
+name = "phase5_perf_bench"
+path = "benches/phase5_perf_bench.rs"
+
+[[example]]
+name = "streamed_code_bench"
+path = "benches/streamed_code_bench.rs"
+
+[[example]]
 name = "windows_frames"
+path = "benches/windows_frames.rs"
 required-features = ["frame-bench"]
 
 [dependencies]

@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-Push-Location "$PSScriptRoot/../../.."
+Push-Location "$PSScriptRoot/../../../.."
 try {
     $out = 'target/phase4-acceptance'
     if (Test-Path "$out/user-data") { throw '验收目录已使用，请保留该目录并另选干净的打包目录。' }

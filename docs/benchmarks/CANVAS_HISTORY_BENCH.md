@@ -1,6 +1,6 @@
 # 画布历史内存与耗时对照
 
-基线为 `7d0b17ab`，使用 `36c548ff` 的完整元素快照。对照版本使用元素级写时复制。两者均保留 100 步。基准入口为 [canvas_history_bench.rs](../../examples/canvas_history_bench.rs)。
+基线为 `7d0b17ab`，使用 `36c548ff` 的完整元素快照。对照版本使用元素级写时复制。两者均保留 100 步。基准入口为 [canvas_history_bench.rs](../../benches/canvas_history_bench.rs)。
 
 ## 固定场景
 

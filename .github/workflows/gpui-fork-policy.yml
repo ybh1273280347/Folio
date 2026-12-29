@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/verify-markdown-editor.ps1'
-      - 'examples/markdown_source_bench.rs'
+      - 'benches/markdown_source_bench.rs'
       - 'docs/fixtures/markdown-source*.md'
       - '.github/workflows/gpui-fork-policy.yml'
       - 'GPUI-FORK-PATCHING.md'
@@ -22,7 +22,7 @@ on:
       - 'refactor/**'
     paths:
       - 'scripts/verify-markdown-editor.ps1'
-      - 'examples/markdown_source_bench.rs'
+      - 'benches/markdown_source_bench.rs'
       - 'docs/fixtures/markdown-source*.md'
       - '.github/workflows/gpui-fork-policy.yml'
       - 'GPUI-FORK-PATCHING.md'

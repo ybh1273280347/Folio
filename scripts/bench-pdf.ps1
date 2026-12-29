@@ -23,7 +23,7 @@ if (Test-Path $snapshot) {
     }
 } else {
     New-Item -ItemType Directory "$snapshot/crates" | Out-Null
-    foreach ($path in 'vendor','resources','examples','crates/folio-ui','crates/folio-markdown-editor','crates/folio-canvas') {
+    foreach ($path in 'vendor','resources','benches','crates/folio-ui','crates/folio-markdown-editor','crates/folio-canvas') {
         New-Item -ItemType Junction -Path "$snapshot/$path" -Target "$root/$path" | Out-Null
     }
 }

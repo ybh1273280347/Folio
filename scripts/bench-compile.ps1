@@ -20,7 +20,7 @@ if ($Case -in 'opt1','off','lld','offlld' -and $Units -ne 256) { $results += $Un
 if (!$Resume) { New-Item -ItemType Directory -Path $results | Out-Null }
 if ($Case -eq 'release' -and !$Resume) {
     Copy-Item Cargo.toml,Cargo.lock,src $snapshot -Recurse
-    foreach ($dir in 'crates','vendor','resources','examples') {
+    foreach ($dir in 'crates','vendor','resources','benches') {
         New-Item -ItemType Junction -Path "$snapshot/$dir" -Target "$root/$dir" | Out-Null
     }
 } else {

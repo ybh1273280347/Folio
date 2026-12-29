@@ -1,6 +1,6 @@
 # Phase 5 · 文档数据库、知识图谱、LaTeX/SyncTeX 与跨模块底座性能对照
 
-分支 `perf/phase5-db-graph-latex-infra` 从本地 `main@c3e2c1c6` 分出。先提交 [基准入口](../../examples/phase5_perf_bench.rs) `295569b9` 采集基线，再依次完成 5A `9125c074`（文档数据库施瓦茨排序、选区零克隆与 `anchors` 有界淘汰、单文件增量刷新与后台冷扫）、5B `80aa088f`（图谱视口裁剪、缓存点阵、网格标签避让、边命中 AABB 粗排、Barnes-Hut 四叉树布局与 >160 节点后台预热）、5C `1a8365ce`（`Arc<ProjectIndex>` 共享、按行切片补全、无正则防抖折叠、宏展开与磁盘探测缓存、SyncTeX 带缓冲解析/2-slot LRU 缓存/栈上零堆分配记录/单遍多行跳转与缓存反向检索）以及 5D `4e45b35b`（统一 `.folio/metadata.sqlite3` WAL 连接池与连接期一次 DDL、防抖后台会话落盘与退出同步刷盘、文件树本地增量变更与 `SelfEchoTracker` 自回声消除）。未合并 `main`（等待桌面端到端验收通过后再合入）。
+分支 `perf/phase5-db-graph-latex-infra` 从本地 `main@c3e2c1c6` 分出。先提交 [基准入口](../../../benches/phase5_perf_bench.rs) `295569b9` 采集基线，再依次完成 5A `9125c074`（文档数据库施瓦茨排序、选区零克隆与 `anchors` 有界淘汰、单文件增量刷新与后台冷扫）、5B `80aa088f`（图谱视口裁剪、缓存点阵、网格标签避让、边命中 AABB 粗排、Barnes-Hut 四叉树布局与 >160 节点后台预热）、5C `1a8365ce`（`Arc<ProjectIndex>` 共享、按行切片补全、无正则防抖折叠、宏展开与磁盘探测缓存、SyncTeX 带缓冲解析/2-slot LRU 缓存/栈上零堆分配记录/单遍多行跳转与缓存反向检索）以及 5D `4e45b35b`（统一 `.folio/metadata.sqlite3` WAL 连接池与连接期一次 DDL、防抖后台会话落盘与退出同步刷盘、文件树本地增量变更与 `SelfEchoTracker` 自回声消除）。未合并 `main`（等待桌面端到端验收通过后再合入）。
 
 ## 复跑与口径
 
@@ -81,9 +81,9 @@ cargo build --locked --release -j 4 --example phase5_perf_bench
 | `5d_self_echo_10k_paths`（10k 文件自保存 200ms 回声） | 20 | 58.60 ms / 2.93 ms / 1.75 ms、25.94 ms | 826.8 µs / 41.3 µs / 36.3 µs、80.3 µs | **70.9×** |
 
 要点与取舍：
-- **统一 WAL 元数据库连接池（[storage.rs](../../src/storage.rs)）**：`canvas::index`、`markdown::links`、`tags`（含 `tags::agent`）、`database::store`、`rag::project_index` 与 `graph::project` 全部收敛至 `with_metadata_db`；4-slot LRU、WAL + `synchronous=NORMAL` + `busy_timeout=5000ms` + 连接期按位掩码运行一次 DDL；长磁盘遍历（`tags::scan`、`database::scan_workspace`、`markdown::links::sync_project_markdown_stamps`）提前释放连接锁；切换/移除项目、60 s 空闲回收、关窗及 `on_app_quit` 自动执行 `PRAGMA wal_checkpoint(TRUNCATE)` 并释放 Windows 文件句柄。
+- **统一 WAL 元数据库连接池（[storage.rs](../../../src/storage.rs)）**：`canvas::index`、`markdown::links`、`tags`（含 `tags::agent`）、`database::store`、`rag::project_index` 与 `graph::project` 全部收敛至 `with_metadata_db`；4-slot LRU、WAL + `synchronous=NORMAL` + `busy_timeout=5000ms` + 连接期按位掩码运行一次 DDL；长磁盘遍历（`tags::scan`、`database::scan_workspace`、`markdown::links::sync_project_markdown_stamps`）提前释放连接锁；切换/移除项目、60 s 空闲回收、关窗及 `on_app_quit` 自动执行 `PRAGMA wal_checkpoint(TRUNCATE)` 并释放 Windows 文件句柄。
 - **防抖合并会话落盘**：`remember_session` 仅将最新会话压入内存队列（零 UI 线程文件锁/JSON 写入），由 `poll()` 在 250 ms 无新变更后投递后台线程合并落盘；开新窗口、关窗与 `on_app_quit` 同步 `flush_pending_workspace_sessions()` 保证状态零丢失。
-- **文件树增量更新与 `SelfEchoTracker`（[self_echo.rs](../../src/workspace/documents/self_echo.rs)）**：本地新建/重命名/移动文件与文件夹直接增量维护有序 `FileTree` 列表，消除同步全库 `list_project`；本地写盘与树变更记录 `(mtime_ns, size)` / 存在性快照，200 ms `notify` 批到达时逐项核对精确元数据戳后短路自回声，且并发外部改动因戳失配绝不误吞；`refresh_files` 将 `previous: BTreeSet` 移入 `if refresh_tree` 并对外部单文件改动改调 `mark_database_file_dirty`。
+- **文件树增量更新与 `SelfEchoTracker`（[self_echo.rs](../../../src/workspace/documents/self_echo.rs)）**：本地新建/重命名/移动文件与文件夹直接增量维护有序 `FileTree` 列表，消除同步全库 `list_project`；本地写盘与树变更记录 `(mtime_ns, size)` / 存在性快照，200 ms `notify` 批到达时逐项核对精确元数据戳后短路自回声，且并发外部改动因戳失配绝不误吞；`refresh_files` 将 `previous: BTreeSet` 移入 `if refresh_tree` 并对外部单文件改动改调 `mark_database_file_dirty`。
 
 ## 验证命令与当前边界
 

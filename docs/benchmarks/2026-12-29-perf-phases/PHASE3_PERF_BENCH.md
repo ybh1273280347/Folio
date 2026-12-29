@@ -1,6 +1,6 @@
 # Phase 3 · 原生知识画布性能对照
 
-分支 `perf/phase3-canvas-pipeline` 从本地 `main@476851fb` 分出。先提交 [基准入口](../../examples/phase3_perf_bench.rs) `e8c01d72` 并实测，再依次完成 3A `204a5f3d`、3B `907c4ce7`、3C `979d9895`、画布独立读写限制 `00191bdd` 和坐标行为测试 `428a8efb`。未合并。
+分支 `perf/phase3-canvas-pipeline` 从本地 `main@476851fb` 分出。先提交 [基准入口](../../../benches/phase3_perf_bench.rs) `e8c01d72` 并实测，再依次完成 3A `204a5f3d`、3B `907c4ce7`、3C `979d9895`、画布独立读写限制 `00191bdd` 和坐标行为测试 `428a8efb`。未合并。
 
 ## 复跑与口径
 
@@ -18,7 +18,7 @@ cargo build --locked --release -j 4 --example phase3_perf_bench --example canvas
 & target/release/examples/phase3_perf_bench.exe frames
 ```
 
-历史采样沿用 [历史基准](CANVAS_HISTORY_BENCH.md) 的双向握手脚本，将可执行文件换成 `target/release/examples/canvas_history_bench.exe`。本次每版取一个新进程。正式对照不用快速构建。下表耗时用 **累计 ms ／ 每次平均 µs ／ P50、P95 µs**。倍数按累计耗时计算。只比较表中代码段，不能外推为整板帧率。
+历史采样沿用 [历史基准](../CANVAS_HISTORY_BENCH.md) 的双向握手脚本，将可执行文件换成 `target/release/examples/canvas_history_bench.exe`。本次每版取一个新进程。正式对照不用快速构建。下表耗时用 **累计 ms ／ 每次平均 µs ／ P50、P95 µs**。倍数按累计耗时计算。只比较表中代码段，不能外推为整板帧率。
 
 ## 3A · 命中与擦除
 
