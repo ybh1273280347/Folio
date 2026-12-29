@@ -733,8 +733,105 @@ fn run_stage_frames() {
     });
 }
 
+fn generate_acceptance_samples(out_dir: &Path) {
+    let samples_dir = out_dir.join("samples");
+    let notes_dir = samples_dir.join("notes");
+    std::fs::create_dir_all(&notes_dir).expect("create samples/notes");
+
+    // 60 Chinese/English Markdown notes + 1 LaTeX + 1 BibTeX
+    for i in 0..60 {
+        let mut body = format!("# 第 {i:02} 章 · 数值优化与知识检索\n\n");
+        let extra = match i % 4 {
+            0 => "## 矩阵分解与谱分析\n\n这里讨论奇异值分解、特征值扰动界与稀疏刚度矩阵预处理。\n\n",
+            1 => "## 栈与队列结构\n\n栈满足后进先出约束，常用于表达式求值、回溯与语法分析。\n\n",
+            2 => "## 凸优化与互补松弛条件\n\n强对偶成立时，最优解满足 KKT 互补松弛条件 $\\lambda_i^* g_i(x^*) = 0$。\n\n",
+            _ => "## 流式算法与索引结构\n\n利用倒排索引、局部块检查点与虚拟化视口裁剪降低大规模交互延迟。\n\n",
+        };
+        body.push_str(extra);
+        for p in 0..6 {
+            let _ = writeln!(
+                body,
+                "第 {p} 段：验收测试正文（文档 {i:02}），用于核对知识库 1-2 字中文检索、增量同步、草稿叠加与回收站恢复流程。\n"
+            );
+        }
+        std::fs::write(notes_dir.join(format!("chapter_{i:02}.md")), body)
+            .expect("write sample md");
+    }
+
+    std::fs::write(
+        notes_dir.join("opt_theory.tex"),
+        "\\section{Duality}\n\\begin{theorem}\nComplementary slackness holds at any primal-dual optimum.\n\\end{theorem}\n",
+    )
+    .expect("write sample tex");
+    std::fs::write(
+        notes_dir.join("refs.bib"),
+        "@article{boyd2004,\n  title={Convex Optimization},\n  author={Boyd, Stephen and Vandenberghe, Lieven}\n}\n",
+    )
+    .expect("write sample bib");
+
+    // Pre-build a v2 RAG index over all generated files so KB search works immediately on launch.
+    let db_path = RagStore::project_path(&samples_dir);
+    let mut store = RagStore::open(&db_path, "qwen3-embed-0.6b", 64).expect("open sample rag db");
+    let mut batch = store.begin_batch().expect("sample batch");
+    for i in 0..60 {
+        let rel = format!("notes/chapter_{i:02}.md");
+        let text = std::fs::read_to_string(samples_dir.join(&rel)).expect("read sample md");
+        let extracted = chunk_text_document(&rel, "md", &text);
+        let hash = format!("sample_md_hash_{i:04}");
+        batch
+            .upsert_document_meta(
+                &rel,
+                "md",
+                &hash,
+                1_700_000_000 + i as i64,
+                text.len() as i64,
+                "indexed",
+                Some(extracted.byte_len),
+                Some(extracted.parse_tier),
+                None,
+                Some(&extracted.chunks),
+            )
+            .expect("upsert sample md");
+    }
+    for (rel, kind, hash) in [
+        ("notes/opt_theory.tex", "tex", "sample_tex_hash_0001"),
+        ("notes/refs.bib", "bib", "sample_bib_hash_0001"),
+    ] {
+        let text = std::fs::read_to_string(samples_dir.join(rel)).expect("read sample file");
+        let extracted = chunk_text_document(rel, kind, &text);
+        batch
+            .upsert_document_meta(
+                rel,
+                kind,
+                hash,
+                1_700_000_999,
+                text.len() as i64,
+                "indexed",
+                Some(extracted.byte_len),
+                Some(extracted.parse_tier),
+                None,
+                Some(&extracted.chunks),
+            )
+            .expect("upsert sample extra");
+    }
+    batch.commit().expect("commit sample batch");
+    println!(
+        "generated Phase 4 acceptance samples at {} ({} indexed files)",
+        samples_dir.display(),
+        store.stats().expect("stats").indexed_files
+    );
+}
+
 fn main() {
     let stage = std::env::args().nth(1).unwrap_or_default();
+    if stage == "samples" {
+        let target = std::env::args()
+            .nth(2)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("target/phase4-acceptance"));
+        generate_acceptance_samples(&target);
+        return;
+    }
     if stage == "frames" {
         run_stage_frames();
         return;
