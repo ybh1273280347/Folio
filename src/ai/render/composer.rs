@@ -198,6 +198,8 @@ impl ChatPane {
                         card.child(
                             div()
                                 .id("ai-folded-prompt")
+                                .relative()
+                                .group("ai-folded-prompt")
                                 .folio_tooltip("ai-composer", crate::i18n::ai::PASTED_TEXT.get())
                                 .w_full()
                                 .max_w(px(240.))
@@ -235,6 +237,32 @@ impl ChatPane {
                                                 .child(div().underline().child(crate::i18n::ai::SHOW_IN_INPUT.get()))
                                                 .child(crate::ui::icon(IconName::ChevronRight).size(px(12.))),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .id("ai-remove-folded-prompt")
+                                        .absolute()
+                                        .top(px(-5.))
+                                        .right(px(-5.))
+                                        .size(px(16.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(gpui_kit::rgb(0x686868))
+                                        .text_color(gpui_kit::rgb(0xffffff))
+                                        .opacity(0.)
+                                        .group_hover("ai-folded-prompt", |s| s.opacity(1.))
+                                        .hover(|s| s.opacity(1.).bg(gpui_kit::rgb(0x484848)))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(|pane, _, window, cx| {
+                                            cx.stop_propagation();
+                                            pane.prompt_display = composer::PromptDisplay::Auto;
+                                            pane.input.update(cx, |input, cx| input.focus(window, cx));
+                                            cx.notify();
+                                        }))
+                                        .child(crate::ui::icon(IconName::Close).size(px(10.))),
                                 ),
                         )
                     })
