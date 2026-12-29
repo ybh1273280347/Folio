@@ -3,10 +3,12 @@
 
 mod controls;
 mod geometry;
+mod labels;
 mod render;
+use labels::GraphLabelCache;
 
 use geometry::{
-    Camera, EdgeScreenCurve, GraphDotGridCache, GraphLabelCache, compute_edge_screen_curve,
+    Camera, EdgeScreenCurve, GraphDotGridCache, compute_edge_screen_curve,
     edge_coarse_hit_possible, fnv_hash, mix_color, point_to_cubic_bezier_dist_sq,
     segment_intersects_rect, with_alpha,
 };
