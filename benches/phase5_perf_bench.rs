@@ -355,16 +355,24 @@ fn run_stage_b() {
         pan_y: 360.0,
         zoom: 1.1,
     };
-    measure("5b_edge_hit_test_3000", 50, |i| {
+    let mut layout = GraphSimulation::new(&snap, &visible, GraphColorMode::Folder);
+    let initial = layout.positions.clone();
+    layout.warmup_steps(&snap, &visible, GraphColorMode::Folder, folio_graph::DEFAULT_WARMUP_STEPS);
+    let fixed = (0..snap.nodes.len())
+        .map(|i| ((i % 40) as f32 * 32. - 624., (i / 40) as f32 * 32. - 384.))
+        .collect::<Vec<_>>();
+    let hit = |positions: &[(f32, f32)], i: usize, coarse: bool| {
         let cursor = point(px(120.0 + (i as f32 * 13.0) % 660.0), px(90.0 + (i as f32 * 19.0) % 540.0));
         let mut best: Option<(usize, f32)> = None;
+        let mut candidates = 0;
         for &ei in &visible.visible_edges {
             let edge = &snap.edges[ei];
-            let p0 = sim.positions[edge.source];
-            let p1 = sim.positions[edge.target];
-            if !graph_geometry::edge_coarse_hit_possible(cursor, p0, p1, &camera, bounds, 7.5) {
+            let p0 = positions[edge.source];
+            let p1 = positions[edge.target];
+            if coarse && !graph_geometry::edge_coarse_hit_possible(cursor, p0, p1, &camera, bounds, 7.5) {
                 continue;
             }
+            candidates += 1;
             let bidir = visible.directed_pairs.contains(&(edge.target, edge.source));
             let Some(curve) = graph_geometry::compute_edge_screen_curve(p0, p1, bidir, &camera, bounds) else {
                 continue;
@@ -375,7 +383,25 @@ fn run_stage_b() {
                 best = Some((ei, dist_sq));
             }
         }
-        best.map(|(ei, _)| ei)
+        (best.map(|(ei, _)| ei), candidates)
+    };
+    for (label, positions) in [
+        ("step30", &sim.positions), ("fixed", &fixed), ("initial", &initial),
+        ("warm48", &layout.positions),
+    ] {
+        let mut hits = 0;
+        let mut candidates = 0;
+        measure(&format!("5b_edge_{label}"), 50, |i| {
+            let (edge, count) = hit(positions, i, true);
+            hits += usize::from(edge.is_some());
+            candidates += count;
+            edge
+        });
+        println!("{label} edges={} candidates={candidates} hits={hits}", visible.visible_edges.len());
+    }
+    let expected = (0..50).map(|i| hit(&fixed, i, true).0).collect::<Vec<_>>();
+    measure("5b_edge_fixed_without_coarse", 50, |i| {
+        assert_eq!(hit(&fixed, i, false).0, expected[i]);
     });
 }
 

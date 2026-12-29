@@ -1,6 +1,6 @@
-//! Element-level geometry and text shaping caches keyed by 64-bit FNV-1a fingerprints.
+//! Element-level geometry and text shaping caches keyed by in-process fingerprints.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, hash::{DefaultHasher, Hasher}, sync::Arc};
 
 use gpui::Pixels;
 use uuid::Uuid;
@@ -9,25 +9,16 @@ use crate::camera::Camera;
 use crate::render::rough::{WorldGeom, ReadyPath, paint_colored};
 use crate::scene::{Element, ElementId, ElementKind, LineType, TextAlign, WPoint};
 
-struct Fnv(u64);
+#[derive(Default)]
+struct Fingerprint(DefaultHasher);
 
-impl Fnv {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    fn new() -> Self {
-        Fnv(Self::OFFSET)
-    }
-
+impl Fingerprint {
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(Self::PRIME);
-        }
+        self.0.write(bytes);
     }
 
     fn write_u64(&mut self, v: u64) {
-        self.write(&v.to_le_bytes());
+        self.0.write_u64(v);
     }
 
     fn write_f64(&mut self, v: f64) {
@@ -64,7 +55,7 @@ impl Fnv {
     }
 }
 
-fn hash_points(h: &mut Fnv, points: &[WPoint]) {
+fn hash_points(h: &mut Fingerprint, points: &[WPoint]) {
     h.write_u64(points.len() as u64);
     for p in points {
         h.write_f64(p.x);
@@ -72,7 +63,7 @@ fn hash_points(h: &mut Fnv, points: &[WPoint]) {
     }
 }
 
-fn fingerprint_into(h: &mut Fnv, el: &Element) {
+fn fingerprint_into(h: &mut Fingerprint, el: &Element) {
     h.write(el.id.as_bytes());
     h.write_u64(el.seed);
     for v in [el.bounds.w, el.bounds.h] {
@@ -219,9 +210,9 @@ fn fingerprint_into(h: &mut Fnv, el: &Element) {
 }
 
 pub fn fingerprint(el: &Element) -> u64 {
-    let mut h = Fnv::new();
+    let mut h = Fingerprint::default();
     fingerprint_into(&mut h, el);
-    h.0
+    h.0.finish()
 }
 
 fn text_fingerprint(
@@ -232,20 +223,21 @@ fn text_fingerprint(
     wrap_width_world: Option<f64>,
     color: gpui::Hsla,
     camera: &Camera,
-) -> u64 {
-    let mut h = Fnv::new();
+) -> (u64, u64) {
+    let mut h = Fingerprint::default();
     h.write_str(text);
     h.write_f64(font_size_world);
     h.write_str(font_family);
     h.write_str(&font_cfg.ui_font);
     h.write_str(&font_cfg.cjk_fallback);
     h.write_opt_f64(wrap_width_world);
+    let layout = h.0.finish();
     h.write_f64(f64::from(color.h));
     h.write_f64(f64::from(color.s));
     h.write_f64(f64::from(color.l));
     h.write_f64(f64::from(color.a));
     h.write_f64(camera.zoom);
-    h.0
+    (layout, h.0.finish())
 }
 
 const MAX_ENTRIES: usize = 8192;
@@ -327,7 +319,9 @@ impl RenderCache {
     }
 }
 
+#[derive(Clone)]
 pub struct ShapedText {
+    pub first_line: usize,
     pub lines: Arc<Vec<super::ShapedTextLine>>,
     pub line_height: Pixels,
 }
@@ -359,7 +353,8 @@ fn painted_ribbon_tracks_translation_camera_and_changed_tip() {
 
 #[derive(Default)]
 pub struct TextCache {
-    entries: RefCell<HashMap<u64, ShapedText>>,
+    entries: RefCell<HashMap<(u64, std::ops::Range<usize>), ShapedText>>,
+    breaks: RefCell<HashMap<u64, super::LineBreaks>>,
 }
 
 impl TextCache {
@@ -369,6 +364,7 @@ impl TextCache {
 
     pub fn clear(&self) {
         self.entries.borrow_mut().clear();
+        self.breaks.borrow_mut().clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,7 +379,26 @@ impl TextCache {
         camera: &Camera,
         window: &gpui::Window,
     ) -> ShapedText {
-        let fp = text_fingerprint(
+        self.shaped_in_view(text, font_size_world, font_family, font_cfg, wrap_width_world,
+            color, camera, window, None)
+    }
+
+    /// Vertical clip is relative to the text origin in logical pixels. Editors
+    /// request all rows so selection and caret math keep full document indices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shaped_in_view(
+        &self,
+        text: &str,
+        font_size_world: f64,
+        font_family: &str,
+        font_cfg: &super::CanvasFontConfig,
+        wrap_width_world: Option<f64>,
+        color: gpui::Hsla,
+        camera: &Camera,
+        window: &gpui::Window,
+        clip: Option<std::ops::Range<Pixels>>,
+    ) -> ShapedText {
+        let (layout, fp) = text_fingerprint(
             text,
             font_size_world,
             font_family,
@@ -392,13 +407,26 @@ impl TextCache {
             color,
             camera,
         );
-        if let Some(hit) = self.entries.borrow().get(&fp) {
-            return ShapedText {
-                lines: hit.lines.clone(),
-                line_height: hit.line_height,
-            };
+        let mut breaks = self.breaks.borrow_mut();
+        if breaks.len() >= MAX_ENTRIES && !breaks.contains_key(&layout) {
+            breaks.clear();
         }
-        let (lines, line_height) = super::shape_text(
+        let breaks = breaks.entry(layout).or_default();
+        // Include one extra row for glyph overhang, then align to groups of
+        // eight so a small pan doesn't invalidate all visible lines.
+        let rows = clip.map_or(0..usize::MAX, |clip| {
+            let height = super::screen_font_size(camera, font_size_world) * crate::scene::LINE_HEIGHT as f32;
+            let start = ((clip.start / height - 1.) / 8.).floor() * 8.;
+            let end = ((clip.end / height + 1.) / 8.).ceil() * 8.;
+            start as usize..end as usize
+        });
+        let key = |count: usize| (fp, rows.start.min(count)..rows.end.min(count));
+        if let Some(ranges) = breaks.get()
+            && let Some(hit) = self.entries.borrow().get(&key(ranges.len()))
+        {
+            return hit.clone();
+        }
+        let (lines, line_height) = super::shape_with_breaks(
             text,
             font_size_world,
             camera,
@@ -407,8 +435,12 @@ impl TextCache {
             font_family,
             font_cfg,
             window,
+            breaks,
+            rows.clone(),
         );
+        let key = key(breaks.get().unwrap().len());
         let shaped = ShapedText {
+            first_line: key.1.start,
             lines: Arc::new(lines),
             line_height,
         };
@@ -416,13 +448,7 @@ impl TextCache {
         if entries.len() >= MAX_ENTRIES {
             entries.clear();
         }
-        entries.insert(
-            fp,
-            ShapedText {
-                lines: shaped.lines.clone(),
-                line_height: shaped.line_height,
-            },
-        );
+        entries.insert(key, shaped.clone());
         shaped
     }
 }

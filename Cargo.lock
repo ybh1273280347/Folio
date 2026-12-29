@@ -2605,6 +2605,7 @@ dependencies = [
  "krilla",
  "krilla-svg",
  "kurbo 0.11.3",
+ "lyon_path",
  "raw-window-handle",
  "ropey 1.6.1",
  "rough_piet",

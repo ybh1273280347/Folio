@@ -228,7 +228,11 @@ impl CanvasPane {
                     let eff_op = (el.style.opacity * opacity_scale).clamp(0.0, 1.0);
                     let color = color_u32(stroke, eff_op);
                     let bg = el.style.background.map(|c| color_u32(c, eff_op));
-                    let shaped = self.text_cache.shaped(
+                    let screen_origin = self
+                        .camera
+                        .world_to_screen(WPoint::new(el.bounds.x, el.bounds.y), origin);
+                    let top = viewport.origin.y - screen_origin.y;
+                    let shaped = self.text_cache.shaped_in_view(
                         text,
                         *font_size,
                         el.font_family(),
@@ -237,10 +241,8 @@ impl CanvasPane {
                         color,
                         &self.camera,
                         window,
+                        Some(top..top + viewport.size.height),
                     );
-                    let screen_origin = self
-                        .camera
-                        .world_to_screen(WPoint::new(el.bounds.x, el.bounds.y), origin);
                     let screen_bounds = Bounds {
                         origin: screen_origin,
                         size: size(
@@ -253,7 +255,7 @@ impl CanvasPane {
                     items.push(BoardItem::Text(TextPaintItem {
                         lines: shaped.lines,
                         line_offsets: offsets,
-                        origin: screen_origin,
+                        origin: point(screen_origin.x, screen_origin.y + shaped.line_height * shaped.first_line as f32),
                         line_height: shaped.line_height,
                         bounds: screen_bounds,
                         background: bg,

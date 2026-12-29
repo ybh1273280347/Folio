@@ -154,7 +154,32 @@ pub fn shape_text(
     font_cfg: &CanvasFontConfig,
     window: &Window,
 ) -> (Vec<ShapedTextLine>, Pixels) {
-    let font_size = camera.scale(font_size_world).max(px(1.0));
+    shape_with_breaks(
+        text, font_size_world, camera, color, wrap_width_world, font_family, font_cfg,
+        window, &Default::default(), 0..usize::MAX,
+    )
+}
+
+type LineBreaks = std::cell::OnceCell<Vec<std::ops::Range<usize>>>;
+
+fn screen_font_size(camera: &Camera, world: f64) -> Pixels {
+    camera.scale(world).max(px(1.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_with_breaks(
+    text: &str,
+    font_size_world: f64,
+    camera: &Camera,
+    color: Hsla,
+    wrap_width_world: Option<f64>,
+    font_family: &str,
+    font_cfg: &CanvasFontConfig,
+    window: &Window,
+    breaks: &LineBreaks,
+    rows: std::ops::Range<usize>,
+) -> (Vec<ShapedTextLine>, Pixels) {
+    let font_size = screen_font_size(camera, font_size_world);
     let line_height = font_size * LINE_HEIGHT as f32;
     let wrap_px = wrap_width_world.map(|w| px(w as f32).max(px(1.0)));
     let font = canvas_font_with(font_family, font_cfg);
@@ -185,42 +210,26 @@ pub fn shape_text(
         }
     };
 
-    let mut lines = Vec::new();
-    let mut offset = 0usize;
-    for raw in text.split('\n') {
-        let segments = wrap_segment(raw, wrap_px, &|s| shape_one(s, px(font_size_world as f32).max(px(1.))));
-        for seg in segments {
-            let shaped = shape_one(seg, font_size);
-            let width = shaped.width;
-            lines.push(ShapedTextLine {
-                line: shaped,
-                byte_range: offset..offset + seg.len(),
-                width,
-            });
-            offset += seg.len();
+    // Only the world font and width determine line breaks. Shape each visible
+    // line at the exact screen size so caret positions follow fractional zoom.
+    let ranges = breaks.get_or_init(|| {
+        let world_size = px(font_size_world as f32).max(px(1.));
+        let mut ranges = Vec::new();
+        let mut offset = 0;
+        for raw in text.split('\n') {
+            for seg in wrap_segment(raw, wrap_px, &|s| shape_one(s, world_size)) {
+                ranges.push(offset..offset + seg.len());
+                offset += seg.len();
+            }
+            offset += 1;
         }
-        offset += 1;
-    }
-    if lines.is_empty() {
-        let shaped = text_system.shape_line(
-            " ".into(),
-            font_size,
-            &[TextRun {
-                len: 1,
-                font,
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
-        lines.push(ShapedTextLine {
-            line: shaped.with_len(0),
-            byte_range: 0..0,
-            width: px(0.0),
-        });
-    }
+        ranges
+    });
+    let visible = &ranges[rows.start.min(ranges.len())..rows.end.min(ranges.len())];
+    let lines = visible.iter().map(|range| {
+        let line = shape_one(&text[range.clone()], font_size);
+        ShapedTextLine { width: line.width, line, byte_range: range.clone() }
+    }).collect();
     (lines, line_height)
 }
 

@@ -218,7 +218,7 @@ fn run_stage_a(db_path: &Path, store: &mut RagStore, live_paths: &[String]) {
 
     // Measure orphan pruning when 10 documents' hashes are replaced and old vectors purged.
     let live_set: HashSet<String> = live_paths.iter().cloned().collect();
-    measure("4a_prune_orphans_10docs", 3, |round| {
+    let mut replace_and_prune = |round| {
         for idx in 0..10 {
             let rel_path = &live_paths[idx];
             let new_hash = format!("replaced_hash_{round}_{idx}");
@@ -245,7 +245,11 @@ fn run_stage_a(db_path: &Path, store: &mut RagStore, live_paths: &[String]) {
                 .expect("replace doc");
         }
         store.deactivate_missing(&live_set).expect("prune")
-    });
+    };
+    // Only the initial documents have 20 embedded chunks each. Replacements have
+    // one unembedded chunk, so subsequent rounds do not repeat vector deletion.
+    measure("4a_replace_200_embedded_chunks", 1, |_| replace_and_prune(0));
+    measure("4a_replace_10_pending_chunks", 20, |i| replace_and_prune(i + 1));
 
     // Measure upserting 200 documents into a fresh DB using 64-doc write batches (matching sync_project).
     measure("4a_upsert_200_docs", 3, |round| {
@@ -409,7 +413,8 @@ fn run_stage_b(db_path: &Path, query_vec: &[f32]) {
             );
         }
     }
-    measure("4b_chunk_100kb_md", 5, |_| {
+    measure("4b_first_encode", 1, |_| folio_inference::encode("矩阵"));
+    measure("4b_chunk_100kb_md_warm", 20, |_| {
         chunk_text_document("notes/long.md", "md", &long_md)
             .chunks
             .len()

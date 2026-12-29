@@ -112,6 +112,11 @@ impl DocumentBuffer {
         current
     }
 
+    pub(super) fn saved_canvas(&self) -> Arc<CanvasDraft> {
+        let BufferContent::Canvas(canvas) = &self.content else { unreachable!() };
+        canvas.saved.clone()
+    }
+
     pub(super) fn set_canvas(&mut self, next: Arc<CanvasDraft>, prepare: gpui_kit::Task<()>) {
         let BufferContent::Canvas(canvas) = &mut self.content else { unreachable!() };
         // Original v2 files can have noncanonical whitespace. Only an undo to the

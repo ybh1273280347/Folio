@@ -731,14 +731,19 @@ pub fn paint_colored(
 
 pub fn paint_outline(points: impl Iterator<Item = WPoint>, camera: &Camera,
     origin: Point<Pixels>, color: Hsla) -> Option<ReadyPath> {
-    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+    // A ribbon is one closed polygon. Reserve its endpoints once and submit
+    // directly through GPUI's lyon builder, without per-point SVG commands.
+    let mut screen = points.map(|p| camera.world_to_screen(p, origin).into());
+    let mut polygon = lyon_path::Path::builder();
+    polygon.reserve(screen.size_hint().0 + 1, 0);
+    polygon.begin(screen.next()?);
+    for point in screen {
+        polygon.line_to(point);
+    }
+    polygon.close();
+    let builder = PathBuilder::from(polygon).with_style(PathStyle::Fill(FillOptions {
         fill_rule: FillRule::NonZero,
     }));
-    for (i, p) in points.enumerate() {
-        let sp = camera.world_to_screen(p, origin);
-        if i == 0 { builder.move_to(sp); } else { builder.line_to(sp); }
-    }
-    builder.close();
     builder.build().ok().map(|path| ReadyPath { path, color: color.into() })
 }
 
