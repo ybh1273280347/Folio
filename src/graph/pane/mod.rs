@@ -619,9 +619,23 @@ impl GraphPane {
             let (min_x, min_y, max_x, max_y) = bounds;
             let cw = (max_x - min_x).max(140.0);
             let ch = (max_y - min_y).max(110.0);
-            let pad = if self.local_mode { 56.0 } else { 96.0 };
-            let zoom = ((vw - pad) / cw)
-                .min((vh - pad) / ch)
+            let mut radius = 0.0f32;
+            let mut outer_width = 0.0f32;
+            for &i in &self.visible.visible_nodes {
+                radius = radius.max(self.node_radius_world(i));
+                let (x, _) = self.sim.positions[i];
+                if (x - min_x).min(max_x - x) < 32. {
+                    let width = self.snapshot.nodes[i].label.chars()
+                        .map(|ch| if ch.is_ascii() { 7. } else { 12. })
+                        .sum::<f32>();
+                    outer_width = outer_width.max(width.min(204.));
+                }
+            }
+            // Reserve screen space for perimeter labels without shrinking narrow sidebars.
+            let pad_x = (outer_width + 24.).min(vw * 0.30);
+            let pad_y = 96.0f32.min(vh * 0.30);
+            let zoom = ((vw - pad_x) / (cw + radius * 2.))
+                .min((vh - pad_y) / (ch + radius * 2.))
                 .clamp(GRAPH_MIN_ZOOM, 1.35);
             let cx_world = (min_x + max_x) * 0.5;
             let cy_world = (min_y + max_y) * 0.5;
