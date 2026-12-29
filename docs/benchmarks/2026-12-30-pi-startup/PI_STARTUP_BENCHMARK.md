@@ -134,6 +134,47 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
 | 启动 → 首轮模拟首字（新建） | 664.47 ms | **627.68 ms** | 630.51 ms | 749.13 ms |
 | 第二个新会话（`create + snapshot`） | 22.19 ms | **17.05 ms** | 19.28 ms | — |
 
+## 阶段 5：预热定量评估（纯阅读 / 首次打开 / 恢复会话）
+
+按 [src/ai/manager.rs](../../../src/ai/manager.rs) 与采样数据（`opt3-bundle-local.json` / `opt4-overlap-warm.json`）：`AiPane::new` 仅初始化空壳（`host: None`），直到用户实际打开 AI 面板触发 `control()` 才调用 `rpc::Host::shared()` 启动 Node 子进程。
+
+| 场景 / 策略 | 新增进程 | 额外 CPU | 额外常驻 RSS | 启动收益与代价评估 |
+|---|---:|---:|---:|---|
+| **从未打开 AI（纯阅读/编辑，当前默认）** | **0** | **0 ms** | **0 MiB** | 符合 [MemoryExperience.md](../../development/MemoryExperience.md)“昂贵资源由实际工作触发”原则 |
+| 若应用启动即拉起 `pi-host`（停在 `host_ready`） | +1 Node | +218–249 ms | +61.0–62.4 MiB | 纯阅读场景新增常驻进程与 ~62 MiB 内存，不推荐 |
+| 若应用启动即拉起并预热 `runtime` | +1 Node | +~560 ms | +105–108 MiB | 纯阅读场景新增 ~108 MiB 内存与半秒 CPU，不推荐 |
+| 已打开 AI 面板，不预热（当前默认） | 1 Node（按需） | `host_ready` 218 ms | `host_ready` 61.0 MiB；首开后 105–119 MiB | 连续直达首聊已降至 **~512–557 ms**（热缓存）/ **~766 ms**（独立空缓存 3 轮中位数），`create_session → snapshot` 约 **277–309 ms**，历史列表 `firstListMs` **31.8 ms** 无争抢 |
+| 已打开 AI 面板，列表后后台预热 `runtime` | 同上 | +~300 ms（若未开会话则浪费） | +~45 MiB（61 → 106 MiB） | 对连续直达首聊和直接恢复会话收益为 **0 ms**；仅当用户在历史列表停留 >200 ms 再点开会话时可把 `firstHistoryOpenMs` 从 ~245 ms 压至 ~50 ms，且单线程编译 `dist/bundle/index.js`（~207 ms）存在争抢列表刷新风险 |
+| **恢复会话**（冷启直开历史 / 宿主内热重开） | 1 Node（按需） | 冷启 780–905 ms；热重开可忽略 | 112–117 MiB | 连续直开历史 `spawn → snapshot` 为 **515.37 ms**（热缓存）/ **664.81 ms**（空缓存）；闲置复用热重开 **0.86–2.19 ms** |
+
+**结论**：当前阶段**不启用**应用启动预拉起或面板内投机性后台预热。实测无预热已将连续直达首聊压至 ~512–557 ms（较基线下降 60%–63%）、RSS 下降 ~43.5 MiB、CPU 下降 ~57%–61%，且纯阅读场景保持 0 额外进程 / CPU / 内存成本。
+
+## 综合脚本复测对比（`pi-host-stream-benchmark.mjs --audit`）
+
+使用新建独立空缓存目录连续运行 3 轮（第 1 轮空缓存、第 2–3 轮复用），原始结果：[audit-after-1.json](audit-after-1.json)、[audit-after-2.json](audit-after-2.json)、[audit-after-3.json](audit-after-3.json)。
+
+| 指标（3 轮中位数） | 首轮报告基线（`9ca813e5`） | 本分支优化后 | 变化 |
+|---|---:|---:|---:|
+| 进程启动 → 空会话返回（`readyMs`） | 292.67 ms | 324.81 ms | +32.14 ms（未动顶层工具导入块） |
+| 首次历史 `snapshot` | 1,080.10 ms | **302.29 ms** | **-72.0% (-777.81 ms)** |
+| 就绪与首次打开逐轮求和 | 1,372.13 ms | **627.09 ms** | **-54.3% (-745.04 ms)** |
+| 首次 / 重复历史列表 | 35.21 / 5.38 ms | 36.75 / 6.28 ms | 持平（无预热争抢） |
+| 热切换（`switchMs[2..]`） | 0.81 ms | 1.16 ms | 持平（~1 ms） |
+| 60 KB 写入参数流量 / 事件数 | 61,401 B / 3 | 61,401 B / 3 | 保持一致 |
+| 文本流首字 / 结束（宿主已初始化） | 88.47 / 106.84 ms | **41.09 / 49.79 ms** | **-53.6% / -53.4%** |
+
+> 注：综合脚本第 1 轮单次空缓存出现偶发系统扫描抖动（`readyMs` 808.3 ms + `firstOpen` 930.7 ms = 1,739.0 ms，第 2/3 轮稳定在 627.1 / 612.5 ms）；独立探针 3 轮各自空缓存中位数见上文（`auditGapFlow` 为 **662.78 ms**，连续 `direct_new` 为 **766.02 ms**，连续 `direct_history` 为 **664.81 ms**）。
+
+## 验证范围与未验证项
+
+- **已验证**：`host.test.mjs`、`batch-tools.test.mjs`、`startup-opt.test.mjs`、`startup-profile.test.mjs`、`partial-log.test.mjs`、`command-policy.test.mjs` 共 43 项定向用例全部通过；`pi-host-startup-benchmark.mjs`（冷/热缓存、本地 `models.json` / 回环 HTTP / 150 ms 模拟远程 RTT）与 `pi-host-stream-benchmark.mjs --audit` 3 轮通过。未修改任何 Rust 源码（`src/` 零改动）。
+- **未验证**：真实外网 Magpie 网关、真实多 MCP 服务（含 OAuth 登录流）、GPUI 桌面端界面交互及正式 Release / `scripts/package.ps1` 打包运行路径。
+- **共享文件变动提示（给并行工具分支 `feat/pi-native-tools`）**：
+  - [pi-host/tools/local/batch/edit.mjs](../../../pi-host/tools/local/batch/edit.mjs) 仅改动顶部 2 行导入改走 `sessions/pi-sdk.mjs`（保持 `withFileMutationQueue` 同源互斥），业务实现未动；
+  - [pi-host/tools/local/python.mjs](../../../pi-host/tools/local/python.mjs) 改为复用 `sessions/pi-sdk.mjs` 的 `createBashToolDefinition` 与 Pi 轻量 `utils/shell.js` / `utils/child-process.js`；
+  - [pi-host/host.mjs](../../../pi-host/host.mjs) 保留全部 `workspaceToolChannels`、`customTools` 与工具工厂静态导入块未重排。
+
+
 
 
 
