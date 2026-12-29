@@ -16,6 +16,15 @@ use pdfc_ops::{
     subset::PageSubsetter,
     OpsError,
 };
+use sha2::{Digest, Sha256};
+
+/// The four standard PDF `/Info` metadata keys synchronized with Folio's `.base` database.
+pub const STANDARD_METADATA_KEYS: [&str; 4] = ["title", "author", "subject", "keywords"];
+
+/// True if `key` is one of the standard PDF `/Info` metadata keys owned by the PDF file itself.
+pub fn is_standard_metadata_key(key: &str) -> bool {
+    STANDARD_METADATA_KEYS.contains(&key)
+}
 
 /// Metadata fields stored in a PDF's `/Info` dictionary (and mirrored to XMP on write).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -478,6 +487,221 @@ pub fn preview_page_range(range_expr: &str, page_count: usize) -> Result<Vec<usi
     Ok(indices.into_iter().map(|i| i + 1).collect())
 }
 
+/// Compute a fine-grained SHA-256 hex fingerprint of a PDF's **page content** (page tree order,
+/// inherited page boxes/rotation/resources, content streams, and reachable page objects),
+/// ignoring `/Info`, XMP `/Metadata`, trailer `/ID`, xref layout, and object numbering.
+///
+/// Falls back to full-file SHA-256 for encrypted, empty, or structurally unreadable PDFs.
+pub fn content_hash_hex(bytes: &[u8]) -> String {
+    if let Some(digest) = canonical_page_content_digest(bytes) {
+        return hex_lower(&digest);
+    }
+    hex_lower(&Sha256::digest(bytes))
+}
+
+/// Compute a SHA-256 hex fingerprint of a PDF's embedded metadata (`/Info` + XMP stream),
+/// independent of page content. Returns `None` if the PDF is encrypted or unreadable.
+pub fn metadata_hash_hex(bytes: &[u8]) -> Option<String> {
+    let (document, _) = open_document(bytes, None).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"folio-pdf-meta-v1\0");
+    let info = metadata::read_info(&document);
+    hasher.update((info.len() as u64).to_le_bytes());
+    for (k, v) in info {
+        hasher.update((k.len() as u64).to_le_bytes());
+        hasher.update(k.as_bytes());
+        hasher.update((v.len() as u64).to_le_bytes());
+        hasher.update(v.as_bytes());
+    }
+    if let Some(xmp) = metadata::read_xmp(&document) {
+        hasher.update(b"XMP");
+        hasher.update((xmp.len() as u64).to_le_bytes());
+        hasher.update(&xmp);
+    }
+    Some(hex_lower(&hasher.finalize()))
+}
+
+fn hex_lower(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn inherited_page_attr<'a>(
+    document: &'a Document<'a>,
+    page_id: ObjectId,
+    key: &[u8],
+) -> Option<&'a Object<'a>> {
+    let mut visited = HashSet::new();
+    let mut current = Some(page_id);
+    while let Some(id) = current {
+        if !visited.insert(id) {
+            break;
+        }
+        let Some(Object::Dictionary(dict)) = document.objects.get(&id) else {
+            break;
+        };
+        if let Ok(val) = dict.get(key) {
+            return Some(val);
+        }
+        current = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    None
+}
+
+fn hash_canonical_object(
+    document: &Document<'_>,
+    object: &Object<'_>,
+    skip_parent: bool,
+    skip_length: bool,
+    seen: &mut HashMap<ObjectId, u32>,
+    hasher: &mut Sha256,
+    depth: usize,
+) {
+    if depth > 64 {
+        hasher.update(b"DEPTH");
+        return;
+    }
+    match object {
+        Object::Null => hasher.update(b"N"),
+        Object::Boolean(v) => hasher.update(if *v { b"T" } else { b"F" }),
+        Object::Integer(v) => {
+            hasher.update(b"I");
+            hasher.update(v.to_le_bytes());
+        }
+        Object::Real(v) => {
+            hasher.update(b"R");
+            // Normalize -0.0 and tiny formatting differences to IEEE bits.
+            let norm = if *v == 0.0 { 0.0 } else { *v };
+            hasher.update(norm.to_bits().to_le_bytes());
+        }
+        Object::Name(name) => {
+            hasher.update(b"M");
+            hasher.update((name.len() as u64).to_le_bytes());
+            hasher.update(name);
+        }
+        Object::String(bytes, _) => {
+            hasher.update(b"S");
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        Object::Array(items) => {
+            hasher.update(b"A");
+            hasher.update((items.len() as u64).to_le_bytes());
+            for item in items {
+                hash_canonical_object(document, item, false, false, seen, hasher, depth + 1);
+            }
+        }
+        Object::Dictionary(dict) => {
+            hash_canonical_dict(document, dict, skip_parent, skip_length, seen, hasher, depth + 1);
+        }
+        Object::Stream(stream) => {
+            hasher.update(b"X");
+            hash_canonical_dict(document, &stream.dict, false, true, seen, hasher, depth + 1);
+            hasher.update((stream.content.len() as u64).to_le_bytes());
+            hasher.update(stream.content.as_ref());
+        }
+        Object::Reference(id) => {
+            if let Some(&canon) = seen.get(id) {
+                hasher.update(b"P");
+                hasher.update(canon.to_le_bytes());
+            } else if let Ok(target) = document.get_object(*id) {
+                let canon = seen.len() as u32;
+                seen.insert(*id, canon);
+                hasher.update(b"D");
+                hasher.update(canon.to_le_bytes());
+                hash_canonical_object(document, target, false, false, seen, hasher, depth + 1);
+            } else {
+                hasher.update(b"U");
+            }
+        }
+    }
+}
+
+fn hash_canonical_dict(
+    document: &Document<'_>,
+    dict: &Dictionary<'_>,
+    skip_parent: bool,
+    skip_length: bool,
+    seen: &mut HashMap<ObjectId, u32>,
+    hasher: &mut Sha256,
+    depth: usize,
+) {
+    let mut entries: Vec<(&[u8], &Object<'_>)> = dict
+        .iter()
+        .filter(|(k, _)| {
+            if skip_parent && *k == b"Parent" {
+                return false;
+            }
+            if skip_length && *k == b"Length" {
+                return false;
+            }
+            // Skip page-level metadata streams if present so metadata edits stay invariant.
+            if skip_parent && *k == b"Metadata" {
+                return false;
+            }
+            true
+        })
+        .collect();
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    hasher.update(b"K");
+    hasher.update((entries.len() as u64).to_le_bytes());
+    for (key, value) in entries {
+        hasher.update((key.len() as u64).to_le_bytes());
+        hasher.update(key);
+        hash_canonical_object(document, value, false, false, seen, hasher, depth + 1);
+    }
+}
+
+fn canonical_page_content_digest(bytes: &[u8]) -> Option<[u8; 32]> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let document = Document::load(bytes).ok()?;
+    if document.is_encrypted() {
+        return None;
+    }
+    let page_ids = document.page_ids();
+    if page_ids.is_empty() {
+        return None;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"folio-pdf-content-v1\0");
+    hasher.update((page_ids.len() as u64).to_le_bytes());
+    let mut seen: HashMap<ObjectId, u32> = HashMap::new();
+
+    for &page_id in &page_ids {
+        // Pre-register every page ID so cross-page references stay canonical & cycle-safe.
+        let canon = seen.len() as u32;
+        seen.insert(page_id, canon);
+    }
+
+    for &page_id in &page_ids {
+        hasher.update(b"PAGE");
+        // Explicitly hash effective inheritable attributes so materializing them keeps hash stable.
+        for attr in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"Resources"] {
+            hasher.update(attr);
+            if let Some(val) = inherited_page_attr(&document, page_id, attr) {
+                hasher.update(b"1");
+                hash_canonical_object(&document, val, false, false, &mut seen, &mut hasher, 0);
+            } else {
+                hasher.update(b"0");
+            }
+        }
+        if let Ok(page_obj) = document.get_object(page_id) {
+            hash_canonical_object(&document, page_obj, true, false, &mut seen, &mut hasher, 0);
+        }
+    }
+
+    let out: [u8; 32] = hasher.finalize().into();
+    Some(out)
+}
+
 /// Deduplicate and keep a stable map of page numbers -> 0-based subset positions.
 /// Helper for OCR subset extraction (Stage 2).
 pub fn build_subset_page_map(one_based_pages: &[usize]) -> HashMap<usize, usize> {
@@ -646,5 +870,53 @@ mod tests {
             rotate_pages(&raw, None, None, 45),
             Err(OpsFailure::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn content_hash_is_invariant_across_metadata_edits_but_changes_on_page_edits() {
+        let raw = make_sample_pdf(3, Some("Original"));
+        let h_raw = content_hash_hex(&raw);
+        let m_raw = metadata_hash_hex(&raw).unwrap();
+
+        let meta_edited = update_metadata(
+            &raw,
+            None,
+            &PdfMetadata {
+                title: "修改后的中文标题".to_owned(),
+                author: "新作者".to_owned(),
+                subject: "主题".to_owned(),
+                keywords: "k1, k2".to_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(raw, meta_edited);
+        assert_eq!(content_hash_hex(&meta_edited), h_raw);
+        assert_ne!(metadata_hash_hex(&meta_edited).unwrap(), m_raw);
+
+        // Real-world PDF-1.3 classic xref fixture rewritten into PDF-1.5 ObjStm with metadata.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/annotations.pdf");
+        if let Ok(orig_bytes) = std::fs::read(&fixture) {
+            let orig_h = content_hash_hex(&orig_bytes);
+            let edited = update_metadata(
+                &orig_bytes,
+                None,
+                &PdfMetadata {
+                    title: "Fixture Updated".to_owned(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(content_hash_hex(&edited), orig_h);
+        }
+
+        // Page-level structural edits MUST change the content hash.
+        let rotated = rotate_pages(&raw, None, Some("1"), 90).unwrap();
+        assert_ne!(content_hash_hex(&rotated), h_raw);
+        let deleted = delete_pages(&raw, None, "3").unwrap();
+        assert_ne!(content_hash_hex(&deleted), h_raw);
+        let reordered = reorder_pages(&raw, None, "3,2,1").unwrap();
+        assert_ne!(content_hash_hex(&reordered), h_raw);
     }
 }

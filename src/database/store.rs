@@ -355,7 +355,8 @@ pub(crate) fn scan_workspace<S: AsRef<str>>(
             };
             if let Some(overrides) = custom_props.remove(&rel) {
                 for (k, v) in overrides {
-                    if !v.is_empty() {
+                    // Standard PDF `/Info` keys are owned exclusively by the PDF file itself.
+                    if !v.is_empty() && !folio_pdf::ops::is_standard_metadata_key(&k) {
                         merged.insert(k, v);
                     }
                 }
@@ -546,7 +547,10 @@ pub(crate) fn scan_single_file(
                     }
                     let val: CellValue = serde_json::from_str(&value_json)
                         .map_err(|e| format!("{rel} / {prop_key}: {e}"))?;
-                    if !val.is_empty() {
+                    if !val.is_empty()
+                        && !(file.kind == FileKind::Pdf
+                            && folio_pdf::ops::is_standard_metadata_key(&prop_key))
+                    {
                         map.insert(prop_key, val);
                     }
                 }
@@ -1102,8 +1106,17 @@ mod tests {
             Some(&CellValue::Text("王五".into()))
         );
 
-        // User edit in `.base` overrides auto-read PDF metadata without modifying the PDF.
-        set_non_md_properties(&db, "paper.pdf", &[("author", CellValue::Text("手工作者".into()))]).unwrap();
+        // Custom non-standard columns persist in SQLite alongside PDF `/Info` metadata,
+        // while stale custom rows for standard PDF metadata keys never shadow the PDF file.
+        set_non_md_properties(
+            &db,
+            "paper.pdf",
+            &[
+                ("status", CellValue::Text("精读".into())),
+                ("author", CellValue::Text("不应覆盖PDF本体".into())),
+            ],
+        )
+        .unwrap();
         let single = scan_single_file(root, &db, &files[0], None, &tags, Some(0)).unwrap();
         assert_eq!(
             single.properties.get("title"),
@@ -1111,7 +1124,11 @@ mod tests {
         );
         assert_eq!(
             single.properties.get("author"),
-            Some(&CellValue::Text("手工作者".into()))
+            Some(&CellValue::Text("王五".into()))
+        );
+        assert_eq!(
+            single.properties.get("status"),
+            Some(&CellValue::Text("精读".into()))
         );
     }
 }

@@ -537,6 +537,8 @@ pub const PDF_LOCKED_HINT: BiText = BiText::new(
     "This PDF is encrypted. Enter its password to inspect or process it.",
 );
 pub const PDF_SAVE_COPY: BiText = BiText::new("生成副本", "Save Copy");
+pub const PDF_SAVE_IN_PLACE: BiText = BiText::new("保存", "Save");
+pub const PDF_META_SAVED_IN_PLACE: BiText = BiText::new("已更新 PDF 元数据", "PDF metadata updated");
 pub const PDF_RUNNING: BiText = BiText::new("处理中…", "Processing…");
 pub const PDF_ADD_FILES: BiText = BiText::new("添加 PDF…", "Add PDFs…");
 pub const PDF_SPLIT_TAB_EXTRACT: BiText = BiText::new("抽取指定页", "Extract");

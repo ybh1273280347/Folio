@@ -157,13 +157,17 @@ pub(super) fn unique_pdf_output_path(dir: &Path, raw_name: &str, fallback_stem: 
     Err("无法生成唯一输出文件名".to_owned())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_pdf_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("无效输出目录"))?;
     fs::create_dir_all(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     io::Write::write_all(&mut staged, bytes)?;
     staged.persist(path).map_err(|err| err.error)?;
     Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_pdf_atomic(path, bytes)
 }
 
 impl Workspace {
@@ -326,7 +330,7 @@ impl Workspace {
             .detach();
     }
 
-    fn execute_pdf_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn execute_pdf_tool(&mut self, in_place: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.pdf_tools.session.as_mut() else {
             return;
         };
@@ -416,12 +420,21 @@ impl Workspace {
 
         let job = match kind {
             PdfToolKind::Metadata => {
-                let dest = match unique_pdf_output_path(&output_dir, &out_name, &format!("{source_stem}-meta")) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        session.error = Some(e);
+                let dest = if in_place {
+                    if session.info.as_ref().is_some_and(|i| i.encrypted) {
+                        session.error = Some("加密 PDF 仅支持另存为副本，不能原地覆写".to_owned());
                         cx.notify();
                         return;
+                    }
+                    source.clone()
+                } else {
+                    match unique_pdf_output_path(&output_dir, &out_name, &format!("{source_stem}-meta")) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            session.error = Some(e);
+                            cx.notify();
+                            return;
+                        }
                     }
                 };
                 Job::Metadata {
@@ -722,7 +735,10 @@ impl Workspace {
                     Ok(paths) => {
                         app.pdf_tools.open = false;
                         let _ = app.refresh_files(window, cx);
-                        if paths.len() == 1 {
+                        if in_place && paths.len() == 1 {
+                            app.mark_database_dirty(cx);
+                            app.report(m::PDF_META_SAVED_IN_PLACE.get(), cx);
+                        } else if paths.len() == 1 {
                             let dest = &paths[0];
                             let file_name = dest
                                 .file_name()
@@ -1401,6 +1417,9 @@ impl Workspace {
 
         let primary_disabled = busy
             || (locked && kind != PdfToolKind::Security && kind != PdfToolKind::Merge);
+        let can_save_in_place = kind == PdfToolKind::Metadata
+            && !primary_disabled
+            && !session.info.as_ref().is_some_and(|i| i.encrypted);
 
         let card = div()
             .w(px(468.))
@@ -1450,15 +1469,40 @@ impl Workspace {
                                 }))
                             }),
                     )
-                    .child(
-                        crate::ui::button_primary("apply-pdf-tools", primary_label)
-                            .when(primary_disabled, |btn| btn.opacity(0.5))
-                            .when(open && !primary_disabled, |btn| {
+                    .when(kind == PdfToolKind::Metadata, |row| {
+                        row.child(
+                            crate::ui::button_secondary("save-copy-pdf-tools", m::PDF_SAVE_COPY.get())
+                                .when(primary_disabled, |btn| btn.opacity(0.5))
+                                .when(open && !primary_disabled, |btn| {
+                                    btn.on_click(cx.listener(|app, _, window, cx| {
+                                        app.execute_pdf_tool(false, window, cx);
+                                    }))
+                                }),
+                        )
+                        .child(
+                            crate::ui::button_primary(
+                                "apply-pdf-tools",
+                                if busy { m::PDF_RUNNING.get() } else { m::PDF_SAVE_IN_PLACE.get() },
+                            )
+                            .when(!can_save_in_place, |btn| btn.opacity(0.5))
+                            .when(open && can_save_in_place, |btn| {
                                 btn.on_click(cx.listener(|app, _, window, cx| {
-                                    app.execute_pdf_tool(window, cx);
+                                    app.execute_pdf_tool(true, window, cx);
                                 }))
                             }),
-                    ),
+                        )
+                    })
+                    .when(kind != PdfToolKind::Metadata, |row| {
+                        row.child(
+                            crate::ui::button_primary("apply-pdf-tools", primary_label)
+                                .when(primary_disabled, |btn| btn.opacity(0.5))
+                                .when(open && !primary_disabled, |btn| {
+                                    btn.on_click(cx.listener(|app, _, window, cx| {
+                                        app.execute_pdf_tool(false, window, cx);
+                                    }))
+                                }),
+                        )
+                    }),
             );
 
         Some(

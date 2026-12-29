@@ -2745,6 +2745,7 @@ dependencies = [
  "log",
  "pdfc-core",
  "pdfc-ops",
+ "sha2 0.11.1",
 ]
 
 [[package]]
