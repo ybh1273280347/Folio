@@ -38,6 +38,7 @@ impl TranscriptHeightIndex {
         self.measured_width = 0.0;
     }
 
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.heights.len()
     }

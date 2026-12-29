@@ -328,6 +328,7 @@ fn common_char_prefix_bytes(a: &str, b: &str) -> usize {
 /// incomplete trailing blocks (opening/partial-closing fences, unclosed math,
 /// incomplete table headers/separators/rows) so streamed text renders cleanly
 /// without layout jitter while preserving prefix-monotonic incremental parsing.
+#[allow(dead_code)]
 pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     close_streaming_markdown_with_checkpoint(input).0
 }
@@ -1430,6 +1431,48 @@ mod tests {
             };
             assert_eq!(actual.as_ref(), expected.as_str(), "mismatch at byte {cut}");
         }
+
+        // Also verify `StreamingMath::push_str` and `StreamingMath::update` directly across
+        // callouts, display math, fenced code, and synthetic bold tails.
+        let direct_doc = concat!(
+            "# 推导\n\n",
+            "引入 `alpha` 和行内公式 \\(x^2 + y^2 = 1\\)。\n\n",
+            "\\[\n\\mathcal{L}(x, \\lambda) = f(x) + \\lambda g(x)\n\\]\n\n",
+            "```tex\n\\[literal code\\]\n```\n\n",
+            "> [!NOTE]\n> $$a + b$$\n> 注释完成。\n\n",
+            "最后一段包含 **正在流式输出的粗体中文和公式 \\(z = 0\\)** 与结尾。\n",
+        );
+        let mut sm = markdown_editor::StreamingMath::default();
+        let mut prev = 0;
+        for (idx, ch) in direct_doc.char_indices() {
+            let next = idx + ch.len_utf8();
+            sm.push_str(&direct_doc[prev..next]);
+            prev = next;
+            assert_eq!(
+                sm.normalized().as_ref(),
+                markdown_editor::normalize_math(&direct_doc[..next]).as_str(),
+                "StreamingMath push_str mismatch at byte {next}"
+            );
+        }
+        let bold_start = direct_doc.rfind("**正在").unwrap();
+        let bold_end = direct_doc.rfind("** 与结尾").unwrap();
+        let mut sm2 = markdown_editor::StreamingMath::from(direct_doc[..bold_start + 2].to_owned());
+        let _ = sm2.normalized();
+        for (rel, ch) in direct_doc[bold_start + 2..bold_end].char_indices() {
+            let end = bold_start + 2 + rel + ch.len_utf8();
+            let synthetic = format!("{}**", &direct_doc[..end]);
+            sm2.update(&synthetic);
+            assert_eq!(
+                sm2.normalized().as_ref(),
+                markdown_editor::normalize_math(&synthetic).as_str(),
+                "StreamingMath update mismatch at byte {end}"
+            );
+        }
+        sm2.update(direct_doc);
+        assert_eq!(
+            sm2.normalized().as_ref(),
+            markdown_editor::normalize_math(direct_doc).as_str()
+        );
     }
 
     #[test]
