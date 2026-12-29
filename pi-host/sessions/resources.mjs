@@ -4,13 +4,26 @@ import {
   createEventBus, createMcpExtension, DefaultResourceLoader, getAgentDir,
   loadProjectContextFiles, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
+import { measureAsync, measureParallel, measureSync, profileEnabled } from './profile.mjs';
 
 // Pi 1.5.2 exposes the ResourceLoader contract, but not these individual loaders at package root.
 const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
-const { loadExtensionFromFactory, loadExtensions } = await import(new URL('./core/extensions/loader.js', sdk));
-const { loadMcpConfig } = await import(new URL('./extensions/mcp/config.js', sdk));
-const { McpOAuthCredentialStore } = await import(new URL('./extensions/mcp/oauth.js', sdk));
-const { FileAuthStorageBackend } = await import(new URL('./core/auth-storage.js', sdk));
+const { loadExtensionFromFactory, loadExtensions } = await measureAsync(
+  'resources_import_extensions_loader',
+  () => import(new URL('./core/extensions/loader.js', sdk)),
+);
+const { loadMcpConfig } = await measureAsync(
+  'resources_import_mcp_config',
+  () => import(new URL('./extensions/mcp/config.js', sdk)),
+);
+const { McpOAuthCredentialStore } = await measureAsync(
+  'resources_import_mcp_oauth',
+  () => import(new URL('./extensions/mcp/oauth.js', sdk)),
+);
+const { FileAuthStorageBackend } = await measureAsync(
+  'resources_import_auth_storage',
+  () => import(new URL('./core/auth-storage.js', sdk)),
+);
 
 export function folioMcp(agentDir) {
   return createMcpExtension({
@@ -30,30 +43,35 @@ export function folioResources({ cwd, agentDir, appendSystemPromptOverride, exte
   let resources, extensions, agentsFiles, system, append;
   return {
     async reload() {
-      resources = new DefaultResourceLoader({ cwd, agentDir, settingsManager: SettingsManager.inMemory() });
+      resources = measureSync('resources_default_loader_ctor',
+        () => new DefaultResourceLoader({ cwd, agentDir, settingsManager: SettingsManager.inMemory() }));
       const metadata = { source: 'local', scope: 'user', origin: 'top-level' };
       const prompts = path.join(contextDir, 'prompts');
-      resources.extendResources({
+      measureSync('resources_extend', () => resources.extendResources({
         skillPaths: [
           { path: path.resolve(import.meta.dirname, '../skills'), metadata },
           { path: path.join(agentDir, 'skills'), metadata },
         ],
         promptPaths: fs.existsSync(prompts) ? [{ path: prompts, metadata }] : [],
+      }));
+      agentsFiles = measureSync('resources_project_context', () => loadProjectContextFiles({ cwd, agentDir: contextDir }));
+      measureSync('resources_system_prompts', () => {
+        const systemPath = path.join(contextDir, 'SYSTEM.md');
+        const appendPath = path.join(contextDir, 'APPEND_SYSTEM.md');
+        system = fs.existsSync(systemPath) ? { path: systemPath, text: fs.readFileSync(systemPath, 'utf8') } : undefined;
+        append = fs.existsSync(appendPath) ? { path: appendPath, text: fs.readFileSync(appendPath, 'utf8') } : undefined;
       });
-      agentsFiles = loadProjectContextFiles({ cwd, agentDir: contextDir });
-      const systemPath = path.join(contextDir, 'SYSTEM.md');
-      const appendPath = path.join(contextDir, 'APPEND_SYSTEM.md');
-      system = fs.existsSync(systemPath) ? { path: systemPath, text: fs.readFileSync(systemPath, 'utf8') } : undefined;
-      append = fs.existsSync(appendPath) ? { path: appendPath, text: fs.readFileSync(appendPath, 'utf8') } : undefined;
 
       const dir = path.join(agentDir, 'extensions');
       const files = fs.existsSync(dir) ? fs.readdirSync(dir)
         .filter(name => /\.[jt]s$/.test(name)).map(name => path.join(dir, name)) : [];
-      extensions = await loadExtensions(files, cwd, eventBus);
+      extensions = await measureAsync('resources_load_user_extensions',
+        () => loadExtensions(files, cwd, eventBus),
+        profileEnabled ? { fileCount: files.length } : undefined);
       for (const [i, factory] of extensionFactories.entries()) {
-        extensions.extensions.push(await loadExtensionFromFactory(
-          factory, cwd, eventBus, extensions.runtime, `<inline:${i + 1}>`,
-        ));
+        const label = factory.profileName ?? `inline_${i + 1}`;
+        extensions.extensions.push(await measureAsync(`resources_inline_ext_${label}`,
+          () => loadExtensionFromFactory(factory, cwd, eventBus, extensions.runtime, `<inline:${i + 1}>`)));
       }
     },
     getExtensions: () => extensions,

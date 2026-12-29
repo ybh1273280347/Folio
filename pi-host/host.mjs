@@ -19,14 +19,33 @@ import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
 import { SessionRegistry } from './sessions/registry.mjs';
 import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterruptedPartial } from './sessions/partial-log.mjs';
+import {
+  emitMeta, measureAsync, measureParallel, measureSync, profileEnabled, recordSpan, sampleResources,
+} from './sessions/profile.mjs';
+
+const staticImportsDoneMs = performance.now();
+if (profileEnabled) {
+  recordSpan('host_static_imports', 0, staticImportsDoneMs);
+  sampleResources('after_static_imports');
+}
 
 // stdout is a protocol channel, including while third-party extensions initialize.
 console.log = (...args) => console.error(format(...args));
 // History and prepared tabs need only the pinned SDK's storage modules.
 const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
-const { SessionManager, parseSessionEntries } = await import(new URL('./core/session-manager.js', sdk));
-const { getAgentDir } = await import(new URL('./config.js', sdk));
+const storageStartMs = profileEnabled ? performance.now() : 0;
+const { SessionManager, parseSessionEntries } = await measureAsync(
+  'host_import_session_manager',
+  () => import(new URL('./core/session-manager.js', sdk)),
+);
+const { getAgentDir, VERSION: piVersion } = await measureAsync(
+  'host_import_config',
+  () => import(new URL('./config.js', sdk)),
+);
+if (profileEnabled) recordSpan('host_storage_imports', storageStartMs, performance.now());
+emitMeta(piVersion);
 let runtime;
+let createdRecordCount = 0;
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 // Each channel binds the same bridge for registration, replies and session teardown.
 const workspaceToolChannels = new Map([
@@ -214,65 +233,73 @@ function uiContext(record) {
 }
 
 async function configureModels(record) {
+  const startMs = profileEnabled ? performance.now() : 0;
   const baseUrl = `${settings.baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
   const modelsFile = path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi', 'agent'), 'models.json');
-  const configured = fs.existsSync(modelsFile) ? JSON.parse(fs.readFileSync(modelsFile, 'utf8')).providers?.magpie : undefined;
+  const configured = measureSync('configure_models_read_json', () =>
+    (fs.existsSync(modelsFile) ? JSON.parse(fs.readFileSync(modelsFile, 'utf8')).providers?.magpie : undefined));
   let models = configured?.models;
+  const source = models?.length ? 'models.json' : 'http';
   if (!models?.length) {
-    const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(20000) });
-    if (!response.ok) throw new Error(`Magpie models: HTTP ${response.status}`);
-    models = (await response.json()).data.map(m => ({ id: m.id, name: m.name ?? m.id,
-      reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32768,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
+    models = await measureAsync('configure_models_http_fetch', async () => {
+      const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(20000) });
+      if (!response.ok) throw new Error(`Magpie models: HTTP ${response.status}`);
+      return (await response.json()).data.map(m => ({ id: m.id, name: m.name ?? m.id,
+        reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32768,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
+    });
   }
   if (record.disposal) return;
-  record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models });
+  measureSync('configure_models_register_provider', () =>
+    record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models }));
   if (record.session?.model?.provider === 'magpie' && !record.running) {
     await record.session.setModel(record.models.getModel('magpie', record.session.model.id));
   }
+  if (profileEnabled) recordSpan('configure_models', startMs, performance.now(), { source, modelCount: models.length });
 }
 
 async function createRecord(cwd, manager, replacement) {
+  const createRecordStartMs = profileEnabled ? performance.now() : 0;
   const project = projectKey(cwd);
   if (projectKey(manager.getCwd()) !== project) throw new Error('会话不属于当前项目');
   const id = manager.getSessionId();
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
-  runtime ??= Promise.all([
-    import(sdk), import('./sessions/resources.mjs'), import('./tools/local/python.mjs'),
-    import('./tools/local/batch/index.mjs'), import(new URL('./core/tools/path-utils.js', sdk)),
-    import(new URL('./modes/interactive/theme/theme.js', sdk)).then(module => {
-      module.initTheme('dark', false);
-      return module.theme;
-    }),
+  const runtimeCacheHit = Boolean(runtime);
+  runtime ??= measureParallel('runtime_imports', [
+    { name: 'sdk_index', run: () => import(sdk) },
+    { name: 'resources_module', run: () => import('./sessions/resources.mjs') },
+    { name: 'python_tool', run: () => import('./tools/local/python.mjs') },
+    { name: 'batch_tools', run: () => import('./tools/local/batch/index.mjs') },
+    { name: 'path_utils', run: () => import(new URL('./core/tools/path-utils.js', sdk)) },
+    {
+      name: 'theme',
+      run: () => import(new URL('./modes/interactive/theme/theme.js', sdk)).then(module => {
+        module.initTheme('dark', false);
+        return module.theme;
+      }),
+    },
   ]);
   const [{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
     { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }, theme] = await runtime;
+  const models = await measureAsync('model_runtime_create', () => ModelRuntime.create());
   const record = { project, id, cwd, manager, theme, sequence: 0, running: false, failed: false,
-    pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create(),
+    pending: new Map(), editorText: '', retained: true, models,
     partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
-  restoreInterruptedPartial(manager);
+  measureSync('restore_partial', () => restoreInterruptedPartial(manager));
   await configureModels(record);
-  const loader = folioResources({ cwd, agentDir,
-    // Keep identity/policy fixed; changing a timestamp in the system prefix would invalidate its cache.
-    appendSystemPromptOverride: base => [...base, `你是 Folio 中的 AI 助手。Folio 是用户正在使用的桌面笔记与项目工作空间，pi 是你的内部执行引擎。
-你的职责是结合当前项目、用户选区、附件与会话上下文，帮助用户阅读、写作、研究、处理文档和修改代码。默认使用用户的语言，清楚区分已验证的事实、推断和未完成的工作；工具执行成功后才能声称操作已完成。
-以“Folio 中的 AI 助手”说明你的应用身份；底层模型身份仅依据实际配置或已知信息回答，不编造型号、提供方或能力。
-每次调用命令工具时，默认工作目录都是当前 Folio 会话的项目目录。运行项目内命令时直接使用相对路径，省略开头的 cd 或 Set-Location。仅在命令需要从其他目录运行时才切换目录。
-即使完全访问也禁止通过命令或脚本删除文件。删除项目文件只能调用 folio_move_to_trash，列出具体相对路径，由 Folio 根据会话权限处理确认。
-批量查询与文本编辑指引：需要执行 2 条及以上搜索、路径查找或只读 git 查询时，优先用 batch_search 一次合并；摸排长文档或代码结构（含 .md/.tex/代码）时，先用 quick_outline 获取行号大纲，再用 read_slices 或 read 精准读取区间；同轮多处或跨文件文本修改优先用 apply_edits 全量预校验后逐文件提交，失败时尝试回滚（大批量可用 bestEffort: true）。修改 .canvas、.drawio、.base 文件仍使用对应的 Folio 专用工具。
-回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
-每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
-    extensionFactories: [
-    createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), folioMcp(agentDir),
-    pi => pi.on('before_agent_start', () => {
+  const inlineExtensions = [
+    Object.assign(createCodemodeExtension({ mode: 'on' }), { profileName: 'codemode' }),
+    Object.assign(createToolSearchExtension(), { profileName: 'tool_search' }),
+    Object.assign(folioMcp(agentDir), { profileName: 'mcp' }),
+    Object.assign(pi => pi.on('before_agent_start', () => {
       const now = new Date();
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       // Persist a hidden, append-only context message. Tool rounds reuse it and old turns never change.
       return { message: { customType: 'folio_runtime_context', display: false,
         content: `<folio_runtime_context>\n本轮开始时的本地时间：${now.toLocaleString('zh-CN', { dateStyle: 'full', timeStyle: 'long' })}\n时区：${timeZone}\nUTC：${now.toISOString()}\n</folio_runtime_context>`,
         details: { utc: now.toISOString(), timeZone } } };
-    }),
-    pi => pi.on('tool_call', async event => {
+    }), { profileName: 'runtime_context' }),
+    Object.assign(pi => pi.on('tool_call', async event => {
       if (!['bash', 'powershell', 'run_python'].includes(event.toolName)) return;
       const python = event.toolName === 'run_python';
       const source = String(python ? event.input.source : event.input.command);
@@ -285,13 +312,24 @@ async function createRecord(cwd, manager, replacement) {
         { commandApproval: true, toolCallId: event.toolCallId },
       );
       if (!ok) return { block: true, reason: '用户拒绝执行命令' };
-    }),
-  ] });
-  await loader.reload();
-  const { session } = await createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
+    }), { profileName: 'tool_call_guard' }),
+  ];
+  const loader = measureSync('resources_init', () => folioResources({ cwd, agentDir,
+    // Keep identity/policy fixed; changing a timestamp in the system prefix would invalidate its cache.
+    appendSystemPromptOverride: base => [...base, `你是 Folio 中的 AI 助手。Folio 是用户正在使用的桌面笔记与项目工作空间，pi 是你的内部执行引擎。
+你的职责是结合当前项目、用户选区、附件与会话上下文，帮助用户阅读、写作、研究、处理文档和修改代码。默认使用用户的语言，清楚区分已验证的事实、推断和未完成的工作；工具执行成功后才能声称操作已完成。
+以“Folio 中的 AI 助手”说明你的应用身份；底层模型身份仅依据实际配置或已知信息回答，不编造型号、提供方或能力。
+每次调用命令工具时，默认工作目录都是当前 Folio 会话的项目目录。运行项目内命令时直接使用相对路径，省略开头的 cd 或 Set-Location。仅在命令需要从其他目录运行时才切换目录。
+即使完全访问也禁止通过命令或脚本删除文件。删除项目文件只能调用 folio_move_to_trash，列出具体相对路径，由 Folio 根据会话权限处理确认。
+批量查询与文本编辑指引：需要执行 2 条及以上搜索、路径查找或只读 git 查询时，优先用 batch_search 一次合并；摸排长文档或代码结构（含 .md/.tex/代码）时，先用 quick_outline 获取行号大纲，再用 read_slices 或 read 精准读取区间；同轮多处或跨文件文本修改优先用 apply_edits 全量预校验后逐文件提交，失败时尝试回滚（大批量可用 bestEffort: true）。修改 .canvas、.drawio、.base 文件仍使用对应的 Folio 专用工具。
+回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
+每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
+    extensionFactories: inlineExtensions }));
+  await measureAsync('resources_reload', () => loader.reload());
+  const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
     resourceLoader: loader, customTools: [pythonTool(cwd), ...batchTools(cwd), ...webTools(() => settings, cwd, root),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
-        bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] });
+        bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] }));
   record.session = session;
   try {
     if (exiting) throw new Error('Pi host is shutting down');
@@ -378,12 +416,20 @@ async function createRecord(cwd, manager, replacement) {
     record.partialLog.close();
   };
   sessions.register(record);
+  const bindStartMs = profileEnabled ? performance.now() : 0;
   record.binding = session.bindExtensions({ mode: 'rpc', uiContext: uiContext(record),
     abortHandler: () => { void session.abort(); },
     shutdownHandler: () => { void session.abort(); },
     onError: error => publish(record, { type: 'extension_error', error: String(error.error ?? error) }),
   });
   await record.binding;
+  if (profileEnabled) {
+    const now = performance.now();
+    recordSpan('bind_extensions', bindStartMs, now);
+    const ordinal = ++createdRecordCount;
+    recordSpan('create_record', createRecordStartMs, now, { ordinal, runtimeCacheHit, replacement: Boolean(replacement) });
+    sampleResources('after_create_record', { ordinal });
+  }
   return record;
 }
 
@@ -470,21 +516,31 @@ async function list(cwd) {
 }
 
 async function target(command) {
+  const startMs = profileEnabled ? performance.now() : 0;
   const project = projectKey(command.cwd);
   if (command.projectKey !== project) throw new Error('项目标识不匹配');
+  const existing = profileEnabled ? sessions.get(project, command.sessionId) : undefined;
+  const wasIdle = profileEnabled ? Boolean(existing && sessions.isIdle(existing)) : false;
+  let openKind = existing ? (wasIdle ? 'idle_reopen' : 'active_hit') : 'cold_open';
   // A startup extension can ask for UI before binding completes; its response must not wait on itself.
-  return sessions.open(project, command.sessionId, async descriptor => {
-    if (descriptor) return createRecord(command.cwd, descriptor.manager);
+  const record = await sessions.open(project, command.sessionId, async descriptor => {
+    if (descriptor) {
+      openKind = 'prepared_new';
+      return createRecord(command.cwd, descriptor.manager);
+    }
+    openKind = 'history_load';
     let file = listedSessionFiles.get(project)?.get(command.sessionId);
     if (!file || !fs.existsSync(file)) {
-      await list(command.cwd);
+      await measureAsync('target_list_fallback', () => list(command.cwd));
       file = listedSessionFiles.get(project)?.get(command.sessionId);
     }
     if (!file) throw new Error('找不到当前项目的会话');
-    const manager = SessionManager.open(file);
+    const manager = measureSync('session_manager_open', () => SessionManager.open(file));
     if (manager.getSessionId() !== command.sessionId) throw new Error('会话文件已被替换');
     return createRecord(command.cwd, manager);
   });
+  if (profileEnabled) recordSpan('target', startMs, performance.now(), { command: command.type, openKind });
+  return record;
 }
 
 async function generateTitle(record, text) {
@@ -533,11 +589,14 @@ async function dispatch(command) {
     toolChannel.bridge.respond(command);
     return response();
   }
-  if (command.type === 'list_sessions') return response({ sessions: await list(command.cwd) });
+  if (command.type === 'list_sessions') return response({ sessions: await measureAsync('list_sessions', () => list(command.cwd)) });
   if (command.type === 'create_session') {
-    const manager = SessionManager.create(command.cwd);
-    const id = manager.getSessionId();
-    sessions.prepare(command.projectKey, manager, new Date().toISOString());
+    const id = measureSync('create_session', () => {
+      const manager = SessionManager.create(command.cwd);
+      const id = manager.getSessionId();
+      sessions.prepare(command.projectKey, manager, new Date().toISOString());
+      return id;
+    });
     return response({ sessionId: id });
   }
   if (command.type === 'set_pinned') {
@@ -574,8 +633,11 @@ async function dispatch(command) {
   let session = record.session;
   switch (command.type) {
     case 'snapshot': {
+      const snapshotStartMs = profileEnabled ? performance.now() : 0;
       sessions.retain(record);
-      response(transcript(record));
+      const payload = measureSync('snapshot_transcript', () => transcript(record));
+      response(payload);
+      if (profileEnabled) recordSpan('snapshot_reply', snapshotStartMs, performance.now());
       const next = record.pending.entries().next().value;
       if (next) publish(record, { type: 'extension_ui_request', id: next[0], method: next[1].method, ...next[1].fields });
       return;
@@ -728,6 +790,10 @@ async function dispatch(command) {
 }
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+if (profileEnabled) {
+  recordSpan('host_boot_ready', 0, performance.now());
+  sampleResources('host_ready');
+}
 input.on('line', line => {
   let command;
   try { command = JSON.parse(line); } catch (error) { console.error(error.message); return; }
@@ -741,6 +807,7 @@ input.on('line', line => {
 });
 input.on('close', async () => {
   exiting = true;
+  if (profileEnabled) sampleResources('before_exit');
   const results = await Promise.allSettled([...sessions.records()].map(record => sessions.dispose(record)));
   for (const result of results) {
     if (result.status === 'rejected') console.error(result.reason);
