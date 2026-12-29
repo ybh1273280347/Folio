@@ -1,5 +1,7 @@
 //! File tree state, selection tracking, and directory listing synchronization.
 
+#[cfg(windows)]
+mod open_with;
 mod operations;
 mod render;
 

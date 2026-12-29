@@ -552,6 +552,10 @@ pub const MENU_NEW_SUB_DRAWIO: BiText = BiText::new("Draw.io (.drawio)", "Draw.i
 pub const MENU_NEW_SUB_BIB: BiText = BiText::new("BibTeX (.bib)", "BibTeX (.bib)");
 pub const MENU_NEW_SUB_TXT: BiText = BiText::new("纯文本 (.txt)", "Plain Text (.txt)");
 pub const MENU_OPEN_WITH_DEFAULT_APP: BiText = BiText::new("用默认应用打开", "Open with Default App");
+#[cfg(windows)]
+pub const MENU_OPEN_WITH_OTHER_APP: BiText = BiText::new("在其他应用打开", "Open with Another App");
+#[cfg(windows)]
+pub const MENU_CHOOSE_OTHER_APP: BiText = BiText::new("选择其他应用", "Choose Another App");
 pub const MENU_DUPLICATE: BiText = BiText::new("创建副本", "Duplicate");
 pub const MENU_COPY_PATH_SUBMENU: BiText = BiText::new("复制路径", "Copy Path");
 pub const MENU_COPY_CONTENT_AND_PATH: BiText = BiText::new("复制内容与路径", "Copy Path & Content");
