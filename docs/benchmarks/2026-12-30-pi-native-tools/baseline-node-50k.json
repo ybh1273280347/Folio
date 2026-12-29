@@ -1,0 +1,117 @@
+{
+  "timestamp": "2026-12-29T16:38:33.569Z",
+  "commit": "bbf9546d",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 1,
+  "modes": [
+    "node"
+  ],
+  "only": [
+    "search",
+    "outline",
+    "edit"
+  ],
+  "scales": {
+    "50000": {
+      "fileCount": 50000,
+      "corpusCreateMs": 29159.05,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 1737.912,
+            "glob6MtimeColdBytes": 5788,
+            "glob6MtimeWarmMs": [
+              1373.143
+            ],
+            "glob6MtimeWarmMedianMs": 1373.143,
+            "externalMutationMs": 11445.44,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                4245.153
+              ],
+              "medianMs": 4245.153,
+              "outputBytes": 1225,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                15091.155
+              ],
+              "medianMs": 15091.155,
+              "outputBytes": 346,
+              "lineCount": 17,
+              "isError": true,
+              "timedOut": true
+            },
+            "text20": {
+              "samplesMs": [
+                52404.264
+              ],
+              "medianMs": 52404.264,
+              "outputBytes": 3385,
+              "lineCount": 109,
+              "isError": true,
+              "timedOut": true
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                832.167
+              ],
+              "medianMs": 832.167,
+              "outputBytes": 86,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 11.642,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                22.412
+              ],
+              "medianMs": 22.412,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                5.962
+              ],
+              "medianMs": 5.962,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                10.492
+              ],
+              "medianMs": 10.492
+            },
+            "files_10": {
+              "samplesMs": [
+                44.219
+              ],
+              "medianMs": 44.219
+            },
+            "files_25": {
+              "samplesMs": [
+                100.591
+              ],
+              "medianMs": 100.591
+            },
+            "files_50": {
+              "samplesMs": [
+                231.92
+              ],
+              "medianMs": 231.92
+            }
+          }
+        }
+      }
+    }
+  }
+}

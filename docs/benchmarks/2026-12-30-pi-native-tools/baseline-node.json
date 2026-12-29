@@ -1,0 +1,375 @@
+{
+  "timestamp": "2026-12-29T16:33:35.202Z",
+  "commit": "bbf9546d",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 3,
+  "modes": [
+    "node"
+  ],
+  "only": [
+    "search",
+    "outline",
+    "edit"
+  ],
+  "scales": {
+    "2000": {
+      "fileCount": 2000,
+      "corpusCreateMs": 1122.455,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 57.525,
+            "glob6MtimeColdBytes": 5776,
+            "glob6MtimeWarmMs": [
+              49.172,
+              49.531,
+              54.879
+            ],
+            "glob6MtimeWarmMedianMs": 49.531,
+            "externalMutationMs": 594.817,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                231.161,
+                232.082,
+                251.887
+              ],
+              "medianMs": 232.082,
+              "outputBytes": 1227,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                940.583,
+                1001.906,
+                961.717
+              ],
+              "medianMs": 961.717,
+              "outputBytes": 6192,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                3034.744,
+                3017.709,
+                3074.085
+              ],
+              "medianMs": 3034.744,
+              "outputBytes": 15765,
+              "lineCount": 489,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                39.115,
+                36.189,
+                39.621
+              ],
+              "medianMs": 39.115,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 6.204,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                14.944,
+                6.613,
+                11.37
+              ],
+              "medianMs": 11.37,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                5.636,
+                5.217,
+                5.593
+              ],
+              "medianMs": 5.593,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                11.501,
+                5.25,
+                6.002
+              ],
+              "medianMs": 6.002
+            },
+            "files_10": {
+              "samplesMs": [
+                49.51,
+                40.243,
+                38.964
+              ],
+              "medianMs": 40.243
+            },
+            "files_25": {
+              "samplesMs": [
+                94.123,
+                87.473,
+                83.416
+              ],
+              "medianMs": 87.473
+            },
+            "files_50": {
+              "samplesMs": [
+                156.547,
+                161.835,
+                145.628
+              ],
+              "medianMs": 156.547
+            }
+          }
+        }
+      }
+    },
+    "10000": {
+      "fileCount": 10000,
+      "corpusCreateMs": 4273.481,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 296.724,
+            "glob6MtimeColdBytes": 5782,
+            "glob6MtimeWarmMs": [
+              216.243,
+              236.182,
+              194.442
+            ],
+            "glob6MtimeWarmMedianMs": 216.243,
+            "externalMutationMs": 2213.157,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                901.89,
+                872.773,
+                875.635
+              ],
+              "medianMs": 875.635,
+              "outputBytes": 1227,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                4051.783,
+                4044.202,
+                4136.329
+              ],
+              "medianMs": 4051.783,
+              "outputBytes": 6201,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                13351.11,
+                13477.131,
+                13077.417
+              ],
+              "medianMs": 13351.11,
+              "outputBytes": 15780,
+              "lineCount": 491,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                174.66,
+                146.084,
+                220.662
+              ],
+              "medianMs": 174.66,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 9.278,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                9.13,
+                10.087,
+                8.146
+              ],
+              "medianMs": 9.13,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                6.31,
+                5.619,
+                6.815
+              ],
+              "medianMs": 6.31,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                6.054,
+                5.335,
+                5.611
+              ],
+              "medianMs": 5.611
+            },
+            "files_10": {
+              "samplesMs": [
+                47.702,
+                51.273,
+                48.094
+              ],
+              "medianMs": 48.094
+            },
+            "files_25": {
+              "samplesMs": [
+                135.711,
+                118.166,
+                108.192
+              ],
+              "medianMs": 118.166
+            },
+            "files_50": {
+              "samplesMs": [
+                213.073,
+                166.579,
+                154.88
+              ],
+              "medianMs": 166.579
+            }
+          }
+        }
+      }
+    },
+    "50000": {
+      "fileCount": 50000,
+      "corpusCreateMs": 20633.828,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 1021.758,
+            "glob6MtimeColdBytes": 5788,
+            "glob6MtimeWarmMs": [
+              958.402,
+              935.479,
+              969.575
+            ],
+            "glob6MtimeWarmMedianMs": 958.402,
+            "externalMutationMs": 10558.676,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                3987.092,
+                4015.238,
+                4048.525
+              ],
+              "medianMs": 4015.238,
+              "outputBytes": 1227,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                15068.193
+              ],
+              "medianMs": 15068.193,
+              "outputBytes": 346,
+              "lineCount": 17,
+              "isError": true,
+              "timedOut": true
+            },
+            "text20": {
+              "samplesMs": [
+                52410.723
+              ],
+              "medianMs": 52410.723,
+              "outputBytes": 3397,
+              "lineCount": 109,
+              "isError": true,
+              "timedOut": true
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                662.746,
+                515.549,
+                563.435
+              ],
+              "medianMs": 563.435,
+              "outputBytes": 86,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 5.876,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                6.378,
+                7.043,
+                5.577
+              ],
+              "medianMs": 6.378,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                3.795,
+                5.075,
+                4.362
+              ],
+              "medianMs": 4.362,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                6.225,
+                4.798,
+                4.619
+              ],
+              "medianMs": 4.798
+            },
+            "files_10": {
+              "samplesMs": [
+                41.648,
+                45.417,
+                54.624
+              ],
+              "medianMs": 45.417
+            },
+            "files_25": {
+              "samplesMs": [
+                156.814,
+                167.971,
+                119.678
+              ],
+              "medianMs": 156.814
+            },
+            "files_50": {
+              "samplesMs": [
+                267.781,
+                317.678,
+                703.819
+              ],
+              "medianMs": 317.678
+            }
+          }
+        }
+      }
+    }
+  }
+}
