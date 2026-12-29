@@ -116,21 +116,5 @@ export function pdfTools(request) {
       ),
       execute: async (_id, params, signal) => toolResult(await request('security', params, signal)),
     },
-    {
-      name: 'folio_pdf_export_annotations',
-      label: '导出含标准批注的 PDF 副本',
-      description:
-        '将 Folio 为指定 PDF 保存的荧光高亮、区域框选和批注（.folio/pdf-marks.json）烘培写入标准 PDF /Annots 注释层，另存为可对外分享的新副本，不修改原 PDF。',
-      parameters: Type.Object(
-        {
-          path: relPath,
-          output_path: Type.Optional(Type.String({ minLength: 1, description: '可选输出相对路径；省略则自动生成 *-annotated.pdf 副本。' })),
-          password: Type.Optional(Type.String({ description: '若原 PDF 已加密，提供打开密码。' })),
-          overwrite: Type.Optional(Type.Boolean()),
-        },
-        { additionalProperties: false },
-      ),
-      execute: async (_id, params, signal) => toolResult(await request('export_annotations', params, signal)),
-    },
   ];
 }

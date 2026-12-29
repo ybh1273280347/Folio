@@ -104,16 +104,6 @@ struct SecurityParams {
     overwrite: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExportAnnotationsParams {
-    path: String,
-    output_path: Option<String>,
-    password: Option<String>,
-    #[serde(default)]
-    overwrite: bool,
-}
-
 fn err_result(code: &str, message: impl Into<String>) -> Value {
     json!({
         "status": "error",
@@ -651,58 +641,6 @@ fn execute_pdf_operation(
                 json!({
                     "status": "ok",
                     "output_path": rel_slash(root, &dest),
-                    "byte_len": out.len(),
-                }),
-                true,
-            )
-        }
-        "export_annotations" => {
-            let params: ExportAnnotationsParams = match serde_json::from_value(op.params) {
-                Ok(p) => p,
-                Err(e) => return (err_result("invalid_request", e.to_string()), false),
-            };
-            let source = match resolve_input_pdf(root, &params.path) {
-                Ok(p) => p,
-                Err(e) => return (e, false),
-            };
-            let dest = match params.output_path.as_deref() {
-                Some(out) => match resolve_output_path(root, out, params.overwrite) {
-                    Ok(p) => p,
-                    Err(e) => return (e, false),
-                },
-                None => match default_sibling_pdf(&source, "annotated") {
-                    Ok(p) => p,
-                    Err(e) => return (e, false),
-                },
-            };
-            let bytes = match fs::read(&source) {
-                Ok(b) => b,
-                Err(e) => return (err_result("read_failed", e.to_string()), false),
-            };
-            let export_items = crate::workspace::pdf_tools::annotations_to_export(
-                &source,
-                &bytes,
-                params.password.as_deref(),
-            );
-            if export_items.is_empty() {
-                return (
-                    err_result("no_annotations", "当前 PDF 没有可导出的 Folio 荧光高亮或批注记录。"),
-                    false,
-                );
-            }
-            let exported_count = export_items.len();
-            let out = match ops::bake_annotations(&bytes, params.password.as_deref(), &export_items) {
-                Ok(b) => b,
-                Err(e) => return (map_ops_err(e), false),
-            };
-            if let Err(e) = write_atomic(&dest, &out) {
-                return (e, false);
-            }
-            (
-                json!({
-                    "status": "ok",
-                    "output_path": rel_slash(root, &dest),
-                    "exported_annotations": exported_count,
                     "byte_len": out.len(),
                 }),
                 true,

@@ -132,7 +132,6 @@ pub enum DatabaseEvent {
         focus_table: bool,
     },
     RequestRefresh,
-    SyncPdfMetadata,
     ToggleFullscreen,
     Focus,
 }
