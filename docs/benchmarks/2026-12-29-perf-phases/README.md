@@ -15,6 +15,7 @@
 
 ## 相关基准
 
+- [五阶段复测与画布后续优化](FOLLOWUP.md)（固定输入、分离冷启动、可见行排版和路径准备）
 - [画布历史记录](../CANVAS_HISTORY_BENCH.md)
 - [流式代码](../STREAMED_CODE_BENCH.md)
 - [Markdown 布局与滚动](../MARKDOWN_LAYOUT_BENCH.md)
