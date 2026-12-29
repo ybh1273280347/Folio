@@ -20,10 +20,11 @@ fn measure<T>(name: &str, n: usize, mut f: impl FnMut(usize) -> T) {
         black_box(f(i));
         samples.push(start.elapsed());
     }
+    let first = samples[0];
     samples.sort();
     let total: Duration = samples.iter().sum();
     println!(
-        "{name} n={n} total={total:?} mean={:?} p50={:?} p95={:?}",
+        "{name} n={n} first={first:?} total={total:?} mean={:?} p50={:?} p95={:?}",
         total / n as u32,
         samples[n / 2],
         samples[n * 95 / 100]
@@ -52,6 +53,7 @@ impl Render for Bench {
 
 fn main() {
     let stage = std::env::args().nth(1).unwrap_or_default();
+    let audit = stage == "audit";
     let mut scene = Scene::new();
     for i in 0..500 {
         let mut e = Element::new(
@@ -80,11 +82,25 @@ fn main() {
     if stage == "a" {
         return;
     }
-    if stage.is_empty() || stage == "b" || stage == "samples" {
+    if stage.is_empty() || stage == "b" || stage == "samples" || audit {
         let mut e = Arc::new((*scene.elements()[0]).clone());
         let cache = RenderCache::new();
         let mut camera = Camera::default();
         let mut last = cache.geometry(&e);
+        if audit {
+            measure("fingerprint", 500, |_| render::cache::fingerprint(black_box(&e)));
+            measure("outline", 500, |_| render::rough::world_geometry(black_box(&e)));
+            measure("screen_path", 500, |_| {
+                render::rough::paint_world_geom(&last, &e, &camera, point(px(0.), px(0.)))
+            });
+            let batch = RenderCache::new();
+            measure("pan_100", 60, |i| {
+                let cam = Camera { x: i as f64, ..Camera::default() };
+                for stroke in &scene.elements()[..100] {
+                    black_box(batch.paths(stroke, &cam, point(px(0.), px(0.)), 1., stroke.style.stroke));
+                }
+            });
+        }
         for mode in ["still", "move", "zoom", "width"]
             .into_iter()
             .filter(|_| stage != "samples")
@@ -153,7 +169,14 @@ fn main() {
     let preview_only = stage == "preview" || frames;
     if !preview_only {
         let file = SceneFile::new(&scene, Camera::default(), true, None);
-        let json = file.to_json_pretty().unwrap();
+        let json = if audit {
+            let path = std::env::args().nth(2).expect("audit <fixed.canvas>");
+            let input = std::fs::read_to_string(path).unwrap();
+            scene = Scene::from_elements(SceneFile::parse(&input).unwrap().elements);
+            input
+        } else {
+            file.to_json_pretty().unwrap()
+        };
         println!("bytes={}", json.len());
         measure("commit", 10, |_| {
             SceneFile::new(&scene, Camera::default(), true, None)
@@ -161,6 +184,12 @@ fn main() {
                 .unwrap()
         });
         measure("parse", 10, |_| SceneFile::parse(&json).unwrap());
+        if audit {
+            measure("serde_only", 10, |_| serde_json::from_str::<SceneFile>(&json).unwrap());
+            let saved = CanvasDraft::parse(&json);
+            measure("remount_parse", 10, |_| CanvasDraft::parse(&json));
+            measure("remount_shared", 1000, |_| saved.clone());
+        }
         let mut latest = CanvasDraft::parse(&json);
         let moving = scene.elements()[0].id;
         measure("publish", 10, |_| {
@@ -229,6 +258,19 @@ fn main() {
                 for n in [16, 64, 256].into_iter().filter(|_| !preview_only) {
                     let s = "画布 Folio abc e\u{301} 🖊️ ".repeat(n);
                     println!("chars={}", s.chars().count());
+                    if audit {
+                        let cache = render::cache::TextCache::new();
+                        let cfg = Default::default();
+                        let shape = |zoom| cache.shaped(&s, 16., render::SYSTEM_FONT, &cfg,
+                            Some(480.), black(), &Camera { zoom, ..Default::default() }, window);
+                        measure("first_layout", 1, |_| shape(1.));
+                        measure("zoom_layout", 40, |i| shape(1.01 + i as f64 * 0.01));
+                        measure("repeat_layout", 40, |_| shape(1.));
+                        let unique = (0..n).map(|i| format!("画布 Folio {i:03} e\u{301} 🖊️ ")).collect::<String>();
+                        measure("unique_layout", 20, |i| cache.shaped(&unique, 16., render::SYSTEM_FONT,
+                            &cfg, Some(480.), black(), &Camera { zoom: 1. + i as f64 * 0.01, ..Default::default() }, window));
+                        continue;
+                    }
                     measure("wrap", 10, |i| {
                         render::shape_text(
                             &s,
