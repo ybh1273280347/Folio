@@ -6,7 +6,9 @@ mod geometry;
 mod render;
 
 use geometry::{
-    Camera, compute_edge_screen_curve, fnv_hash, mix_color, point_to_cubic_bezier_dist, with_alpha,
+    Camera, EdgeScreenCurve, GraphDotGridCache, GraphLabelCache, compute_edge_screen_curve,
+    edge_coarse_hit_possible, fnv_hash, mix_color, point_to_cubic_bezier_dist_sq,
+    segment_intersects_rect, with_alpha,
 };
 
 use folio_graph::{
@@ -35,10 +37,11 @@ use gpui_kit::{
     *,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     path::Path,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -134,14 +137,17 @@ struct CameraLerp {
 
 pub struct GraphPane {
     local_mode: bool,
-    snapshot: Rc<GraphSnapshot>,
+    snapshot: Arc<GraphSnapshot>,
     filter: GraphFilter,
-    visible: VisibleGraph,
+    visible: Arc<VisibleGraph>,
     sim: GraphSimulation,
     camera: Camera,
     camera_lerp: Option<CameraLerp>,
     needs_initial_fit: bool,
+    user_camera_touched: bool,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    dot_grid_cache: Rc<RefCell<GraphDotGridCache>>,
+    label_cache: Rc<RefCell<GraphLabelCache>>,
     hovered_node: Option<usize>,
     hovered_edge: Option<usize>,
     edge_badge_shown: Option<usize>,
@@ -164,6 +170,8 @@ pub struct GraphPane {
     focus_handle: FocusHandle,
     anim_running: bool,
     _anim_task: Task<()>,
+    layout_epoch: u64,
+    _warmup_task: Task<()>,
 }
 
 impl EventEmitter<GraphPaneEvent> for GraphPane {}
@@ -203,9 +211,9 @@ impl GraphPane {
         )
         .detach();
 
-        let snapshot = Rc::new(GraphSnapshot::default());
+        let snapshot = Arc::new(GraphSnapshot::default());
         let filter = GraphFilter::default();
-        let visible = snapshot.compute_visible(&filter);
+        let visible = Arc::new(snapshot.compute_visible(&filter));
         let sim = GraphSimulation::new(&snapshot, &visible, filter.color_mode);
 
         Self {
@@ -217,7 +225,10 @@ impl GraphPane {
             camera: Camera::default(),
             camera_lerp: None,
             needs_initial_fit: true,
+            user_camera_touched: false,
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
+            dot_grid_cache: Rc::new(RefCell::new(GraphDotGridCache::default())),
+            label_cache: Rc::new(RefCell::new(GraphLabelCache::default())),
             hovered_node: None,
             hovered_edge: None,
             edge_badge_shown: None,
@@ -240,6 +251,8 @@ impl GraphPane {
             focus_handle: cx.focus_handle(),
             anim_running: false,
             _anim_task: Task::ready(()),
+            layout_epoch: 0,
+            _warmup_task: Task::ready(()),
         }
     }
 
@@ -263,7 +276,7 @@ impl GraphPane {
             return;
         }
         self.filter.focus_depth = next;
-        self.visible = self.snapshot.compute_visible(&self.filter);
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
         self.apply_layout_for_mode(false, cx);
         cx.notify();
     }
@@ -287,7 +300,7 @@ impl GraphPane {
                 self.linking_from = None;
                 self.drag_mode = DragMode::None;
                 self.last_click = None;
-                self.visible = self.snapshot.compute_visible(&self.filter);
+                self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
                 self.apply_layout_for_mode(false, cx);
             }
         }
@@ -298,7 +311,7 @@ impl GraphPane {
 
     pub fn set_snapshot(
         &mut self,
-        snapshot: Rc<GraphSnapshot>,
+        snapshot: Arc<GraphSnapshot>,
         reset_fit: bool,
         cx: &mut Context<Self>,
     ) {
@@ -319,17 +332,19 @@ impl GraphPane {
             self.filter.focus_center = None;
         }
 
-        self.visible = self.snapshot.compute_visible(&self.filter);
-        if self.local_mode {
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+        let needs_bg_warmup = if self.local_mode {
             self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible);
+            false
         } else {
             self.sim.sync_snapshot(
                 &prev,
                 &self.snapshot,
                 &self.visible,
                 self.filter.color_mode,
-            );
-        }
+            )
+        };
 
         self.selected_node = selected_id.and_then(|id| self.snapshot.node_index(&id));
         self.hovered_node = hovered_id.and_then(|id| self.snapshot.node_index(&id));
@@ -340,14 +355,69 @@ impl GraphPane {
         self.last_click = None;
         if reset_fit || prev.nodes.is_empty() {
             self.needs_initial_fit = true;
+            self.user_camera_touched = false;
+        }
+        if needs_bg_warmup {
+            self.spawn_background_warmup(cx);
+        } else {
+            self._warmup_task = Task::ready(());
         }
         self.ensure_animating(cx);
         cx.notify();
     }
 
+    pub(super) fn reset_layout(&mut self, cx: &mut Context<Self>) {
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+        self.user_camera_touched = false;
+        self.needs_initial_fit = true;
+        let needs_bg = self
+            .sim
+            .reset_positions(&self.snapshot, &self.visible, self.filter.color_mode);
+        if needs_bg && !self.local_mode {
+            self.spawn_background_warmup(cx);
+        } else {
+            self._warmup_task = Task::ready(());
+        }
+        self.ensure_animating(cx);
+        cx.notify();
+    }
+
+    fn spawn_background_warmup(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.layout_epoch;
+        let snapshot = self.snapshot.clone();
+        let visible = self.visible.clone();
+        let color_mode = self.filter.color_mode;
+        let mut bg_sim = self.sim.clone();
+        let work = cx.background_executor().spawn(async move {
+            bg_sim.warmup_steps(
+                &snapshot,
+                &visible,
+                color_mode,
+                folio_graph::DEFAULT_WARMUP_STEPS,
+            );
+            bg_sim
+        });
+        self._warmup_task = cx.spawn(async move |this, cx| {
+            let warmed = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.layout_epoch != epoch {
+                    return;
+                }
+                pane.sim = warmed;
+                if !pane.user_camera_touched {
+                    pane.fit_view(cx);
+                }
+                pane.ensure_animating(cx);
+                cx.notify();
+            });
+        });
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.snapshot = Rc::new(GraphSnapshot::default());
-        self.visible = VisibleGraph::default();
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+        self._warmup_task = Task::ready(());
+        self.snapshot = Arc::new(GraphSnapshot::default());
+        self.visible = Arc::new(VisibleGraph::default());
         self.filter.focus_center = None;
         self.sim = GraphSimulation::new(&self.snapshot, &self.visible, self.filter.color_mode);
         self.hovered_node = None;
@@ -358,6 +428,7 @@ impl GraphPane {
         self.last_click = None;
         self.camera_lerp = None;
         self.needs_initial_fit = true;
+        self.user_camera_touched = false;
         cx.notify();
     }
 
@@ -379,7 +450,7 @@ impl GraphPane {
     fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.filter.search_query = query;
         self.search_cycle = 0;
-        self.visible = self.snapshot.compute_visible(&self.filter);
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
         cx.notify();
     }
 
@@ -403,7 +474,7 @@ impl GraphPane {
         self.filter.focus_depth = depth.clamp(1, 2);
         self.selected_node = Some(node_idx);
         self.hovered_edge = None;
-        self.visible = self.snapshot.compute_visible(&self.filter);
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
         self.sim.reheat(0.55);
         self.center_on_node(node_idx, None, cx);
         self.ensure_animating(cx);
@@ -416,7 +487,7 @@ impl GraphPane {
         }
         self.filter.focus_center = None;
         self.hovered_edge = None;
-        self.visible = self.snapshot.compute_visible(&self.filter);
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
         self.sim.reheat(0.45);
         self.ensure_animating(cx);
         cx.notify();
@@ -512,7 +583,8 @@ impl GraphPane {
     }
 
     fn apply_filter_change(&mut self, reheat: bool, cx: &mut Context<Self>) {
-        self.visible = self.snapshot.compute_visible(&self.filter);
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+        self.visible = Arc::new(self.snapshot.compute_visible(&self.filter));
         if let Some(sel) = self.selected_node
             && !self.visible.node_visible.get(sel).copied().unwrap_or(false)
         {
@@ -574,6 +646,7 @@ impl GraphPane {
         self.camera.pan_x = lx - wx * next_zoom;
         self.camera.pan_y = ly - wy * next_zoom;
         self.camera_lerp = None;
+        self.user_camera_touched = true;
         cx.notify();
     }
 
@@ -657,7 +730,13 @@ impl GraphPane {
             };
             let r = self.node_radius_world(ni) + hit_pad;
             let dx = wx - nx;
+            if dx.abs() > r {
+                continue;
+            }
             let dy = wy - ny;
+            if dy.abs() > r {
+                continue;
+            }
             let dist_sq = dx * dx + dy * dy;
             if dist_sq <= r * r {
                 let score = dist_sq - if Some(ni) == self.selected_node { 20.0 } else { 0.0 };
@@ -691,13 +770,25 @@ impl GraphPane {
             let Some(&p1_w) = self.sim.positions.get(edge.target) else {
                 continue;
             };
+            if !edge_coarse_hit_possible(
+                screen,
+                p0_w,
+                p1_w,
+                &self.camera,
+                viewport,
+                EDGE_HIT_DISTANCE_PX,
+            ) {
+                continue;
+            }
             let bidirectional = self.visible.directed_pairs.contains(&(edge.target, edge.source));
             let Some(curve) = compute_edge_screen_curve(p0_w, p1_w, bidirectional, &self.camera, viewport) else {
                 continue;
             };
-            let dist = point_to_cubic_bezier_dist(screen, curve);
-            if dist <= EDGE_HIT_DISTANCE_PX && best.is_none_or(|(_, d)| dist < d) {
-                best = Some((ei, dist));
+            if let Some(dist_sq) =
+                point_to_cubic_bezier_dist_sq(screen, &curve, EDGE_HIT_DISTANCE_PX)
+                && best.is_none_or(|(_, d)| dist_sq < d)
+            {
+                best = Some((ei, dist_sq));
             }
         }
         best.map(|(ei, _)| ei)
@@ -857,6 +948,7 @@ impl GraphPane {
                 let dy = f32::from(event.position.y - last_screen.y);
                 if dx.hypot(dy) > 1.5 {
                     moved = true;
+                    self.user_camera_touched = true;
                 }
                 self.camera.pan_x += dx;
                 self.camera.pan_y += dy;
@@ -879,6 +971,8 @@ impl GraphPane {
                     moved = true;
                 }
                 if moved {
+                    // Cancel any in-flight background warmup so user drags are never overwritten.
+                    self.layout_epoch = self.layout_epoch.wrapping_add(1);
                     let viewport = self.viewport_bounds.get();
                     let (wx, wy) = self.camera.screen_to_world(event.position, viewport);
                     if let Some(pos) = self.sim.positions.get_mut(node_idx) {
@@ -1054,39 +1148,43 @@ impl GraphPane {
     }
 
     fn node_color(&self, node: &GraphNode, palette: Palette) -> Rgba {
-        let folder_palette = if palette.is_dark() {
-            FOLDER_COLORS_DARK
-        } else {
-            FOLDER_COLORS_LIGHT
-        };
-        match self.filter.color_mode {
-            GraphColorMode::Folder => {
-                if node.kind == GraphNodeKind::Unresolved {
-                    return gpui_kit::rgb(palette.muted);
-                }
-                if node.folder.is_empty() {
-                    return gpui_kit::rgb(palette.accent);
-                }
-                let h = fnv_hash(&node.folder) as usize;
-                gpui_kit::rgb(folder_palette[h % folder_palette.len()])
+        node_color_for(self.filter.color_mode, node, palette)
+    }
+}
+
+pub(super) fn node_color_for(mode: GraphColorMode, node: &GraphNode, palette: Palette) -> Rgba {
+    let folder_palette = if palette.is_dark() {
+        FOLDER_COLORS_DARK
+    } else {
+        FOLDER_COLORS_LIGHT
+    };
+    match mode {
+        GraphColorMode::Folder => {
+            if node.kind == GraphNodeKind::Unresolved {
+                return gpui_kit::rgb(palette.muted);
             }
-            GraphColorMode::Tag => {
-                if let Some((_, color_idx)) = node.tags.first() {
-                    let entry = TAG_COLORS.get(*color_idx as usize).unwrap_or(&TAG_COLORS[0]);
-                    let hex = if palette.is_dark() { entry.1 } else { entry.2 };
-                    gpui_kit::rgb(hex)
-                } else if node.kind == GraphNodeKind::Unresolved {
-                    gpui_kit::rgb(palette.muted)
-                } else {
-                    gpui_kit::rgb(if palette.is_dark() { 0x6b7280 } else { 0x9ca3af })
-                }
+            if node.folder.is_empty() {
+                return gpui_kit::rgb(palette.accent);
             }
-            GraphColorMode::Kind => match node.kind {
-                GraphNodeKind::Markdown => gpui_kit::rgb(palette.accent),
-                GraphNodeKind::Canvas => gpui_kit::rgb(if palette.is_dark() { 0x56b2ca } else { 0x2c8299 }),
-                GraphNodeKind::Unresolved => gpui_kit::rgb(palette.muted),
-                GraphNodeKind::Attachment => gpui_kit::rgb(if palette.is_dark() { 0xd89f4e } else { 0xb87b28 }),
-            },
+            let h = fnv_hash(&node.folder) as usize;
+            gpui_kit::rgb(folder_palette[h % folder_palette.len()])
         }
+        GraphColorMode::Tag => {
+            if let Some((_, color_idx)) = node.tags.first() {
+                let entry = TAG_COLORS.get(*color_idx as usize).unwrap_or(&TAG_COLORS[0]);
+                let hex = if palette.is_dark() { entry.1 } else { entry.2 };
+                gpui_kit::rgb(hex)
+            } else if node.kind == GraphNodeKind::Unresolved {
+                gpui_kit::rgb(palette.muted)
+            } else {
+                gpui_kit::rgb(if palette.is_dark() { 0x6b7280 } else { 0x9ca3af })
+            }
+        }
+        GraphColorMode::Kind => match node.kind {
+            GraphNodeKind::Markdown => gpui_kit::rgb(palette.accent),
+            GraphNodeKind::Canvas => gpui_kit::rgb(if palette.is_dark() { 0x56b2ca } else { 0x2c8299 }),
+            GraphNodeKind::Unresolved => gpui_kit::rgb(palette.muted),
+            GraphNodeKind::Attachment => gpui_kit::rgb(if palette.is_dark() { 0xd89f4e } else { 0xb87b28 }),
+        },
     }
 }

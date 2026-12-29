@@ -360,13 +360,17 @@ fn run_stage_b() {
             let edge = &snap.edges[ei];
             let p0 = sim.positions[edge.source];
             let p1 = sim.positions[edge.target];
+            if !graph_geometry::edge_coarse_hit_possible(cursor, p0, p1, &camera, bounds, 7.5) {
+                continue;
+            }
             let bidir = visible.directed_pairs.contains(&(edge.target, edge.source));
             let Some(curve) = graph_geometry::compute_edge_screen_curve(p0, p1, bidir, &camera, bounds) else {
                 continue;
             };
-            let dist = graph_geometry::point_to_cubic_bezier_dist(cursor, curve);
-            if dist <= 7.5 && best.is_none_or(|(_, d)| dist < d) {
-                best = Some((ei, dist));
+            if let Some(dist_sq) = graph_geometry::point_to_cubic_bezier_dist_sq(cursor, &curve, 7.5)
+                && best.is_none_or(|(_, d)| dist_sq < d)
+            {
+                best = Some((ei, dist_sq));
             }
         }
         best.map(|(ei, _)| ei)
@@ -765,7 +769,7 @@ fn run_stage_frames() {
             let _ = std::io::stdout().flush();
 
             // --- 5B: GraphPane 1,200 nodes / 2,800 edges zoomed frames + MouseMove ---
-            let snap = Rc::new(build_graph_fixture(1_200, 2_800));
+            let snap = Arc::new(build_graph_fixture(1_200, 2_800));
             let graph_opening = cx.update(|cx| {
                 gpui_kit::open_window(
                     WindowOptions {

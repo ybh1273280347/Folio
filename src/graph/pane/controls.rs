@@ -544,14 +544,7 @@ impl GraphPane {
                                     .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                                     .folio_tooltip("graph-hud", i18n_graph::TOOLTIP_REHEAT.get())
                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.sim.reset_positions(
-                                            &pane.snapshot,
-                                            &pane.visible,
-                                            pane.filter.color_mode,
-                                        );
-                                        pane.needs_initial_fit = true;
-                                        pane.ensure_animating(cx);
-                                        cx.notify();
+                                        pane.reset_layout(cx);
                                     }))
                                     .child(crate::ui::icon(IconName::RotateCcw).size(px(12.)))
                                     .child(i18n_graph::BTN_RELAYOUT.get()),
