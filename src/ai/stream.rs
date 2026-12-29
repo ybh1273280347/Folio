@@ -1407,6 +1407,15 @@ mod tests {
     }
 
     #[test]
+    fn streaming_math_discards_a_retracted_paragraph_at_the_checkpoint() {
+        let prefix = "推导 \\(x\\)\n\n";
+        let mut math = markdown_editor::StreamingMath::from(format!("{prefix}旧段落"));
+        assert!(math.normalized().ends_with("旧段落"));
+        math.update(prefix);
+        assert_eq!(math.normalized().as_ref(), markdown_editor::normalize_math(prefix));
+    }
+
+    #[test]
     fn pacer_checkpoint_matches_full_close_and_normalize_on_every_prefix() {
         let doc = concat!(
             "## 推导\n\n",

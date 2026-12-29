@@ -174,7 +174,7 @@ struct ChatPane {
     transcript_layout: Rc<RefCell<TranscriptHeightIndex>>,
     mounted_item_slots: HashMap<usize, usize>,
     message_to_item: Vec<usize>,
-    turn_preview_cache: HashMap<usize, (usize, usize, Option<String>)>,
+    turn_preview_cache: HashMap<usize, (usize, usize, usize, Option<String>)>,
     header_height_px: Rc<Cell<f32>>,
     scroll: ScrollHandle,
     stick_to_bottom: bool,

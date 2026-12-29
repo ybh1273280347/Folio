@@ -210,6 +210,9 @@ impl StreamingMath {
             self.raw.push_str(&next[cache.stable_raw..]);
             cache.open_fence = None;
             cache.end = cache.stable_raw;
+            if next.len() == cache.end {
+                cache.text = cache.stable_norm.clone().into();
+            }
             return;
         }
         self.raw.clear();

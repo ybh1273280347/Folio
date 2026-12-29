@@ -56,6 +56,7 @@ enum SessionEvent {
 #[derive(Default)]
 pub(super) struct SessionChanges {
     pub(super) reset_transcript: bool,
+    pub(super) answer_replaced: bool,
     pub(super) follow_output: bool,
     pub(super) toast: Option<(String, bool)>,
     pub(super) extension_prefill: Option<(String, bool)>,
@@ -1020,6 +1021,7 @@ impl Session {
                 {
                     if text.as_str() != content {
                         *text = content.to_owned().into();
+                        self.changes.answer_replaced = true;
                     }
                 }
                 self.scroll_to_bottom();

@@ -408,17 +408,19 @@ impl Render for ChatPane {
                                 // Find the last non-empty text part for O(1)-cached minimap preview
                                 // and estimate unmeasured height from total text/part size.
                                 let mut last_text: Option<&str> = None;
+                                let mut last_text_part = 0;
                                 let mut approx_bytes = 0usize;
                                 let mut part_count = 0usize;
                                 for msg in &session.messages[run_start..run_end] {
                                     if let ChatMessage::Assistant { parts, .. } = msg {
-                                        part_count += parts.len();
                                         for part in parts {
+                                            part_count += 1;
                                             if let AssistantPart::Text(t) = part {
                                                 let s = t.as_str();
                                                 approx_bytes += s.len();
                                                 if !s.trim().is_empty() {
                                                     last_text = Some(s);
+                                                    last_text_part = part_count;
                                                 }
                                             }
                                         }
@@ -430,8 +432,8 @@ impl Render for ChatPane {
                                     let cached = self
                                         .turn_preview_cache
                                         .get(&run_start)
-                                        .filter(|(r, l, _)| *r == run_len && *l == text_len)
-                                        .map(|(_, _, p)| p.clone());
+                                        .filter(|(r, n, l, _)| *r == run_len && *n == last_text_part && *l == text_len)
+                                        .map(|(_, _, _, p)| p.clone());
                                     let summary = match cached {
                                         Some(hit) => hit,
                                         None => {
@@ -439,7 +441,7 @@ impl Render for ChatPane {
                                                 .map(|s| transcript_layout::summarize_preview(s, 240))
                                                 .filter(|s| !s.is_empty());
                                             self.turn_preview_cache
-                                                .insert(run_start, (run_len, text_len, computed.clone()));
+                                                .insert(run_start, (run_len, last_text_part, text_len, computed.clone()));
                                             computed
                                         }
                                     };

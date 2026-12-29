@@ -274,12 +274,14 @@ impl ChatPane {
     }
 
     pub(super) fn apply_session_changes(&mut self, changes: SessionChanges, cx: &mut Context<Self>) {
+        if changes.reset_transcript || changes.answer_replaced {
+            self.turn_preview_cache.clear();
+        }
         if changes.reset_transcript {
             self.answer_views.get_mut().clear();
             self.transcript_layout.borrow_mut().clear();
             self.mounted_item_slots.clear();
             self.message_to_item.clear();
-            self.turn_preview_cache.clear();
             self.header_height_px.set(0.0);
             self.collapsed_tool_groups.clear();
             self.expanded_thinking.clear();
