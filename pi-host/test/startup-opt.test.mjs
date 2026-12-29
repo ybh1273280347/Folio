@@ -165,3 +165,50 @@ test('model discovery coalesces in-flight requests, invalidates on configure, an
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('static resource cache invalidates on skill changes and isolates per-session extendResources', async () => {
+  const { folioResources } = await import('../sessions/resources.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-res-cache-test-'));
+  const agentDir = path.join(root, 'ai');
+  const cwd = path.join(root, 'project');
+  const extraSkillDir = path.join(root, 'extra-skills', 'session-only-skill');
+  fs.mkdirSync(path.join(agentDir, 'skills'), { recursive: true });
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(extraSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(extraSkillDir, 'SKILL.md'), '---\nname: session-only-skill\ndescription: isolated\n---\nbody\n');
+
+  try {
+    const l1 = folioResources({ cwd, agentDir, appendSystemPromptOverride: b => b, extensionFactories: [] });
+    await l1.reload();
+    const initialNames = l1.getSkills().skills.map(s => s.name);
+    assert.ok(initialNames.includes('folio-graph'));
+    assert.equal(initialNames.includes('user-added-skill'), false);
+
+    // Extension overlay on session 1 must not leak to session 2.
+    l1.extendResources({
+      skillPaths: [{ path: path.join(root, 'extra-skills'), metadata: { source: 'ext', scope: 'user', origin: 'top-level' } }],
+    });
+    assert.ok(l1.getSkills().skills.some(s => s.name === 'session-only-skill'));
+
+    const l2 = folioResources({ cwd, agentDir, appendSystemPromptOverride: b => b, extensionFactories: [] });
+    await l2.reload();
+    assert.equal(l2.getSkills().skills.some(s => s.name === 'session-only-skill'), false);
+
+    // Adding a user skill invalidates the static base cache immediately on the next session.
+    const userSkillDir = path.join(agentDir, 'skills', 'user-added-skill');
+    fs.mkdirSync(userSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(userSkillDir, 'SKILL.md'), '---\nname: user-added-skill\ndescription: v1\n---\nbody\n');
+    const l3 = folioResources({ cwd, agentDir, appendSystemPromptOverride: b => b, extensionFactories: [] });
+    await l3.reload();
+    assert.equal(l3.getSkills().skills.find(s => s.name === 'user-added-skill')?.description, 'v1');
+
+    // Editing the skill invalidates again.
+    const skillFile = path.join(userSkillDir, 'SKILL.md');
+    fs.writeFileSync(skillFile, '---\nname: user-added-skill\ndescription: v2 updated\n---\nbody\n');
+    const l4 = folioResources({ cwd, agentDir, appendSystemPromptOverride: b => b, extensionFactories: [] });
+    await l4.reload();
+    assert.equal(l4.getSkills().skills.find(s => s.name === 'user-added-skill')?.description, 'v2 updated');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -89,3 +89,15 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
 | 宿主生命周期内 `/v1/models` 请求次数（2 会话） | 2 | **1** | -50%（并发/后续 0 重复请求） |
 | 第 2 会话 `configure_models` | 4.32 ms | **1.23 ms** | -71.5%（真实远程网关省去整次 RTT） |
 
+## 优化阶段 2：静态资源快照复用与并发子导入
+
+- **改动**：[pi-host/sessions/resources.mjs](../../../pi-host/sessions/resources.mjs) 并发导入 4 个 SDK 内部子模块；按内置技能、用户技能与提示词目录递归 `stat` 签名缓存静态基础快照，对 `SYSTEM.md`/`APPEND_SYSTEM.md` 按文件 `stat` 缓存；每个会话仍独立创建 `eventBus`、扩展实例与 `extendResources` 覆盖层，项目上下文文件（`AGENTS.md`/`CLAUDE.md`）保持逐次读取。
+- **验证**：[startup-opt.test.mjs](../../../pi-host/test/startup-opt.test.mjs) 覆盖新增/编辑用户技能即时失效与跨会话 `extendResources` 隔离；本地热缓存复测见 [opt2-resources-local-warm.json](opt2-resources-local-warm.json)。
+
+| 指标（local / warm，3 轮中位数） | 基线 | 阶段 2 后 | 变化 |
+|---|---:|---:|---:|
+| 第 2 会话 `resources_reload` | 7.89 ms | **3.99 ms** | -49.5% |
+| 第 2 会话 `createRecord` | 23.48 ms | **20.11 ms** | -14.4% |
+| 第二个新会话总耗时（`create + snapshot`） | 25.61 ms | **22.16 ms** | -13.5% |
+
+
