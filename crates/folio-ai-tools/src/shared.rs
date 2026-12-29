@@ -238,6 +238,57 @@ pub fn has_utf8_bom(buf: &[u8]) -> bool {
     buf.len() >= 3 && buf[0] == 0xef && buf[1] == 0xbb && buf[2] == 0xbf
 }
 
+#[derive(Debug, Clone)]
+pub struct Utf8TextFile {
+    pub buffer: Vec<u8>,
+    pub raw: String,
+    pub bom: bool,
+    pub size: u64,
+    pub mode: u32,
+}
+
+pub fn read_utf8_text_file(file_path: &Path, max_bytes: usize) -> Result<Utf8TextFile, String> {
+    let meta = fs::metadata(file_path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a regular file".to_owned());
+    }
+    let size = meta.len();
+    if size > max_bytes as u64 {
+        return Err(format!(
+            "File exceeds {} MB limit ({size} bytes)",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let buffer = fs::read(file_path).map_err(|e| e.to_string())?;
+    if let Some(utf16) = detect_utf16_bom(&buffer) {
+        return Err(format!(
+            "Unsupported text encoding ({utf16}; convert to UTF-8 first)"
+        ));
+    }
+    if is_likely_binary(&buffer) {
+        return Err("Binary file is not supported".to_owned());
+    }
+    let bom = has_utf8_bom(&buffer);
+    let slice = if bom { &buffer[3..] } else { &buffer[..] };
+    let raw = std::str::from_utf8(slice)
+        .map_err(|_| "File is not valid UTF-8 text".to_owned())?
+        .to_owned();
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode()
+    };
+    #[cfg(not(unix))]
+    let mode = 0o666;
+    Ok(Utf8TextFile {
+        buffer,
+        raw,
+        bom,
+        size,
+        mode,
+    })
+}
+
 /// Slice a UTF-8 string to at most `max_chars` Unicode scalar values.
 pub fn slice_safe_chars(text: &str, max_chars: usize) -> &str {
     if max_chars == 0 {

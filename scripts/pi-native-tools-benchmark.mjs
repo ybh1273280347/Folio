@@ -260,14 +260,11 @@ function buildEditWorkloads() {
 
 async function runNodeBenchmark(corpusDir, corpusInfo, opts) {
   const batchBase = new URL('./tools/local/batch/', pathToFileURL(opts.hostPath));
-  const { executeBatchSearch } = await import(new URL('search.mjs', batchBase));
-  const { executeQuickOutline, executeReadSlices } = await import(new URL('outline.mjs', batchBase));
-  const { executeApplyEdits } = await import(new URL('edit.mjs', batchBase));
-
   const out = {};
   const workloads = buildSearchWorkloads();
 
   if (opts.only.has('search')) {
+    const { executeBatchSearch } = await import(new URL('search.mjs', batchBase));
     out.search = {};
 
     // Cold glob6Mtime
@@ -359,6 +356,7 @@ async function runNodeBenchmark(corpusDir, corpusInfo, opts) {
   }
 
   if (opts.only.has('outline')) {
+    const { executeQuickOutline, executeReadSlices } = await import(new URL('outline.mjs', batchBase));
     out.outline = {};
     const ow = buildOutlineWorkloads(corpusInfo.outlinePaths);
     for (const [name, fn, input] of [
@@ -383,6 +381,7 @@ async function runNodeBenchmark(corpusDir, corpusInfo, opts) {
   }
 
   if (opts.only.has('edit')) {
+    const { executeApplyEdits } = await import(new URL('edit.mjs', batchBase));
     out.edit = {};
     const { makeEdits } = buildEditWorkloads();
     for (const count of [1, 10, 25, 50]) {

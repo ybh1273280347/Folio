@@ -4,6 +4,7 @@
 //! on background threads, independent of GPUI windows) as well as standalone benchmarks.
 
 pub mod index;
+pub mod outline;
 pub mod search;
 pub mod shared;
 
@@ -82,6 +83,14 @@ impl NativeToolEngine {
                 Err(search::SearchExecError::Fatal(message)) => {
                     error_rpc_result("batch_search_error", message, false)
                 }
+            },
+            "quick_outline" => match outline::execute_quick_outline(project_root, &params, cancel) {
+                Ok(output) => output.into_rpc_result(),
+                Err(outline::OutlineExecError::Cancelled) => cancelled_rpc_result(),
+            },
+            "read_slices" => match outline::execute_read_slices(project_root, &params, cancel) {
+                Ok(output) => output.into_rpc_result(),
+                Err(outline::OutlineExecError::Cancelled) => cancelled_rpc_result(),
             },
             other => error_rpc_result(
                 "unknown_operation",

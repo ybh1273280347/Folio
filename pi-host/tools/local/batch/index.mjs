@@ -4,7 +4,6 @@
  */
 import { Type } from '@sinclair/typebox';
 import { executeApplyEdits } from './edit.mjs';
-import { executeQuickOutline, executeReadSlices } from './outline.mjs';
 
 function textToolResult(text, isError = false, details) {
   return {
@@ -20,48 +19,6 @@ function abortedResult() {
 
 export function batchTools(cwd) {
   return [
-    {
-      name: 'quick_outline',
-      label: '批量大纲',
-      description: '一次提取 1–40 个项目文件的结构大纲与起止行号，覆盖 Markdown（含 YAML frontmatter 与标题）、LaTeX（.tex/.sty/.cls 章节与定理/图表环境）以及常见代码/配置文件（TS/JS/Rust/Python/Go/C/Java/HTML/CSS/JSON/YAML/Shell）。摸排长文档或代码结构时优先先调用本工具，再按行号精准读取。',
-      promptSnippet: 'Extract heading/symbol outlines with line ranges for 1-40 files (.md, .tex, code, JSON/YAML)',
-      parameters: Type.Object({
-        paths: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 40 }),
-        maxChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 24000 })),
-      }, { additionalProperties: false }),
-      async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeQuickOutline(cwd, params, signal);
-          return textToolResult(res.text, res.isError, { fileCount: res.fileCount ?? 0 });
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
-      },
-    },
-    {
-      name: 'read_slices',
-      label: '批量切片读取',
-      description: '一次合并读取多个文件的结构大纲（outlines）和/或精确行号区间切片（lineRanges，格式 "path:start-end"，1-based 闭区间）。适合并行对照多个文档或代码片段。',
-      promptSnippet: 'Batch-read file outlines and exact 1-based line ranges ("path:start-end") in one call',
-      parameters: Type.Object({
-        outlines: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 40 })),
-        lineRanges: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 30 })),
-        maxChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 24000 })),
-      }, { additionalProperties: false }),
-      async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeReadSlices(cwd, params, signal);
-          return textToolResult(res.text, res.isError, {
-            outlineCount: res.outlineCount ?? 0,
-            sliceCount: res.sliceCount ?? 0,
-          });
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
-      },
-    },
     {
       name: 'apply_edits',
       executionMode: 'sequential',

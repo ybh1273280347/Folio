@@ -27,6 +27,8 @@ struct DirectSpec {
     rounds: usize,
     only: Vec<String>,
     search: HashMap<String, Value>,
+    #[serde(default)]
+    outline: HashMap<String, Value>,
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -194,6 +196,40 @@ fn run_direct() -> Result<(), Box<dyn std::error::Error>> {
         );
 
         out.insert("search".into(), Value::Object(search_out));
+    }
+
+    if spec.only.iter().any(|s| s == "outline") {
+        let mut outline_out = serde_json::Map::new();
+        for (name, is_slice) in [("outline20", false), ("largeSlices", true)] {
+            if let Some(input) = spec.outline.get(name) {
+                let mut samples = Vec::new();
+                let mut output_bytes = 0usize;
+                for _ in 0..spec.rounds {
+                    let t = Instant::now();
+                    let res = if is_slice {
+                        folio_ai_tools::outline::execute_read_slices(&corpus_dir, input, &cancel)
+                    } else {
+                        folio_ai_tools::outline::execute_quick_outline(&corpus_dir, input, &cancel)
+                    }
+                    .expect("outline");
+                    samples.push(round_ms(t.elapsed().as_secs_f64() * 1000.0));
+                    if res.is_error {
+                        return Err(format!("rust {name} failed: {}", res.text).into());
+                    }
+                    output_bytes = res.text.len();
+                }
+                let med = round_ms(median(samples.clone()));
+                outline_out.insert(
+                    name.into(),
+                    json!({
+                        "samplesMs": samples,
+                        "medianMs": med,
+                        "outputBytes": output_bytes,
+                    }),
+                );
+            }
+        }
+        out.insert("outline".into(), Value::Object(outline_out));
     }
 
     println!("{}", serde_json::to_string(&Value::Object(out))?);

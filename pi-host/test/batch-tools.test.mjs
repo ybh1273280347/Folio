@@ -71,72 +71,36 @@ test('native batch_search forwards requests, results, and cancellations over Wor
   assert.equal(sent[2].id, reqId);
 });
 
-test('quick_outline and read_slices extract Markdown, LaTeX, Rust, and exact line ranges', async t => {
-  const cwd = await makeTempProject(t);
-  await fs.writeFile(path.join(cwd, 'doc.md'), [
-    '---',
-    'title: 测试',
-    'tags: [demo]',
-    '---',
-    '# 第一章',
-    '正文',
-    '```md',
-    '# 代码块里的假标题',
-    '```',
-    '## 第一节',
-    '内容',
-  ].join('\n'), 'utf8');
+test('native quick_outline and read_slices forward requests over WorkspaceToolBridge', async () => {
+  const sent = [];
+  const bridge = new WorkspaceToolBridge(msg => sent.push(msg), 'native_local', { timeoutMs: 5000 });
+  const owner = { projectKey: 'c:\\project', sessionId: 'session-1' };
+  const tools = nativeLocalTools((op, params, signal) => bridge.request(owner, op, params, signal));
+  const outlineTool = tools.find(t => t.name === 'quick_outline');
+  const sliceTool = tools.find(t => t.name === 'read_slices');
 
-  await fs.writeFile(path.join(cwd, 'paper.tex'), [
-    '\\documentclass{article}',
-    '% \\section{注释里的标题}',
-    '\\begin{document}',
-    '\\section{引言}',
-    '\\begin{theorem}[主定理]',
-    'E = mc^2',
-    '\\end{theorem}',
-    '\\begin{verbatim}',
-    '\\section{verbatim 假标题}',
-    '\\end{verbatim}',
-    '\\subsection*{相关工作}',
-    '\\end{document}',
-  ].join('\n'), 'utf8');
-
-  const outlineTool = getTool(cwd, 'quick_outline');
-  const outlineRes = await outlineTool.execute('call-o', { paths: ['doc.md', 'paper.tex'] });
-  assert.equal(outlineRes.isError, false);
-  const outlineText = outlineRes.content[0].text;
-  assert.match(outlineText, /L1-L4 \[frontmatter\]/);
-  assert.match(outlineText, /L5-L11 \[h1\] 第一章/);
-  assert.match(outlineText, /L10-L11 \[h2\] 第一节/);
-  assert.doesNotMatch(outlineText, /代码块里的假标题/);
-  assert.match(outlineText, /L4-L12 \[section\] 引言/);
-  assert.match(outlineText, /L5-L7 \[env\] theorem: 主定理/);
-  assert.match(outlineText, /L11-L12 \[subsection\] 相关工作/);
-  assert.doesNotMatch(outlineText, /注释里的标题/);
-  assert.doesNotMatch(outlineText, /verbatim 假标题/);
-
-  const sliceTool = getTool(cwd, 'read_slices');
-  const sliceRes = await sliceTool.execute('call-s', {
-    outlines: ['doc.md'],
-    lineRanges: ['paper.tex:4-7'],
+  const p1 = outlineTool.execute('call-o', { paths: ['doc.md', 'paper.tex'] });
+  assert.equal(sent[0].operation, 'quick_outline');
+  assert.deepEqual(sent[0].params, { paths: ['doc.md', 'paper.tex'] });
+  bridge.respond({
+    ...owner,
+    id: sent[0].id,
+    result: { status: 'ok', text: '## Outline: doc.md (11 lines)\nL1-L4 [frontmatter]', isError: false, details: { fileCount: 2 } },
   });
-  assert.equal(sliceRes.isError, false);
-  assert.match(sliceRes.content[0].text, /## Outline: doc\.md/);
-  assert.match(sliceRes.content[0].text, /## Slice: paper\.tex:4-7/);
-  assert.match(sliceRes.content[0].text, /6: E = mc\^2/);
-});
+  const r1 = await p1;
+  assert.equal(r1.isError, false);
+  assert.match(r1.content[0].text, /L1-L4 \[frontmatter\]/);
 
-test('slices share one snapshot with the outline and report out-of-range requests', async t => {
-  const cwd = await makeTempProject(t);
-  await fs.writeFile(path.join(cwd, 'a.md'), '# Heading\nbody');
-  const reads = t.mock.method(fs, 'readFile');
-  const res = await getTool(cwd, 'read_slices').execute('slices', {
-    outlines: ['a.md'], lineRanges: ['./a.md:2', 'a.md:99'],
+  const p2 = sliceTool.execute('call-s', { outlines: ['doc.md'], lineRanges: ['paper.tex:4-7'] });
+  assert.equal(sent[1].operation, 'read_slices');
+  bridge.respond({
+    ...owner,
+    id: sent[1].id,
+    result: { status: 'ok', text: '## Outline: doc.md\n## Slice: paper.tex:4-7', isError: false, details: { outlineCount: 1, sliceCount: 1 } },
   });
-  assert.equal(reads.mock.callCount(), 1);
-  assert.equal(res.isError, true);
-  assert.match(res.content[0].text, /Heading[\s\S]*2: body[\s\S]*Error: Start line 99/);
+  const r2 = await p2;
+  assert.equal(r2.isError, false);
+  assert.deepEqual(r2.details, { outlineCount: 1, sliceCount: 1 });
 });
 
 test('apply_edits preserves CRLF/BOM and emits unified patches', async t => {
