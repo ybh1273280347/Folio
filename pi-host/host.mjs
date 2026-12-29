@@ -236,7 +236,7 @@ function uiContext(record) {
   };
 }
 
-async function configureModels(record) {
+async function resolveMagpieModels() {
   const startMs = profileEnabled ? performance.now() : 0;
   const version = modelsConfigVersion;
   const baseUrl = `${settings.baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
@@ -281,6 +281,13 @@ async function configureModels(record) {
       models = await remoteModelsCache.promise;
     }
   }
+  if (profileEnabled) recordSpan('resolve_magpie_models', startMs, performance.now(), { source, cacheHit, modelCount: models.length });
+  return { configured, baseUrl, models, source, cacheHit };
+}
+
+async function configureModels(record, prefetched) {
+  const startMs = profileEnabled ? performance.now() : 0;
+  const { configured, baseUrl, models, source, cacheHit } = prefetched ?? await resolveMagpieModels();
   if (record.disposal) return;
   measureSync('configure_models_register_provider', () =>
     record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models: models.map(m => ({ ...m })) }));
@@ -311,45 +318,48 @@ async function createRecord(cwd, manager, replacement) {
     { name: 'batch_tools', run: () => import('./tools/local/batch/index.mjs') },
     { name: 'path_utils', run: () => import(new URL('./core/tools/path-utils.js', sdk)) },
   ]);
-  const [{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
-    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }] = await runtime;
+  // Overlap Magpie model discovery (including remote /v1/models RTT) with SDK/tool imports.
+  const [[{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
+    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }], prefetchedModels] = await Promise.all([
+    runtime,
+    resolveMagpieModels(),
+  ]);
   const theme = globalThis[Symbol.for('@earendil-works/pi-coding-agent:theme')];
-  const models = await measureAsync('model_runtime_create', () => ModelRuntime.create());
   const record = { project, id, cwd, manager, theme, sequence: 0, running: false, failed: false,
-    pending: new Map(), editorText: '', retained: true, models,
+    pending: new Map(), editorText: '', retained: true, models: undefined,
     partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
   measureSync('restore_partial', () => restoreInterruptedPartial(manager));
-  await configureModels(record);
-  const inlineExtensions = [
-    Object.assign(createCodemodeExtension({ mode: 'on' }), { profileName: 'codemode' }),
-    Object.assign(createToolSearchExtension(), { profileName: 'tool_search' }),
-    Object.assign(await folioMcp(agentDir), { profileName: 'mcp' }),
-    Object.assign(pi => pi.on('before_agent_start', () => {
-      const now = new Date();
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      // Persist a hidden, append-only context message. Tool rounds reuse it and old turns never change.
-      return { message: { customType: 'folio_runtime_context', display: false,
-        content: `<folio_runtime_context>\n本轮开始时的本地时间：${now.toLocaleString('zh-CN', { dateStyle: 'full', timeStyle: 'long' })}\n时区：${timeZone}\nUTC：${now.toISOString()}\n</folio_runtime_context>`,
-        details: { utc: now.toISOString(), timeZone } } };
-    }), { profileName: 'runtime_context' }),
-    Object.assign(pi => pi.on('tool_call', async event => {
-      if (!['bash', 'powershell', 'run_python'].includes(event.toolName)) return;
-      const python = event.toolName === 'run_python';
-      const source = String(python ? event.input.source : event.input.command);
-      if (deletesFiles(source, event.toolName)) {
-        return { block: true, reason: '禁止执行删除命令。请使用 folio_move_to_trash 将项目文件移入废纸篓。' };
-      }
-      const ok = await uiContext(record).confirm(
-        python ? '运行 Python 脚本' : `执行 ${event.toolName} 命令`,
-        source,
-        { commandApproval: true, toolCallId: event.toolCallId },
-      );
-      if (!ok) return { block: true, reason: '用户拒绝执行命令' };
-    }), { profileName: 'tool_call_guard' }),
-  ];
-  const loader = measureSync('resources_init', () => folioResources({ cwd, agentDir,
-    // Keep identity/policy fixed; changing a timestamp in the system prefix would invalidate its cache.
-    appendSystemPromptOverride: base => [...base, `你是 Folio 中的 AI 助手。Folio 是用户正在使用的桌面笔记与项目工作空间，pi 是你的内部执行引擎。
+  const loaderPromise = (async () => {
+    const inlineExtensions = [
+      Object.assign(createCodemodeExtension({ mode: 'on' }), { profileName: 'codemode' }),
+      Object.assign(createToolSearchExtension(), { profileName: 'tool_search' }),
+      Object.assign(await folioMcp(agentDir), { profileName: 'mcp' }),
+      Object.assign(pi => pi.on('before_agent_start', () => {
+        const now = new Date();
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        // Persist a hidden, append-only context message. Tool rounds reuse it and old turns never change.
+        return { message: { customType: 'folio_runtime_context', display: false,
+          content: `<folio_runtime_context>\n本轮开始时的本地时间：${now.toLocaleString('zh-CN', { dateStyle: 'full', timeStyle: 'long' })}\n时区：${timeZone}\nUTC：${now.toISOString()}\n</folio_runtime_context>`,
+          details: { utc: now.toISOString(), timeZone } } };
+      }), { profileName: 'runtime_context' }),
+      Object.assign(pi => pi.on('tool_call', async event => {
+        if (!['bash', 'powershell', 'run_python'].includes(event.toolName)) return;
+        const python = event.toolName === 'run_python';
+        const source = String(python ? event.input.source : event.input.command);
+        if (deletesFiles(source, event.toolName)) {
+          return { block: true, reason: '禁止执行删除命令。请使用 folio_move_to_trash 将项目文件移入废纸篓。' };
+        }
+        const ok = await uiContext(record).confirm(
+          python ? '运行 Python 脚本' : `执行 ${event.toolName} 命令`,
+          source,
+          { commandApproval: true, toolCallId: event.toolCallId },
+        );
+        if (!ok) return { block: true, reason: '用户拒绝执行命令' };
+      }), { profileName: 'tool_call_guard' }),
+    ];
+    const loader = measureSync('resources_init', () => folioResources({ cwd, agentDir,
+      // Keep identity/policy fixed; changing a timestamp in the system prefix would invalidate its cache.
+      appendSystemPromptOverride: base => [...base, `你是 Folio 中的 AI 助手。Folio 是用户正在使用的桌面笔记与项目工作空间，pi 是你的内部执行引擎。
 你的职责是结合当前项目、用户选区、附件与会话上下文，帮助用户阅读、写作、研究、处理文档和修改代码。默认使用用户的语言，清楚区分已验证的事实、推断和未完成的工作；工具执行成功后才能声称操作已完成。
 以“Folio 中的 AI 助手”说明你的应用身份；底层模型身份仅依据实际配置或已知信息回答，不编造型号、提供方或能力。
 每次调用命令工具时，默认工作目录都是当前 Folio 会话的项目目录。运行项目内命令时直接使用相对路径，省略开头的 cd 或 Set-Location。仅在命令需要从其他目录运行时才切换目录。
@@ -357,8 +367,16 @@ async function createRecord(cwd, manager, replacement) {
 批量查询与文本编辑指引：需要执行 2 条及以上搜索、路径查找或只读 git 查询时，优先用 batch_search 一次合并；摸排长文档或代码结构（含 .md/.tex/代码）时，先用 quick_outline 获取行号大纲，再用 read_slices 或 read 精准读取区间；同轮多处或跨文件文本修改优先用 apply_edits 全量预校验后逐文件提交，失败时尝试回滚（大批量可用 bestEffort: true）。修改 .canvas、.drawio、.base 文件仍使用对应的 Folio 专用工具。
 回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
 每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
-    extensionFactories: inlineExtensions }));
-  await measureAsync('resources_reload', () => loader.reload());
+      extensionFactories: inlineExtensions }));
+    await measureAsync('resources_reload', () => loader.reload());
+    return loader;
+  })();
+  const [models, loader] = await Promise.all([
+    measureAsync('model_runtime_create', () => ModelRuntime.create()),
+    loaderPromise,
+  ]);
+  record.models = models;
+  await configureModels(record, prefetchedModels);
   const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
     resourceLoader: loader, customTools: [pythonTool(cwd), ...batchTools(cwd), ...webTools(() => settings, cwd, root),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
@@ -614,7 +632,7 @@ async function dispatch(command) {
     settings = command.settings;
     modelsConfigVersion += 1;
     remoteModelsCache = undefined;
-    await Promise.all([...sessions.records()].map(configureModels));
+    await Promise.all([...sessions.records()].map(record => configureModels(record)));
     return response();
   }
   if (command.projectKey !== projectKey(command.cwd)) throw new Error('项目标识不匹配');

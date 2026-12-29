@@ -122,5 +122,18 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
 | 稳态 RSS（`direct_new`） | 161.36 MiB | **117.88 MiB** | **-26.9% (-43.5 MiB)** | 155.50 MiB | **117.07 MiB** | 163.41 MiB | **119.73 MiB** |
 | 总 CPU 时间（`direct_new`） | 1,921 ms | **749 ms** | **-61.0%** | 2,233 ms | **999 ms** | 2,061 ms | **890 ms** |
 
+## 优化阶段 4：模型发现与运行时导入并行、ModelRuntime 与资源重载并行
+
+- **改动**：[pi-host/host.mjs](../../../pi-host/host.mjs) 将 `resolveMagpieModels()` 抽离并在 `createRecord` 入口与 `runtime_imports` 并行触发，使远程 `/v1/models` 网络等待与 SDK 模块加载重叠；随后并行执行 `ModelRuntime.create()` 与 `folioMcp + loader.reload()`。
+- **验证**：[startup-opt.test.mjs](../../../pi-host/test/startup-opt.test.mjs) 全部通过；原始数据见 [opt4-overlap-warm.json](opt4-overlap-warm.json)（本地/回环 0 ms）与 [opt4-overlap-http-150ms.json](opt4-overlap-http-150ms.json)（模拟 150 ms 远程网关 RTT）。
+
+| 指标（warm，3 轮中位数） | 阶段 3 http/0ms | 阶段 4 http/0ms | 阶段 4 local | 阶段 4 http/150ms RTT |
+|---|---:|---:|---:|---:|
+| `create_session → 首次 snapshot` | 331.34 ms | **307.42 ms** | 309.36 ms | 445.50 ms（与 211.7 ms 运行时导入重叠） |
+| 启动 → 首次 `snapshot`（新建） | 584.78 ms | **556.89 ms** | 544.26 ms | 678.24 ms |
+| 启动 → 首轮模拟首字（新建） | 664.47 ms | **627.68 ms** | 630.51 ms | 749.13 ms |
+| 第二个新会话（`create + snapshot`） | 22.19 ms | **17.05 ms** | 19.28 ms | — |
+
+
 
 
