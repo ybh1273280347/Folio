@@ -17,12 +17,24 @@ pub(super) fn plan(
     unit: BlockId,
     raw: &str,
 ) -> (Range<usize>, String) {
+    let steps: Vec<&Step> = tx.steps.iter().collect();
+    let inverse: Vec<&Step> = tx.inverse.iter().collect();
+    plan_unit(doc, &steps, &inverse, unit, raw)
+}
+
+pub(super) fn plan_unit(
+    doc: &EditorDocument,
+    steps: &[&Step],
+    inverse: &[&Step],
+    unit: BlockId,
+    raw: &str,
+) -> (Range<usize>, String) {
     // A command may touch several unrelated syntax units (e.g. formatting
     // a multi-paragraph selection). Plan each one against its own source.
     let belongs = |id| super::source::SourceDocument::unit(doc, id) == Some(unit);
     let mut text_blocks = Vec::new();
     let mut structure = false;
-    for step in &tx.steps {
+    for &step in steps {
         match step {
             Step::ReplaceText { block, .. } if belongs(*block) => {
                 if !text_blocks.contains(block) {
@@ -51,7 +63,7 @@ pub(super) fn plan(
             let mut old = current.clone();
             let mut first = current.len();
             let mut tail = current.len();
-            for step in &tx.inverse {
+            for &step in inverse {
                 let Step::ReplaceText {
                     block: edited,
                     range,
@@ -87,7 +99,7 @@ pub(super) fn plan(
             return (first..last, replacement);
         }
     }
-    match (&tx.steps[..], &tx.inverse[..]) {
+    match (steps, inverse) {
         ([Step::SetStyle { block, style }], [Step::SetStyle { .. }]) if *block == unit => {
             let prefix_len = super::style::BlockStyle::strip_comment_prefix(raw)
                 .map_or(0, |(_, len)| len);
@@ -341,6 +353,22 @@ pub(super) fn split_paragraph(
     Some((before, after))
 }
 
+fn is_plain_markdown_byte(b: u8) -> bool {
+    !matches!(
+        b,
+        b'\\' | b'*' | b'_' | b'`' | b'[' | b']' | b'<' | b'>' | b'~' | b'$' | b'&' | b'!' | b'='
+            | b'\n' | b'\r' | b'|'
+    )
+}
+
+fn is_plain_unmarked_range(inline: &InlineText, range: Range<usize>) -> bool {
+    inline.pieces().all(|(piece, marks, atom)| {
+        piece.end <= range.start
+            || piece.start >= range.end
+            || (atom.is_none() && *marks == Default::default())
+    })
+}
+
 fn inline_edit(
     doc: &EditorDocument,
     unit: BlockId,
@@ -355,6 +383,49 @@ fn inline_edit(
             range.clone(),
             serialize::inline_fragment(insert, range.start == 0),
         ));
+    }
+    if unit == block
+        && matches!(doc.kind(unit), Some(BlockKindData::Paragraph))
+        && is_plain_unmarked_range(insert, 0..insert.len())
+        && !insert.text().contains(['\n', '\r'])
+    {
+        // Plain prefix fast path: when raw and old match byte-for-byte through
+        // `range.end` with zero Markdown syntax bytes or marks, we can splice
+        // directly without running `markdown::to_mdast`.
+        if let Some(raw_prefix) = raw.get(..range.end)
+            && old.text().get(..range.end) == Some(raw_prefix)
+            && is_plain_unmarked_range(old, 0..range.end)
+            && raw_prefix.bytes().all(is_plain_markdown_byte)
+            && raw
+                .as_bytes()
+                .get(range.end)
+                .is_none_or(|&b| is_plain_markdown_byte(b))
+        {
+            return Some((
+                range.clone(),
+                serialize::inline_fragment(insert, range.start == 0),
+            ));
+        }
+        // Symmetric plain suffix fast path for edits after inline formatting.
+        let tail_len = old.len() - range.start;
+        if range.start > 0
+            && let Some(raw_tail_start) = raw.len().checked_sub(tail_len)
+            && raw_tail_start > 0
+            && raw.is_char_boundary(raw_tail_start)
+            && let Some(raw_suffix) = raw.get(raw_tail_start..)
+            && old.text().get(range.start..) == Some(raw_suffix)
+            && is_plain_unmarked_range(old, range.start..old.len())
+            && raw_suffix.bytes().all(is_plain_markdown_byte)
+            && raw
+                .as_bytes()
+                .get(raw_tail_start - 1)
+                .is_some_and(|&b| is_plain_markdown_byte(b))
+        {
+            return Some((
+                raw_tail_start..raw_tail_start + range.len(),
+                serialize::inline_fragment(insert, false),
+            ));
+        }
     }
     if unit == block
         && matches!(doc.kind(unit), Some(BlockKindData::Heading { .. }))

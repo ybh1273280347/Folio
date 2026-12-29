@@ -2,6 +2,24 @@
 
 use super::*;
 
+fn inherited_marks_in_inline(inline: &InlineText, offset: usize) -> TextMark {
+    let before = inline.mark_before(offset);
+    let after = inline.mark_after(offset);
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => b.clone(),
+        (Some(b), _) => {
+            let mut mark = b.clone();
+            for kind in [MarkKind::Link, MarkKind::Code] {
+                if !kind.extends_at_boundary() {
+                    mark = MarkChange::new().clear(kind).apply(&mark);
+                }
+            }
+            mark
+        }
+        _ => TextMark::default(),
+    }
+}
+
 impl BlockEditorModel {
     /// Marks for text typed at `pos` (D6): bold/italic/strike/underline/
     /// highlight extend at their trailing edge; link and code only apply
@@ -10,21 +28,7 @@ impl BlockEditorModel {
         let Some(inline) = self.doc.inline(pos.block) else {
             return TextMark::default();
         };
-        let before = inline.mark_before(pos.offset);
-        let after = inline.mark_after(pos.offset);
-        match (before, after) {
-            (Some(b), Some(a)) if b == a => b.clone(),
-            (Some(b), _) => {
-                let mut mark = b.clone();
-                for kind in [MarkKind::Link, MarkKind::Code] {
-                    if !kind.extends_at_boundary() {
-                        mark = MarkChange::new().clear(kind).apply(&mark);
-                    }
-                }
-                mark
-            }
-            _ => TextMark::default(),
-        }
+        inherited_marks_in_inline(inline, pos.offset)
     }
 
     /// Per-leaf `(block, start, end)` covered by a text range.
@@ -79,6 +83,59 @@ impl BlockEditorModel {
             return result;
         }
         self.insert_text_at_selection(text, origin)
+    }
+
+    /// Replace a batch of `(block, start, end, replacement)` text ranges in a
+    /// single transaction when all replacements are single-line (e.g. Replace All).
+    /// Callers pass ranges in document order; they are applied in reverse order so
+    /// earlier offsets within each leaf stay valid.
+    pub(crate) fn replace_text_ranges(
+        &mut self,
+        edits: Vec<(BlockId, usize, usize, String)>,
+        origin: EditOrigin,
+    ) -> Result<(), CommandError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if edits.iter().all(|(_, _, _, resolved)| !resolved.contains('\n')) {
+            self.transact(origin, |tx| {
+                let mut last_caret = None;
+                for (block, start, end, resolved) in edits.into_iter().rev() {
+                    if tx.doc.plain(block).is_some() {
+                        let clean = resolved.replace('\r', "");
+                        tx.replace_plain(block, start..end, &clean)?;
+                        last_caret = Some(BlockPosition::new(block, start + clean.len()));
+                    } else if let Some(inline) = tx.doc.inline(block) {
+                        let marks = inherited_marks_in_inline(inline, start);
+                        let insert = InlineText::plain(&resolved, marks);
+                        let len = insert.len();
+                        tx.replace_text(block, start..end, insert)?;
+                        last_caret = Some(BlockPosition::new(block, start + len));
+                    } else {
+                        return Err(CommandError::NotEditable(block));
+                    }
+                }
+                Ok(last_caret.map(BlockSelection::caret))
+            })?;
+            return Ok(());
+        }
+        self.history.begin_transaction();
+        let mut result: Result<(), CommandError> = Ok(());
+        for (block, start, end, resolved) in edits.into_iter().rev() {
+            if let Err(err) = self
+                .set_selection(BlockSelection::Text {
+                    anchor: BlockPosition::new(block, start),
+                    head: BlockPosition::new(block, end),
+                })
+                .map_err(CommandError::from)
+                .and_then(|_| self.insert_text(&resolved, origin))
+            {
+                result = Err(err);
+                break;
+            }
+        }
+        self.history.commit_transaction();
+        result
     }
 
     /// Replace a `BlockSelection::Blocks` by one empty paragraph holding
@@ -394,6 +451,7 @@ impl BlockEditorModel {
     }
 
     pub(super) fn apply_multiline_math_rule(&mut self, pos: BlockPosition) -> Result<bool, CommandError> {
+        const MAX_MULTILINE_MATH_SIBLINGS: usize = 64;
         let is_prose = |id: BlockId| {
             self.doc.kind(id) == Some(&BlockKindData::Paragraph)
                 && self.doc.inline(id).is_some_and(|inline| {
@@ -409,14 +467,44 @@ impl BlockEditorModel {
             return Ok(false);
         };
         let siblings = self.doc.children(parent);
-        let first = siblings[..index]
-            .iter()
-            .rposition(|id| !is_prose(*id))
-            .map_or(0, |ix| ix + 1);
-        let last = (index + 1..siblings.len())
-            .find(|ix| !is_prose(siblings[*ix]))
-            .unwrap_or(siblings.len());
-        if last - first == 1 {
+        let min_first = index.saturating_sub(MAX_MULTILINE_MATH_SIBLINGS);
+        let max_last = (index + 1 + MAX_MULTILINE_MATH_SIBLINGS).min(siblings.len());
+        let curr_text = self.doc.inline(pos.block).expect("prose leaf").text();
+        let curr_has_open = curr_text.contains("$$") || curr_text.contains("\\[");
+        let curr_has_close = curr_text.contains("$$") || curr_text.contains("\\]");
+        let mut prev_open = None;
+        for ix in (min_first..index).rev() {
+            let id = siblings[ix];
+            if !is_prose(id) {
+                break;
+            }
+            let text = self.doc.inline(id).expect("prose leaf").text();
+            if text.contains("$$") || text.contains("\\[") {
+                prev_open = Some(ix);
+                break;
+            }
+        }
+        if prev_open.is_none() && !curr_has_open {
+            return Ok(false);
+        }
+        let mut next_close = None;
+        for ix in index + 1..max_last {
+            let id = siblings[ix];
+            if !is_prose(id) {
+                break;
+            }
+            let text = self.doc.inline(id).expect("prose leaf").text();
+            if text.contains("$$") || text.contains("\\]") {
+                next_close = Some(ix);
+                break;
+            }
+        }
+        if next_close.is_none() && !curr_has_close {
+            return Ok(false);
+        }
+        let first = prev_open.unwrap_or(index);
+        let last = next_close.map_or(index + 1, |ix| ix + 1);
+        if last - first <= 1 {
             return Ok(false);
         }
         // Typed Enter creates sibling paragraphs. Recognize the complete display

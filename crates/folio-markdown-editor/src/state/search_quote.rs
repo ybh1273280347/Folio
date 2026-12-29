@@ -160,10 +160,16 @@ impl BlockEditorState {
 impl BlockEditorModel {
     /// Return a saved quote's document-order key using the same anchor as navigation.
     pub fn quote_order_key(&self, quote: &str, occurrence: usize) -> Option<(u32, usize)> {
+        let (_, rank, offset) = self.quote_order_block(quote, occurrence)?;
+        Some((rank, offset))
+    }
+
+    /// Return `(anchor_block, rank, offset)` for incremental annotation-order caching.
+    pub fn quote_order_block(&self, quote: &str, occurrence: usize) -> Option<(BlockId, u32, usize)> {
         let BlockSelection::Text { anchor, .. } = self.quote_selection(quote, occurrence, true)? else {
             unreachable!("quote selection always returns a text range");
         };
-        Some((self.doc.order.rank(anchor.block)?, anchor.offset))
+        Some((anchor.block, self.doc.order.rank(anchor.block)?, anchor.offset))
     }
 
     /// Match the same saved range that deletion will edit, even when the
@@ -759,28 +765,11 @@ impl BlockEditorState {
                 (block, start, end, resolved)
             })
             .collect();
-        // Reverse order keeps earlier byte offsets valid within each leaf block.
+        // Apply all single-line matches in one batched transaction so SourceDocument
+        // commits once and undo history stays O(M).
         self.edit(
             EditOrigin::Api,
-            |model| {
-                model.history.begin_transaction();
-                let mut result: Result<(), CommandError> = Ok(());
-                for (block, start, end, resolved) in edits.into_iter().rev() {
-                    if let Err(err) = model
-                        .set_selection(BlockSelection::Text {
-                            anchor: BlockPosition::new(block, start),
-                            head: BlockPosition::new(block, end),
-                        })
-                        .map_err(CommandError::from)
-                        .and_then(|_| model.insert_text(&resolved, EditOrigin::Api))
-                    {
-                        result = Err(err);
-                        break;
-                    }
-                }
-                model.history.commit_transaction();
-                result
-            },
+            |model| model.replace_text_ranges(edits, EditOrigin::Api),
             cx,
         );
         (count, false)

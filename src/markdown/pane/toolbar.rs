@@ -535,7 +535,7 @@ impl MarkdownPane {
         let rel_x = (sel_bounds.center().x - pane_origin.x - toolbar_w / 2.)
             .max(px(12.))
             .min((pane_size.width - toolbar_w - px(12.)).max(px(12.)));
-        let has_question = self.question_ranges.as_ref().is_some_and(|(_, ranges)| {
+        let has_question = self.question_ranges.as_ref().is_some_and(|(_, _, _, ranges)| {
             ranges.iter().any(|(_, selection)| selection == editor.model().selection())
         });
         let raw_y = sel_bounds.origin.y - pane_origin.y - if has_question { px(68.) } else { px(48.) };

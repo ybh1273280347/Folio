@@ -37,8 +37,9 @@ pub(crate) struct UndoEntry {
     intent: EditIntent,
     /// Forward steps, in application order (for redo).
     pub(crate) steps: Vec<Step>,
-    /// Inverse steps, in the order to apply them (for undo).
-    pub(crate) inverse: Vec<Step>,
+    /// Inverse steps stored in forward-application order so coalescing appends
+    /// in O(1) amortized; undo replays `inverse_rev.iter().rev()`.
+    pub(crate) inverse_rev: Vec<Step>,
     pub(crate) selection_before: BlockSelection,
     pub(crate) selection_after: BlockSelection,
 }
@@ -47,9 +48,7 @@ impl UndoEntry {
     fn absorb(&mut self, tx: Transaction, after: super::source::SourceDocument) {
         self.source_after = after;
         self.steps.extend(tx.steps);
-        let mut inverse = tx.inverse;
-        inverse.append(&mut self.inverse);
-        self.inverse = inverse;
+        self.inverse_rev.extend(tx.inverse.into_iter().rev());
         self.selection_after = tx.selection_after;
     }
 }
@@ -137,12 +136,14 @@ impl BlockUndoManager {
     }
 
     fn entry(tx: Transaction, intent: EditIntent, source_before: super::source::SourceDocument, source_after: super::source::SourceDocument) -> UndoEntry {
+        let mut inverse_rev = tx.inverse;
+        inverse_rev.reverse();
         UndoEntry {
             source_before,
             source_after,
             intent,
             steps: tx.steps,
-            inverse: tx.inverse,
+            inverse_rev,
             selection_before: tx.selection_before,
             selection_after: tx.selection_after,
         }

@@ -188,6 +188,10 @@ impl MermaidRenderer {
         self.jobs.retain(|id, _| retained.contains(id));
     }
 
+    pub fn has_tracked_blocks(&self) -> bool {
+        !self.blocks.is_empty() || !self.jobs.is_empty()
+    }
+
     pub fn is_idle(&self) -> bool {
         self.jobs.is_empty()
     }

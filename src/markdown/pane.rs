@@ -273,6 +273,7 @@ pub struct MarkdownPane {
     visual_needs_sync: bool,
     pending_source_jump: Option<PendingSourceJump>,
     source_heading_highlight_timer: Task<()>,
+    source_outline_task: Task<()>,
     visual_editor: Entity<BlockEditorState>,
     extensions: MarkdownExtensions,
     preview_extensions: MarkdownExtensions,
@@ -377,10 +378,10 @@ pub struct MarkdownPane {
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
-    canvas_highlight_ends: Option<(u64, u64, Vec<(BlockPosition, usize)>)>,
+    canvas_highlight_ends: Option<(u64, u64, bool, Vec<(BlockPosition, usize)>)>,
     questions: Rc<Vec<crate::ai::Question>>,
-    question_ranges: Option<(u64, Vec<(usize, BlockSelection)>)>,
-    annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
+    question_ranges: Option<(u64, u64, bool, Vec<(usize, BlockSelection)>)>,
+    annotation_order: RefCell<Option<(u64, u64, bool, Vec<(usize, Option<BlockId>)>)>>,
     active_annotation_id: Option<u64>,
     editing_popover_annotation: bool,
     active_highlight_span: Option<(BlockId, Range<usize>, String, usize)>,
@@ -1383,6 +1384,7 @@ impl MarkdownPane {
             visual_needs_sync: false,
             pending_source_jump: None,
             source_heading_highlight_timer: Task::ready(()),
+            source_outline_task: Task::ready(()),
             visual_editor,
             extensions,
             preview_extensions,
@@ -1571,6 +1573,9 @@ impl MarkdownPane {
     }
 
     fn retain_mermaid_blocks(&mut self, cx: &mut Context<Self>) {
+        if !self.mermaid.read(cx).has_tracked_blocks() {
+            return;
+        }
         let ids: Vec<_> = self.visual_editor.read(cx).model().document().leaves()
             .filter(|block| block.code_language().is_some_and(|language| language.eq_ignore_ascii_case("mermaid")))
             .map(|block| block.id())
@@ -1996,7 +2001,7 @@ impl MarkdownPane {
                     pane.text = PaneText::Shared(next_text.clone());
                     pane.visual_needs_sync = true;
                     pane.annotation_order.get_mut().take();
-                    pane.parse_outline();
+                    pane.schedule_source_outline_parse(cx);
                     if !pane.questions.is_empty() {
                         pane.sync_source_question_highlights(cx);
                     }
@@ -2021,6 +2026,20 @@ impl MarkdownPane {
         self.source_needs_sync = true;
         self.sync_source_question_highlights(cx);
         editor
+    }
+
+    fn schedule_source_outline_parse(&mut self, cx: &mut Context<Self>) {
+        self.source_outline_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.source {
+                    pane.parse_outline();
+                    cx.notify();
+                }
+            });
+        });
     }
 
     fn load_source(&mut self, preserve_viewport: bool, window: &mut Window, cx: &mut Context<Self>) {

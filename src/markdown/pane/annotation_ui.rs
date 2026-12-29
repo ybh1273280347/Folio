@@ -636,25 +636,61 @@ impl MarkdownPane {
 
                 let editor = self.visual_editor.read(cx);
                 let revision = editor.model().revision();
+                let structure_revision = editor.structure_revision();
                 let mut order = self.annotation_order.borrow_mut();
                 // Quote lookup can scan the document. Reuse the order while the
-                // text and records are unchanged, including during drawer animation.
-                if order.as_ref().is_none_or(|(cached, _)| *cached != revision) {
+                // text and records are unchanged, or when edits only touched
+                // leaves that do not hold any resolved annotation.
+                let needs_order_refresh = match order.as_ref() {
+                    Some((cached_rev, cached_struct, _, _))
+                        if *cached_rev == revision && *cached_struct == structure_revision =>
+                    {
+                        false
+                    }
+                    Some((cached_rev, cached_struct, false, entries))
+                        if !self.visual_needs_sync && *cached_struct == structure_revision =>
+                    {
+                        editor
+                            .edited_leaves_since(*cached_rev)
+                            .is_none_or(|mut edited| {
+                                edited.any(|id| entries.iter().any(|(_, block)| *block == Some(id)))
+                            })
+                    }
+                    _ => true,
+                };
+                if needs_order_refresh {
                     let source_model = self.visual_needs_sync.then(|| {
                         BlockEditorModel::from_markdown(self.text.as_str(), self.extensions.clone())
                             .expect("Markdown source parses with the configured extensions")
                     });
                     let model = source_model.as_ref().unwrap_or_else(|| editor.model());
-                    let mut indices: Vec<_> = (0..self.annotations.len()).collect();
-                    indices.sort_by_cached_key(|&index| {
-                        let item = &self.annotations[index];
-                        let position = model.quote_order_key(&item.quote, item.occurrence);
-                        // Use the saved ID to break ties and keep unresolved items stable.
-                        (!item.pinned, position.is_none(), position, item.id)
-                    });
-                    *order = Some((revision, indices));
+                    let mut keyed: Vec<(usize, Option<BlockId>, (bool, bool, Option<(u32, usize)>, u64))> =
+                        (0..self.annotations.len())
+                            .map(|index| {
+                                let item = &self.annotations[index];
+                                let resolved = model.quote_order_block(&item.quote, item.occurrence);
+                                let block = resolved.map(|(b, _, _)| b);
+                                let pos = resolved.map(|(_, rank, off)| (rank, off));
+                                // Use the saved ID to break ties and keep unresolved items stable.
+                                (index, block, (!item.pinned, pos.is_none(), pos, item.id))
+                            })
+                            .collect();
+                    keyed.sort_by_key(|(_, _, key)| *key);
+                    let has_unresolved = keyed.iter().any(|(_, block, _)| block.is_none());
+                    let entries = keyed
+                        .into_iter()
+                        .map(|(index, block, _)| (index, block))
+                        .collect();
+                    *order = Some((revision, structure_revision, has_unresolved, entries));
+                } else if let Some((cached_rev, _, _, _)) = order.as_mut() {
+                    *cached_rev = revision;
                 }
-                let cards = order.as_ref().expect("annotation order is populated").1.iter().map(|&index| {
+                let cards = order
+                    .as_ref()
+                    .expect("annotation order is populated")
+                    .3
+                    .iter()
+                    .map(|&(index, _)| {
                     let item = &self.annotations[index];
                     let id = item.id;
                     let pinned = item.pinned;

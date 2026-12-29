@@ -455,6 +455,13 @@ impl BlockEditorModel {
     }
 
     pub fn footnote_number(&self, identifier: &str) -> Option<usize> {
+        if !self.doc.has_footnotes {
+            return None;
+        }
+        let key = identifier.to_lowercase();
+        if let Some(numbers) = self.doc.footnote_numbers.borrow().as_ref() {
+            return numbers.get(&key).copied();
+        }
         let mut numbers = HashMap::new();
         for block in self.doc.walk_leaves() {
             if is_footnote_leaf(&self.doc, block) {
@@ -473,14 +480,16 @@ impl BlockEditorModel {
                 let Some(target) = &link.identifier else {
                     continue;
                 };
-                let key = target.to_lowercase();
-                if !numbers.contains_key(&key) {
+                let target_key = target.to_lowercase();
+                if !numbers.contains_key(&target_key) {
                     let number = numbers.len() + 1;
-                    numbers.insert(key, number);
+                    numbers.insert(target_key, number);
                 }
             }
         }
-        numbers.get(&identifier.to_lowercase()).copied()
+        let result = numbers.get(&key).copied();
+        *self.doc.footnote_numbers.borrow_mut() = Some(numbers);
+        result
     }
 
     /// Return the Markdown body of a defined footnote for a rich hover preview
@@ -709,12 +718,12 @@ impl BlockEditorModel {
         &mut self,
     ) -> Option<(Vec<(BlockId, std::ops::Range<usize>)>, bool)> {
         let entry = self.history.pop_undo()?;
-        if Transaction::replay(&entry.inverse, &mut self.doc).is_err() {
+        if Transaction::replay_rev(&entry.inverse_rev, &mut self.doc).is_err() {
             return None;
         }
-        let touches_table = step_touches_table(&entry.inverse, &self.doc);
+        let touches_table = step_touches_table(&entry.inverse_rev, &self.doc);
         self.source = entry.source_before.clone();
-        let spans = extract_step_spans(&entry.inverse, &self.doc);
+        let spans = extract_step_spans(entry.inverse_rev.iter().rev(), &self.doc);
         self.selection = self.valid_or_start(entry.selection_before.clone());
         self.stored_marks = None;
         self.history.push_redo(entry);
@@ -737,7 +746,7 @@ impl BlockEditorModel {
         }
         let touches_table = step_touches_table(&entry.steps, &self.doc);
         self.source = entry.source_after.clone();
-        let spans = extract_step_spans(&entry.steps, &self.doc);
+        let spans = extract_step_spans(entry.steps.iter(), &self.doc);
         self.selection = self.valid_or_start(entry.selection_after.clone());
         self.stored_marks = None;
         self.history.push_undo(entry);
@@ -935,6 +944,7 @@ fn normalize_footnote_numbers(
             .children(tx.doc.root)
             .iter()
             .any(|id| tx.doc.kind(*id) == Some(&crate::kind::BlockKindData::FootnoteSection));
+    *tx.doc.footnote_numbers.borrow_mut() = Some(numbers);
     tx.doc.footnotes_dirty = false;
     Ok(())
 }
@@ -1035,24 +1045,42 @@ fn step_touches_table(steps: &[Step], doc: &EditorDocument) -> bool {
 /// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for
 /// directional pulse feedback. Pure deletion spans fall back to the surviving
 /// adjacent character so the user still sees where text disappeared.
-fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std::ops::Range<usize>)> {
+fn extract_step_spans<'a>(
+    steps: impl IntoIterator<Item = &'a Step>,
+    doc: &EditorDocument,
+) -> Vec<(BlockId, std::ops::Range<usize>)> {
     let mut out: Vec<(BlockId, std::ops::Range<usize>)> = Vec::new();
-    let push_merged = |out: &mut Vec<(BlockId, std::ops::Range<usize>)>, block: BlockId, range: std::ops::Range<usize>| {
-        if let Some((_, existing)) = out
-            .iter_mut()
-            .find(|(b, r)| *b == block && range.start <= r.end && r.start <= range.end)
-        {
-            existing.start = existing.start.min(range.start);
-            existing.end = existing.end.max(range.end);
-        } else {
+    let mut by_block: super::id::FastMap<BlockId, Vec<usize>> = super::id::FastMap::default();
+    let mut push_merged =
+        |out: &mut Vec<(BlockId, std::ops::Range<usize>)>,
+         block: BlockId,
+         range: std::ops::Range<usize>| {
+            if let Some(indices) = by_block.get(&block) {
+                for &ix in indices {
+                    let existing = &mut out[ix].1;
+                    if range.start <= existing.end && existing.start <= range.end {
+                        existing.start = existing.start.min(range.start);
+                        existing.end = existing.end.max(range.end);
+                        return;
+                    }
+                }
+            }
+            let ix = out.len();
             out.push((block, range));
-        }
-    };
-    let collect_leaves = |block: BlockId, doc: &EditorDocument, out: &mut Vec<(BlockId, std::ops::Range<usize>)>| {
+            by_block.entry(block).or_default().push(ix);
+        };
+    let collect_leaves = |block: BlockId,
+                          doc: &EditorDocument,
+                          out: &mut Vec<(BlockId, std::ops::Range<usize>)>,
+                          push: &mut dyn FnMut(
+        &mut Vec<(BlockId, std::ops::Range<usize>)>,
+        BlockId,
+        std::ops::Range<usize>,
+    )| {
         let mut stack = vec![block];
         while let Some(id) = stack.pop() {
             if let Some(text) = doc.leaf_text(id) {
-                push_merged(out, id, 0..text.len());
+                push(out, id, 0..text.len());
             } else {
                 for &child in doc.children(id).iter().rev() {
                     stack.push(child);
@@ -1060,13 +1088,20 @@ fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std
             }
         }
     };
-    let collect_detached_leaves = |blocks: &[DetachedBlock], doc: &EditorDocument, out: &mut Vec<(BlockId, std::ops::Range<usize>)>| {
+    let collect_detached_leaves = |blocks: &[DetachedBlock],
+                                   doc: &EditorDocument,
+                                   out: &mut Vec<(BlockId, std::ops::Range<usize>)>,
+                                   push: &mut dyn FnMut(
+        &mut Vec<(BlockId, std::ops::Range<usize>)>,
+        BlockId,
+        std::ops::Range<usize>,
+    )| {
         let mut stack: Vec<&DetachedBlock> = blocks.iter().rev().collect();
         while let Some(b) = stack.pop() {
             match &b.content {
                 DetachedContent::Leaf(_) => {
                     if let Some(text) = doc.leaf_text(b.id) {
-                        push_merged(out, b.id, 0..text.len());
+                        push(out, b.id, 0..text.len());
                     }
                 }
                 DetachedContent::Children(children) => {
@@ -1118,10 +1153,10 @@ fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std
                 }
             }
             Step::InsertBlocks { blocks, .. } => {
-                collect_detached_leaves(blocks, doc, &mut out);
+                collect_detached_leaves(blocks, doc, &mut out, &mut push_merged);
             }
             Step::SetKind { block, .. } | Step::SetStyle { block, .. } => {
-                collect_leaves(*block, doc, &mut out);
+                collect_leaves(*block, doc, &mut out, &mut push_merged);
             }
             Step::RemoveBlocks { parent, range } => {
                 let children = doc.children(*parent);
@@ -1129,13 +1164,22 @@ fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std
                     .get(range.start)
                     .or_else(|| range.start.checked_sub(1).and_then(|i| children.get(i)))
                 {
-                    let mut tmp = Vec::new();
-                    collect_leaves(neighbor, doc, &mut tmp);
-                    if let Some((leaf_id, _)) = tmp.first()
-                        && let Some(text) = doc.leaf_text(*leaf_id)
+                    let mut first_leaf = None;
+                    let mut stack = vec![neighbor];
+                    while let Some(id) = stack.pop() {
+                        if doc.leaf_text(id).is_some() {
+                            first_leaf = Some(id);
+                            break;
+                        }
+                        for &child in doc.children(id).iter().rev() {
+                            stack.push(child);
+                        }
+                    }
+                    if let Some(leaf_id) = first_leaf
+                        && let Some(text) = doc.leaf_text(leaf_id)
                     {
                         let span = clamp_or_neighbor(text, 0, 0);
-                        push_merged(&mut out, *leaf_id, span);
+                        push_merged(&mut out, leaf_id, span);
                     }
                 }
             }
