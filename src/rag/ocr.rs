@@ -61,20 +61,30 @@ pub fn cache_dir(root: &Path, content_hash: &str) -> PathBuf {
     root.join(".folio").join("pdf-cache").join(content_hash)
 }
 
-/// Migrate a legacy whole-file SHA-256 OCR cache directory to the fine-grained page-content
-/// fingerprint directory when needed, preserving existing OCR results without re-uploading.
-pub(crate) fn migrate_legacy_cache_if_needed(root: &Path, content_hash: &str, pdf_bytes: &[u8]) {
+/// Unchanged index rows and rolled-back sync batches still reference the old directory.
+/// Publish a complete copy without moving the cache out from under those readers.
+pub(crate) fn migrate_legacy_cache_if_needed(root: &Path, content_hash: &str, pdf_bytes: &[u8]) -> Result<(), RagError> {
     let target = cache_dir(root, content_hash);
-    if target.exists() {
-        return;
+    let io_error = |err: std::io::Error| RagError::new("io_error", format!("迁移 PDF 缓存失败：{err}"));
+    if target.try_exists().map_err(io_error)? {
+        return Ok(());
     }
     let legacy = sha256_hex(pdf_bytes);
-    if legacy == content_hash {
-        return;
-    }
     let legacy_dir = cache_dir(root, &legacy);
-    if legacy_dir.is_dir() {
-        let _ = fs::rename(&legacy_dir, &target);
+    if legacy == content_hash || !legacy_dir.try_exists().map_err(io_error)? {
+        return Ok(());
+    }
+    let staged = tempfile::tempdir_in(target.parent().expect("PDF cache root")).map_err(io_error)?;
+    for name in ["pages_text.json", "pages.json", "full.md", "summary.json"] {
+        let source = legacy_dir.join(name);
+        if source.try_exists().map_err(io_error)? {
+            fs::copy(source, staged.path().join(name)).map_err(io_error)?;
+        }
+    }
+    match fs::rename(staged.path(), &target) {
+        Ok(()) => Ok(()),
+        Err(_) if target.is_dir() => Ok(()), // A concurrent reader published first.
+        Err(err) => Err(io_error(err)),
     }
 }
 
@@ -299,7 +309,9 @@ fn ensure_fast_pages_cached(
         None => {
             let path = crate::files::project_path(root, rel_path).map_err(|e| e.to_string())?;
             from_disk = fs::read(path).map_err(|e| format!("读取 PDF 失败 ({rel_path}): {e}"))?;
-            if folio_pdf::ops::content_hash_hex(&from_disk) != content_hash {
+            if folio_pdf::ops::content_hash_hex(&from_disk) != content_hash
+                && sha256_hex(&from_disk) != content_hash
+            {
                 return Err(format!("PDF 已更改，请同步知识库后重试 ({rel_path})"));
             }
             &from_disk
@@ -555,13 +567,13 @@ fn process_single_pdf(
         })?;
     // The hash owns both the per-page cache and the indexed chunks. A queued job may start
     // after the source file has been replaced at the same path.
-    if folio_pdf::ops::content_hash_hex(&bytes) != hash {
+    if folio_pdf::ops::content_hash_hex(&bytes) != hash && sha256_hex(&bytes) != hash {
         return Err(RagError::new(
             "stale_pdf",
             format!("PDF 已更改，请同步知识库后重试 ({rel_path})"),
         ));
     }
-    migrate_legacy_cache_if_needed(root, hash, &bytes);
+    migrate_legacy_cache_if_needed(root, hash, &bytes)?;
     // Share the same verified bytes with the PDF parser and multipart sender.
     let bytes = Arc::new(bytes);
 
@@ -1068,7 +1080,7 @@ pub fn read_pdf_markdown(
         .map_err(|e| RagError::new("io_error", format!("读取 PDF 失败 ({rel_path}): {e}")))?;
     let norm_rel = rel_path.trim().replace('\\', "/");
     let content_hash = folio_pdf::ops::content_hash_hex(&bytes);
-    migrate_legacy_cache_if_needed(root, &content_hash, &bytes);
+    migrate_legacy_cache_if_needed(root, &content_hash, &bytes)?;
     let cache = cache_dir(root, &content_hash);
     let full_md_path = cache.join("full.md");
     let req_start = start_page.unwrap_or(1).max(1);
@@ -1428,7 +1440,7 @@ mod tests {
         let pdf_path = root.join("paper.pdf");
         fs::write(&pdf_path, &original).unwrap();
 
-        let original_hash = folio_pdf::ops::content_hash_hex(&original);
+        let original_hash = sha256_hex(&original);
         let out_dir = cache_dir(root, &original_hash);
         write_ocr_pages_to_cache(
             vec!["Cached OCR page body.".to_owned()],
@@ -1436,6 +1448,9 @@ mod tests {
             &out_dir,
         )
         .unwrap();
+
+        read_pdf_markdown(root, "paper.pdf", Some(1), Some(1)).unwrap();
+        assert!(out_dir.join("full.md").is_file());
 
         // Update PDF metadata in place (raw file bytes & whole-file SHA-256 change).
         let updated = folio_pdf::ops::update_metadata(

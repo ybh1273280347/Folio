@@ -116,7 +116,7 @@ pub fn sync_project(
             live_set.insert(rel_path.clone());
             let content_hash = if kind == "pdf" {
                 let hash = folio_pdf::ops::content_hash_hex(&bytes);
-                ocr::migrate_legacy_cache_if_needed(root, &hash, &bytes);
+                ocr::migrate_legacy_cache_if_needed(root, &hash, &bytes)?;
                 hash
             } else {
                 sha256_hex(&bytes)
@@ -151,7 +151,9 @@ pub fn sync_project(
                 }
             }
             if kind == "pdf"
-                && (derived_hashes.contains(&content_hash) || has_folio_pdf_fingerprint(&bytes))
+                && (derived_hashes.contains(&content_hash)
+                    || has_folio_pdf_fingerprint(&bytes)
+                    || (!derived_hashes.is_empty() && derived_hashes.contains(&sha256_hex(&bytes))))
             {
                 let derived_key = format!("derived:{content_hash}");
                 batch
