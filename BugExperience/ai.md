@@ -62,5 +62,12 @@
 
 - **现象**　预校验失败时磁盘没有变化，重新打开会话却能看到文件差异。
 - **根因**　Rust 从空的 `details.files` 回退到请求参数重建预览。原宿主也会忽略回滚错误，导致无法区分完整回滚和仍需人工核实的文件。
-- **修复**　[会话恢复](../src/ai/session.rs)与实时完成事件均以已提交差异为准。[宿主](../pi-host/tools/local/batch/edit.mjs)在回滚前核对写入版本，单独报告无法恢复的路径。
+- **修复**　[会话恢复](../src/ai/session.rs)与实时完成事件均以已提交差异为准。[Rust 原生编辑引擎](../crates/folio-ai-tools/src/edit.rs)在回滚前核对写入版本，单独报告无法恢复的路径，宿主经 [native-local-tools.mjs](../pi-host/tools/workspace/native-local-tools.mjs) 透传 `rollbackFailures`。
 - **验证**　让第二个文件替换失败，再覆盖第一个文件模拟外部写入，分别检查磁盘、工具结果和恢复后的差异。请求预览只用于尚未完成的调用。
+
+## Pi 打包入口与子路径导入并存导致 `withFileMutationQueue` 双实例失效
+
+- **现象**　`host.mjs` 切换至 Pi 1.5.2 打包入口（`dist/bundle/index.js`）后，若其他模块（如 `native-local-tools.mjs`）直接动态导入 `./core/tools/file-mutation-queue.js` 或 `@earendil-works/pi-coding-agent` 根入口，Node ESM 会加载第二份模块实例，`withFileMutationQueue` 函数与内部锁表 `Map` 与内置 `edit`/`write` 完全隔离，并发修改同一文件失去互斥保护；若单测也从根入口导入，甚至会出现测试全绿但运行时失锁的假象。
+- **根因**　`dist/bundle/index.js` 将 Pi 核心工具及其模块级队列静态打包在内，与未打包的子路径 ESM 文件在模块缓存中互为独立实例。
+- **修复**　所有需要与 Pi 运行时共享进程内状态的宿主代码及测试（如 [native-local-tools.mjs](../pi-host/tools/workspace/native-local-tools.mjs)、[batch-tools.test.mjs](../pi-host/test/batch-tools.test.mjs)）统一经 [sessions/pi-sdk.mjs](../pi-host/sessions/pi-sdk.mjs) 的 `loadPiSdk()` 获取 `withFileMutationQueue` 等导出，既保持启动零开销又保证单实例同源。
+- **防线**　宿主代码禁止绕过 `loadPiSdk()` 直接导入会被打包进 `dist/bundle/index.js` 且携带模块级状态的子路径；涉及跨入口共享队列或注册表的改动，用运行态一致的入口编写互斥测试。

@@ -8,9 +8,9 @@
 
 Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpui\ai\`。修改后新建 AI 会话即可加载。
 
-历史和新建空页签先加载 Pi 的会话存储，首次打开会话时再初始化完整 SDK。宿主最多保留 3 个已释放且已落盘的闲置会话，命中时沿用该会话的扩展和 MCP 连接。外部修改会话文件后重新打开会重载。要立即重新加载扩展配置，请新建会话。每个会话的 Exa 工具最多复用系统代理决定 30 秒，系统返回直连时仍拒绝请求。
+历史和新建空页签先加载 Pi 的会话存储，首次打开会话时经 [sessions/pi-sdk.mjs](sessions/pi-sdk.mjs) 统一加载 Pi 1.5.2 打包入口（`dist/bundle/index.js`），并与 Magpie 模型发现（按配置版本缓存及在途合并）并发执行；`sessions/resources.mjs` 复用静态技能与提示词目录快照，在无 `ai/mcp.json` 与用户扩展时延迟加载 MCP OAuth 模块。宿主最多保留 3 个已释放且已落盘的闲置会话，命中时沿用该会话的扩展和 MCP 连接。外部修改会话文件后重新打开会重载。要立即重新加载扩展配置，请新建会话。Exa 代理校验在 Rust 侧经 WinHTTP 复用系统代理决定最多 30 秒，系统返回直连时仍拒绝请求。
 
-性能复测运行 `node scripts/pi-host-stream-benchmark.mjs --audit`，参见[测试口径与历史结果](../docs/benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md)。
+性能复测分别运行 `node scripts/pi-host-stream-benchmark.mjs --audit`、`node scripts/pi-host-startup-benchmark.mjs` 与 `node scripts/pi-native-tools-benchmark.mjs`，参见[首轮审计](../docs/benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md)、[启动优化分段基准](../docs/benchmarks/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md)与[工具原生化报告](../docs/benchmarks/2026-12-30-pi-native-tools/REPORT.md)。
 
 - 内置的六个 Skill 随 `pi-host/skills/` 发版。用户安装到 `ai/skills/<名称>/SKILL.md`，脚本和附属文件随目录一起复制。Pi 按内置、用户的顺序解析，同名保留内置项并产生冲突诊断。
 - MCP 只读写 `ai/mcp.json`，使用 Pi 的 `{"mcpServers":{}}` 格式。文件缺省时不启动服务。OAuth 凭据和服务日志分别使用 `ai/mcp-auth.json` 和 `ai/mcp.log`。
@@ -20,9 +20,9 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 ## 1. 目录结构与打包规则
 
 - 运行时入口：[host.mjs](host.mjs)
-- 会话生命周期与初始化去重：[sessions/registry.mjs](sessions/registry.mjs)。宿主持有 Pi SDK 装配、JSONL 命令分派和与 GPUI 的通信。
-- Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、rag、tag、trash、native_local 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
-- 本地工具：[tools/local/](tools/local/) 管理本机子进程工具（`python.mjs`、`command-policy.mjs`）。批量检索、大纲、切片与编辑（`batch_search`、`quick_outline`、`read_slices`、`apply_edits`）已迁入 Rust [folio-ai-tools](../crates/folio-ai-tools/src/lib.rs)，经 `native_local` 通道执行，并在宿主侧与 Pi 内置 `edit`/`write` 共享 `withFileMutationQueue`。
+- 会话与 SDK 运行时：[sessions/pi-sdk.mjs](sessions/pi-sdk.mjs)（统一加载 Pi 1.5.2 打包入口，避免双实例状态分裂）、[sessions/registry.mjs](sessions/registry.mjs)（会话生命周期与初始化去重）、[sessions/resources.mjs](sessions/resources.mjs)（静态资源快照复用与隔离加载）、[sessions/partial-log.mjs](sessions/partial-log.mjs)（流式中断增量日志）与 [sessions/profile.mjs](sessions/profile.mjs)（按需启动分段探针）。
+- Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、graph、rag、tag、trash、native_local 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
+- 本地工具：[tools/local/](tools/local/) 管理本机子进程工具（`python.mjs`、`command-policy.mjs`）。批量检索、大纲、切片与编辑（`batch_search`、`quick_outline`、`read_slices`、`apply_edits`）已迁入 Rust [folio-ai-tools](../crates/folio-ai-tools/src/lib.rs)，经 [native-local-tools.mjs](tools/workspace/native-local-tools.mjs) 与 `native_local` 通道执行，并在宿主侧经 `loadPiSdk()` 与 Pi 内置 `edit`/`write` 共享同一 `withFileMutationQueue` 实例。
 - 联网工具：[tools/web/](tools/web/) 的 `exa_search`、`baidu_qianfan_search` 与静态/PDF `web_fetch` 经 `native_web` 通道由 Rust `folio-ai-tools` 执行（API Key 留在 Rust 进程，Exa 经 WinHTTP 强制校验系统代理并拒绝直连）；动态 JS 网页（`mode=dynamic`）继续委托 `fetch.py` 与 Patchright/Scrapling。
 - 共用工具错误类型：[ToolFailure](tools/tool-result.mjs)
 - 开发测试：`test/`（仅测试用，不进入发行包）
@@ -96,6 +96,10 @@ Pi `message_update` 的 live JSONL 事件只传 usage 与当前 assistant delta�
 ```pwsh
 # JS 宿主、工具桥接与协议端到端测试
 npm --prefix pi-host test
+
+# Rust 原生工具引擎与 RPC 路由测试
+cargo test --manifest-path crates/folio-ai-tools/Cargo.toml --target-dir target
+cargo test --bin folio-gpui-prototype ai::rpc::tests
 
 # Rust 二进制单元测试（排除集成/耗时 UI 用例）
 cargo test --bin folio-gpui-prototype

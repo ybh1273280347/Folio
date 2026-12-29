@@ -42,9 +42,12 @@ node --test pi-host/test/canvas-tools.test.mjs
 node --test pi-host/test/database-tools.test.mjs
 node --test pi-host/test/drawio-plugin.test.mjs
 cargo test --manifest-path crates/folio-rag/Cargo.toml --target-dir target
+cargo test --manifest-path crates/folio-ai-tools/Cargo.toml --target-dir target
+cargo test --locked --bin folio-gpui-prototype ai::rpc::tests
+node --test pi-host/test/batch-tools.test.mjs pi-host/test/web-tools.test.mjs pi-host/test/startup-opt.test.mjs pi-host/test/startup-profile.test.mjs
 ```
 
-独立 crate 可以用 `cargo test --manifest-path crates/<name>/Cargo.toml --target-dir target` 运行。宿主协议和工具的完整测试使用 `npm test --prefix pi-host`，流式协议测量使用 `node scripts/pi-host-stream-benchmark.mjs`。
+独立 crate 可以用 `cargo test --manifest-path crates/<name>/Cargo.toml --target-dir target` 运行。宿主协议和工具的完整测试使用 `npm test --prefix pi-host`，流式协议、启动分段与原生工具基准分别使用 `node scripts/pi-host-stream-benchmark.mjs`、`node scripts/pi-host-startup-benchmark.mjs` 和 `node scripts/pi-native-tools-benchmark.mjs`。
 
 ## 桌面验收
 

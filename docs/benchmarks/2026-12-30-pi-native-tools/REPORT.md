@@ -94,8 +94,7 @@
   - 未构建桌面端 `fast-release` / `Release` 测试包，未在 GPUI 桌面窗口中手工验收多窗口与项目切换 UI。
   - `pi-host/package.json` 中的 `undici` 已无代码引用，为避免与启动分支 `package-lock.json` 冲突暂未删锁文件，建议与启动分支合入 `main` 后统一清理。
 
-## 下一步建议
+## 合并与后续状态
 
-1. 待会话 A（`perf/pi-startup`）验收合入 `main` 后，将 `feat/pi-native-tools` 同步最新 `main`。
-2. 解决 `pi-host/host.mjs` 中可能的导入块合并，统一清理不再使用的 `undici` 依赖。
-3. 执行桌面端快速构建端到端验收（多窗口、项目切换后台查询、审批、取消、重开会话差异恢复）与 `cargo build --release` 正式复测，再合入 `main`。
+1. 已完成：`perf/pi-startup`（`4a3ddef4`）与 `feat/pi-native-tools`（`7318f36a`）已统一合入 `main`，已解决 `pi-host/host.mjs` 冲突并将 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs) 与 [batch-tools.test.mjs](../../../pi-host/test/batch-tools.test.mjs) 的 `withFileMutationQueue` 对齐至 `loadPiSdk()` 打包实例。
+2. 待处理：清理 `pi-host/package.json` 中不再使用的 `undici` 依赖，并执行桌面端快速构建端到端验收（多窗口、项目切换后台查询、审批、取消、重开会话差异恢复）与 `cargo build --release` 合并后正式复测。

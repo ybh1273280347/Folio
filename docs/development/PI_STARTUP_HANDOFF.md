@@ -1,5 +1,8 @@
 # Pi 启动优化交接
 
+> [!NOTE]
+> **已完成并合入 `main`**（`4a3ddef4`，并与工具原生化于 `7318f36a` 完成整合）。最终分段数据与结论见 [Pi 启动优化基准](../benchmarks/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md)，以下为历史交接记录。
+
 **分支** `perf/pi-startup` · **代码基线** `9ca813e5` · [首轮报告与原始数据](../benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md) · [并行任务](PI_NATIVE_TOOLS_HANDOFF.md)
 
 ## 会话 A · 启动优化

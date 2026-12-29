@@ -106,7 +106,7 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
   - 新增共享入口 [pi-host/sessions/pi-sdk.mjs](../../../pi-host/sessions/pi-sdk.mjs)，指向未修改的 `@earendil-works/pi-coding-agent@1.5.2` 自带 `dist/bundle/index.js`（由 `scripts/package.ps1` 的 `robocopy /E pi-host` 完整随包发行，无 Pi fork、无空实现）。
   - [pi-host/host.mjs](../../../pi-host/host.mjs) 运行时导入切至 `loadPiSdk()`，并直接通过打包入口的 `initTheme('dark', false)` 初始化主题，移除未打包 `modes/interactive/theme/theme.js` 导入。
   - [pi-host/sessions/resources.mjs](../../../pi-host/sessions/resources.mjs) 从 `loadPiSdk()` 获取 SDK 导出，且在 `ai/mcp.json` 与 `ai/extensions/*.{js,ts}` 均不存在时延迟加载 `mcp/oauth.js` 与 `auth-storage.js`。
-  - [pi-host/tools/local/batch/edit.mjs](../../../pi-host/tools/local/batch/edit.mjs) 仅调整顶部 2 行导入改走 `loadPiSdk()`，保持与 Pi 内置 `edit`/`write` 同源的 `withFileMutationQueue` 实例，避免重新拉入未打包 `dist/index.js`。
+  - `pi-host/tools/local/batch/edit.mjs`（合并工具原生化分支 `7318f36a` 后已移除，由 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs) 接续经 `loadPiSdk()` 共享队列）在当时仅调整顶部 2 行导入改走 `loadPiSdk()`，保持与 Pi 内置 `edit`/`write` 同源的 `withFileMutationQueue` 实例，避免重新拉入未打包 `dist/index.js`。
   - [pi-host/tools/local/python.mjs](../../../pi-host/tools/local/python.mjs) 改用 `loadPiSdk().createBashToolDefinition` + Pi 轻量 `utils/shell.js` 与 `utils/child-process.js`，避免导入未打包 `core/tools/bash.js`。
 - **验证**：`host.test.mjs`、`batch-tools.test.mjs`、`startup-opt.test.mjs`、`startup-profile.test.mjs` 共 36 项定向用例全部通过（含真实 `.ts` 用户扩展、`codemode` QuickJS WASI 执行、MCP 隔离、Python 审批与 `apply_edits` 队列/回滚）；原始数据见 [opt3-bundle-local.json](opt3-bundle-local.json) 与 [opt3-bundle-http.json](opt3-bundle-http.json)。
 
@@ -170,9 +170,10 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
 - **已验证**：`host.test.mjs`、`batch-tools.test.mjs`、`startup-opt.test.mjs`、`startup-profile.test.mjs`、`partial-log.test.mjs`、`command-policy.test.mjs` 共 43 项定向用例全部通过；`pi-host-startup-benchmark.mjs`（冷/热缓存、本地 `models.json` / 回环 HTTP / 150 ms 模拟远程 RTT）与 `pi-host-stream-benchmark.mjs --audit` 3 轮通过。未修改任何 Rust 源码（`src/` 零改动）。
 - **未验证**：真实外网 Magpie 网关、真实多 MCP 服务（含 OAuth 登录流）、GPUI 桌面端界面交互及正式 Release / `scripts/package.ps1` 打包运行路径。
 - **共享文件变动提示（给并行工具分支 `feat/pi-native-tools`）**：
-  - [pi-host/tools/local/batch/edit.mjs](../../../pi-host/tools/local/batch/edit.mjs) 仅改动顶部 2 行导入改走 `sessions/pi-sdk.mjs`（保持 `withFileMutationQueue` 同源互斥），业务实现未动；
+  - `pi-host/tools/local/batch/edit.mjs` 当时仅改动顶部 2 行导入改走 `sessions/pi-sdk.mjs`（合并 `7318f36a` 后该文件已移除，对应队列对齐已落到 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs)）；
   - [pi-host/tools/local/python.mjs](../../../pi-host/tools/local/python.mjs) 改为复用 `sessions/pi-sdk.mjs` 的 `createBashToolDefinition` 与 Pi 轻量 `utils/shell.js` / `utils/child-process.js`；
   - [pi-host/host.mjs](../../../pi-host/host.mjs) 保留全部 `workspaceToolChannels`、`customTools` 与工具工厂静态导入块未重排。
+- **合并状态**：本分支已于 `4a3ddef4` 合入 `main`，并与 `feat/pi-native-tools` 于 `7318f36a` 完成整合。
 
 
 

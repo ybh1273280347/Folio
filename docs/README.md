@@ -15,7 +15,7 @@
 | LaTeX | [编译诊断与 SyncTeX](../crates/folio-latex-core/README.md) · [扩展公式语法](development/LATEX_EXTENSION_GUIDE.md) | [验收手册](development/FOLIO_LATEX_ACCEPTANCE_SPEC.md) · [阶段记录与待验项](development/FOLIO_LATEX_PLAN.md) |
 | 原生画布 | [当前模块分工](../ARCHITECTURE.md#修改原生知识画布) · [设计方案](development/CANVAS_BOUNDLESS_PLAN.md) | [AI 接入计划](development/CANVAS_AI_ROADMAP.md) |
 | 界面与交互 | [前端经验](../FrontExperience.md) · [共享组件](../crates/folio-ui/README.md) | [Windows 帧调度](benchmarks/windows-frames/README.md) |
-| AI 助手 | [Pi 宿主、工具与打包](../pi-host/README.md) | [启动优化交接](development/PI_STARTUP_HANDOFF.md) · [工具原生化交接](development/PI_NATIVE_TOOLS_HANDOFF.md) · [流式 Markdown](benchmarks/STREAMED_CODE_BENCH.md) |
+| AI 助手 | [Pi 宿主、工具与打包](../pi-host/README.md) | [Pi 启动优化基准](benchmarks/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md) · [Pi 工具原生化报告](benchmarks/2026-12-30-pi-native-tools/REPORT.md) · [流式 Markdown](benchmarks/STREAMED_CODE_BENCH.md) |
 | GPUI 依赖 | [Fork 补丁流程](../GPUI-FORK-PATCHING.md) · [维护边界](../vendor/GPUI-1.0-MAINTENANCE.md) | [补丁记录](../vendor/FOLIO-PATCHES.md) |
 
 ## 历史记录

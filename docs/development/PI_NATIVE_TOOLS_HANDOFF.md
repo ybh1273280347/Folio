@@ -1,5 +1,8 @@
 # Pi 工具原生化交接
 
+> [!NOTE]
+> **已完成并合入 `main`**（`7318f36a`，已与 `perf/pi-startup` `4a3ddef4` 完成整合）。最终对比数据与交接结论见 [Pi 工具原生化报告](../benchmarks/2026-12-30-pi-native-tools/REPORT.md)，以下为历史交接记录。
+
 **分支** `feat/pi-native-tools` · **代码基线** `9ca813e5` · [首轮报告与原始数据](../benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md) · [并行任务](PI_STARTUP_HANDOFF.md)
 
 ## 会话 B · 工具原生化
