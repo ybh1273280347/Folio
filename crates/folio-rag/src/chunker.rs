@@ -9,6 +9,12 @@ const OVERLAP_TOKENS: usize = 56;
 // The managed embedding server uses a 512-token microbatch. Leave room for its special tokens.
 const HARD_MAX_TOKENS: usize = 480;
 const MAX_HEADING_TOKENS: usize = 96;
+/// Safety cushion for BPE boundary splits when reusing whole-body token counts.
+const BPE_BOUNDARY_MARGIN: usize = 24;
+/// Lightweight byte budgets used for live dirty-buffer lexical search (no BPE needed).
+const LEXICAL_TARGET_BYTES: usize = 1200;
+const LEXICAL_HARD_MAX_BYTES: usize = 1800;
+const LEXICAL_OVERLAP_BYTES: usize = 180;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkDraft {
@@ -22,23 +28,37 @@ pub struct ChunkDraft {
 
 #[derive(Clone, Debug)]
 pub struct ExtractedDocument {
-    pub raw_text: String,
+    pub byte_len: usize,
     pub parse_tier: &'static str,
     pub needs_ocr: bool,
+    pub total_pages: Option<usize>,
+    pub missing_pages: Option<usize>,
     pub chunks: Vec<ChunkDraft>,
 }
 
 pub fn chunk_text_document(rel_path: &str, kind: &str, text: &str) -> ExtractedDocument {
     let chunks = match kind {
-        "bib" => chunk_bibtex(rel_path, text),
-        "tex" => chunk_structured_lines(rel_path, text, true),
-        _ => chunk_structured_lines(rel_path, text, false),
+        "bib" => chunk_bibtex(rel_path, text, false),
+        "tex" => chunk_structured_lines(rel_path, text, true, false),
+        _ => chunk_structured_lines(rel_path, text, false, false),
     };
     ExtractedDocument {
-        raw_text: text.to_owned(),
+        byte_len: text.len(),
         parse_tier: "source",
         needs_ocr: false,
+        total_pages: None,
+        missing_pages: None,
         chunks,
+    }
+}
+
+/// Lightweight structural chunking for live unsaved drafts during lexical search.
+/// Preserves exact headings, line ranges, and `[heading]\nbody` formatting without BPE tokenization.
+pub fn chunk_text_document_lexical(rel_path: &str, kind: &str, text: &str) -> Vec<ChunkDraft> {
+    match kind {
+        "bib" => chunk_bibtex(rel_path, text, true),
+        "tex" => chunk_structured_lines(rel_path, text, true, true),
+        _ => chunk_structured_lines(rel_path, text, false, true),
     }
 }
 
@@ -48,30 +68,32 @@ pub fn chunk_pdf_pages(
     pages: &[PdfPageMarkdown],
     parse_tier: &'static str,
 ) -> ExtractedDocument {
-    let mut full_raw = String::new();
+    let mut byte_len = 0usize;
     let mut chunks = Vec::new();
-    let mut needs_ocr = false;
+    let mut missing_pages = 0usize;
+    let mut max_page = 0usize;
 
     for page in pages {
+        max_page = max_page.max(page.page);
         if page.needs_ocr {
-            needs_ocr = true;
+            missing_pages += 1;
             continue;
         }
         let trimmed = page.markdown.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !full_raw.is_empty() {
-            full_raw.push_str("\n\n");
-        }
-        full_raw.push_str(&format!("<!-- page {} -->\n{trimmed}", page.page));
+        byte_len += trimmed.len();
         append_page_chunks(rel_path, page.page, trimmed, &mut chunks);
     }
 
+    let total_pages = max_page.max(pages.len());
     ExtractedDocument {
-        raw_text: full_raw,
+        byte_len,
         parse_tier,
-        needs_ocr,
+        needs_ocr: missing_pages > 0,
+        total_pages: (total_pages > 0).then_some(total_pages),
+        missing_pages: (total_pages > 0).then_some(missing_pages),
         chunks,
     }
 }
@@ -104,7 +126,12 @@ pub fn append_chunks(
     }
 }
 
-fn chunk_structured_lines(rel_path: &str, text: &str, is_tex: bool) -> Vec<ChunkDraft> {
+fn chunk_structured_lines(
+    rel_path: &str,
+    text: &str,
+    is_tex: bool,
+    lexical_only: bool,
+) -> Vec<ChunkDraft> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return Vec::new();
@@ -155,6 +182,7 @@ fn chunk_structured_lines(rel_path: &str, text: &str, is_tex: bool) -> Vec<Chunk
             start,
             &heading_path,
             is_tex,
+            lexical_only,
             &mut chunks,
         );
     }
@@ -166,6 +194,7 @@ fn split_section_lines(
     base_line: usize,
     heading_path: &str,
     is_tex: bool,
+    lexical_only: bool,
     out: &mut Vec<ChunkDraft>,
 ) {
     let mut line_starts = Vec::with_capacity(lines.len());
@@ -199,7 +228,12 @@ fn split_section_lines(
     }
 
     let body = lines.join("\n");
-    for (range, chunk_text) in split_token_chunks(heading_path, &body, &boundaries, true) {
+    let splits = if lexical_only {
+        split_lexical_chunks(heading_path, &body, &boundaries)
+    } else {
+        split_token_chunks(heading_path, &body, &boundaries, true)
+    };
+    for (range, chunk_text) in splits {
         let first_line = line_starts.partition_point(|&offset| offset <= range.start);
         let last_line = if range.end == body.len() {
             lines.len()
@@ -217,7 +251,7 @@ fn split_section_lines(
     }
 }
 
-fn chunk_bibtex(rel_path: &str, text: &str) -> Vec<ChunkDraft> {
+fn chunk_bibtex(rel_path: &str, text: &str, lexical_only: bool) -> Vec<ChunkDraft> {
     let lines: Vec<&str> = text.lines().collect();
     let mut entries: Vec<(String, usize, usize)> = Vec::new();
     let mut current: Option<(String, usize)> = None;
@@ -247,7 +281,7 @@ fn chunk_bibtex(rel_path: &str, text: &str) -> Vec<ChunkDraft> {
     }
 
     if entries.is_empty() {
-        return chunk_structured_lines(rel_path, text, false);
+        return chunk_structured_lines(rel_path, text, false, lexical_only);
     }
 
     let mut out = Vec::new();
@@ -258,10 +292,78 @@ fn chunk_bibtex(rel_path: &str, text: &str) -> Vec<ChunkDraft> {
             start,
             &heading_path,
             false,
+            lexical_only,
             &mut out,
         );
     }
     out
+}
+
+fn split_lexical_chunks(
+    heading: &str,
+    body: &str,
+    boundaries: &[usize],
+) -> Vec<(Range<usize>, String)> {
+    if body.trim().is_empty() {
+        return Vec::new();
+    }
+    let prefix = format!("[{heading}]\n");
+    if body.len() <= LEXICAL_HARD_MAX_BYTES {
+        return vec![(0..body.len(), format!("{prefix}{}", body.trim()))];
+    }
+
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut previous_end = 0usize;
+    while start < body.len() {
+        let target_end = body.floor_char_boundary((start + LEXICAL_TARGET_BYTES).min(body.len()));
+        let hard_end = body.floor_char_boundary((start + LEXICAL_HARD_MAX_BYTES).min(body.len()));
+        let end = if target_end >= body.len() {
+            body.len()
+        } else {
+            let after_target = boundaries.partition_point(|&byte| byte <= target_end);
+            let before = boundaries[..after_target]
+                .last()
+                .copied()
+                .filter(|&byte| byte > previous_end && byte <= body.len());
+            let after = boundaries
+                .get(after_target)
+                .copied()
+                .filter(|&byte| byte <= hard_end && byte <= body.len());
+            let midpoint = start + LEXICAL_TARGET_BYTES / 2;
+            let chosen = before
+                .filter(|&byte| byte >= midpoint)
+                .or(after)
+                .or(before)
+                .unwrap_or(target_end);
+            if chosen <= start {
+                body.ceil_char_boundary((start + 1).min(body.len()))
+            } else {
+                chosen.min(body.len())
+            }
+        };
+        let trimmed = body[start..end].trim();
+        if !trimmed.is_empty() {
+            chunks.push((start..end, format!("{prefix}{trimmed}")));
+        }
+        if end >= body.len() {
+            break;
+        }
+        let overlap_start = body.ceil_char_boundary(end.saturating_sub(LEXICAL_OVERLAP_BYTES));
+        let next = if boundaries.binary_search(&end).is_ok() {
+            let idx = boundaries.partition_point(|&byte| byte < overlap_start);
+            boundaries
+                .get(idx)
+                .copied()
+                .filter(|&b| b <= body.len())
+                .unwrap_or(overlap_start)
+        } else {
+            overlap_start
+        };
+        previous_end = end;
+        start = if next > start { next } else { end };
+    }
+    chunks
 }
 
 /// Returns ranges in the original UTF-8 body and the corresponding embedding inputs.
@@ -275,13 +377,17 @@ fn split_token_chunks(
         return Vec::new();
     }
 
-    let heading_encoding = encode(heading);
-    let heading = if heading_encoding.len() > MAX_HEADING_TOKENS {
-        // Keep the full breadcrumb in metadata even if it would crowd out the embedding text.
-        format!(
-            "{}…",
-            &heading[..heading_encoding.get_offsets()[MAX_HEADING_TOKENS - 1].1]
-        )
+    let heading = if heading.len() > MAX_HEADING_TOKENS / 2 {
+        let heading_encoding = encode(heading);
+        if heading_encoding.len() > MAX_HEADING_TOKENS {
+            // Keep the full breadcrumb in metadata even if it would crowd out the embedding text.
+            format!(
+                "{}…",
+                &heading[..heading_encoding.get_offsets()[MAX_HEADING_TOKENS - 1].1]
+            )
+        } else {
+            heading.to_owned()
+        }
     } else {
         heading.to_owned()
     };
@@ -341,15 +447,32 @@ fn split_token_chunks(
             end = boundary.unwrap_or(target_end);
         }
 
-        // Re-encode the actual input because BPE can merge differently at a cut or after a prefix.
+        // Only re-encode when the estimated chunk token count approaches `HARD_MAX_TOKENS`.
+        // When over budget, binary-search UTF-8 char boundaries instead of shrinking 1 char at a time.
+        let est_end_token = token_ends.partition_point(|&token_end| token_end <= end);
+        let est_span_tokens = est_end_token.saturating_sub(first_token);
         let mut chunk_text = format!("{prefix}{}", body[start..end].trim());
-        while encode(&chunk_text).len() > HARD_MAX_TOKENS {
-            end = start
-                + body[start..end]
-                    .char_indices()
-                    .next_back()
-                    .expect("chunk has a body")
-                    .0;
+        if est_span_tokens + prefix_tokens + BPE_BOUNDARY_MARGIN > HARD_MAX_TOKENS
+            && encode(&chunk_text).len() > HARD_MAX_TOKENS
+        {
+            let char_ends: Vec<usize> = body[start..end]
+                .char_indices()
+                .skip(1)
+                .map(|(rel, _)| start + rel)
+                .collect();
+            let mut lo = 0usize;
+            let mut hi = char_ends.len();
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let candidate_end = char_ends[mid];
+                let candidate = format!("{prefix}{}", body[start..candidate_end].trim());
+                if encode(&candidate).len() <= HARD_MAX_TOKENS {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            end = if lo > 0 { char_ends[lo - 1] } else { start };
             chunk_text = format!("{prefix}{}", body[start..end].trim());
         }
         if !body[start..end].trim().is_empty() {
@@ -508,5 +631,19 @@ mod tests {
         assert_eq!(extracted.chunks.len(), 2);
         assert_eq!(extracted.chunks[0].heading_path, "refs.bib > @vaswani2017");
         assert_eq!(extracted.chunks[1].heading_path, "refs.bib > @krizhevsky2012");
+    }
+
+    #[test]
+    fn lexical_chunker_preserves_headings_and_line_ranges_for_long_drafts() {
+        let mut md = String::from("# 概览\n\n第一段说明。\n\n## 详细推导\n\n");
+        for i in 0..40 {
+            md.push_str(&format!("第 {i} 行：关于矩阵分解与稀疏优化的推导步骤记录。\n"));
+        }
+        let chunks = chunk_text_document_lexical("notes/draft.md", "md", &md);
+        assert!(chunks.len() >= 2);
+        assert_eq!(chunks[0].heading_path, "notes/draft.md > 概览");
+        assert_eq!(chunks[0].line_start, Some(1));
+        assert!(chunks.iter().any(|c| c.heading_path == "notes/draft.md > 概览 > 详细推导"));
+        assert!(chunks.iter().all(|c| c.line_start.is_some() && c.line_end.is_some()));
     }
 }

@@ -1,4 +1,5 @@
-//! The thinking scroll box keeps native text shaping off the UI thread for long streams.
+//! The thinking scroll box keeps native text shaping off the UI thread for long streams,
+//! caching shaped paragraph segments and painting only lines intersecting the viewport.
 
 use super::{
     ProcessStyle,
@@ -9,6 +10,7 @@ use gpui_kit::{base::ElementExt, *};
 use std::sync::Arc;
 
 const INLINE_LAYOUT_BYTES: usize = 8 * 1024;
+const SEGMENT_TARGET_BYTES: usize = 2 * 1024;
 
 pub(super) fn render_thinking_detail(
     id: SharedString,
@@ -118,29 +120,44 @@ fn build_soft_edge_runs(
     front_chars: f32,
     is_dark: bool,
 ) -> Vec<TextRun> {
-    let total_chars = source.chars().count();
+    let total_chars = if source.is_ascii() {
+        source.len()
+    } else {
+        source
+            .as_bytes()
+            .iter()
+            .filter(|&&b| (b & 0xC0) != 0x80)
+            .count()
+    };
     let max_effect_dist = 2.4 * SOFT_EDGE_CHARS;
     let first_effect_char = (front_chars - max_effect_dist).floor().max(0.0) as usize;
     if first_effect_char >= total_chars {
         return vec![base_style.to_run(source.len())];
     }
 
-    let base_rgba: Rgba = base_style.color.into();
-    let mut runs = Vec::with_capacity((total_chars - first_effect_char).min(64) + 1);
-    let mut stable_bytes = 0usize;
-    let mut active_start_byte = source.len();
+    let tail_chars = total_chars - first_effect_char;
+    let split_byte = if source.is_ascii() {
+        first_effect_char
+    } else if tail_chars <= total_chars / 2 {
+        source
+            .char_indices()
+            .rev()
+            .nth(tail_chars - 1)
+            .map_or(0, |(idx, _)| idx)
+    } else {
+        source
+            .char_indices()
+            .nth(first_effect_char)
+            .map_or(source.len(), |(idx, _)| idx)
+    };
 
-    for (char_ix, (byte_ix, ch)) in source.char_indices().enumerate() {
-        if char_ix < first_effect_char {
-            stable_bytes = byte_ix + ch.len_utf8();
-            continue;
-        }
-        if active_start_byte == source.len() {
-            active_start_byte = byte_ix;
-            if stable_bytes > 0 {
-                runs.push(base_style.to_run(stable_bytes));
-            }
-        }
+    let base_rgba: Rgba = base_style.color.into();
+    let mut runs = Vec::with_capacity(tail_chars.min(64) + 1);
+    if split_byte > 0 {
+        runs.push(base_style.to_run(split_byte));
+    }
+    for (offset, ch) in source[split_byte..].chars().enumerate() {
+        let char_ix = first_effect_char + offset;
         let distance = (front_chars - char_ix as f32).max(0.0);
         let mut style = base_style.clone();
         style.color = soft_edge_color(base_rgba, distance, is_dark).into();
@@ -153,6 +170,57 @@ fn build_soft_edge_runs(
     runs
 }
 
+/// Partition `source` into stable ~2 KiB line-aligned ranges.
+/// Because breaks always happen right after `\n` (or at UTF-8 boundaries when a single
+/// line exceeds 2× target), appending to `source` never alters any completed prefix segment.
+fn segment_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let len = source.len();
+    while start < len {
+        let remaining = len - start;
+        if remaining <= SEGMENT_TARGET_BYTES {
+            out.push(start..len);
+            break;
+        }
+        let search_from = source.ceil_char_boundary(start + SEGMENT_TARGET_BYTES);
+        let hard_cap = source.floor_char_boundary((start + SEGMENT_TARGET_BYTES * 2).min(len));
+        let end = if let Some(rel_nl) = source[search_from..hard_cap].find('\n') {
+            search_from + rel_nl + 1
+        } else if let Some(rel_nl) = source[start..search_from].rfind('\n') {
+            start + rel_nl + 1
+        } else {
+            hard_cap.max(source.ceil_char_boundary((start + 1).min(len)))
+        };
+        out.push(start..end);
+        start = end;
+    }
+    out
+}
+
+/// Return the range of segment indices whose vertical span `[y_offset, y_offset + height]`
+/// intersects `[clip_top, clip_bottom]`.
+fn visible_segment_range(
+    segments: &[Arc<PreparedThinkingSegment>],
+    origin_y: f32,
+    clip_top: f32,
+    clip_bottom: f32,
+) -> std::ops::Range<usize> {
+    if segments.is_empty() {
+        return 0..0;
+    }
+    let rel_top = clip_top - origin_y;
+    let rel_bottom = clip_bottom - origin_y;
+    let start = segments.partition_point(|seg| {
+        f32::from(seg.y_offset) + f32::from(seg.height) < rel_top
+    });
+    let mut end = start;
+    while end < segments.len() && f32::from(segments[end].y_offset) <= rel_bottom {
+        end += 1;
+    }
+    start..end
+}
+
 #[derive(Clone, PartialEq)]
 struct TextGeometry {
     width: Pixels,
@@ -161,10 +229,17 @@ struct TextGeometry {
     line_height: Pixels,
 }
 
+struct PreparedThinkingSegment {
+    byte_range: std::ops::Range<usize>,
+    lines: Vec<WrappedLine>,
+    height: Pixels,
+    y_offset: Pixels,
+}
+
 struct PreparedThinkingText {
     source: SharedString,
     geometry: TextGeometry,
-    lines: Vec<WrappedLine>,
+    segments: Vec<Arc<PreparedThinkingSegment>>,
     height: Pixels,
 }
 
@@ -195,29 +270,75 @@ impl ThinkingText {
         }
         let source = self.source.clone();
         let geometry = geometry.clone();
+        let previous = self
+            .prepared
+            .as_ref()
+            .filter(|prev| {
+                prev.geometry == geometry && source.starts_with(prev.source.as_str())
+            })
+            .cloned();
         let text_system = cx.text_system().clone();
+
         let prepare = cx.background_spawn(async move {
-            let run = geometry.style.to_run(source.len());
-            let lines: Vec<_> = WindowTextSystem::new(text_system)
-                .shape_text(
-                    source.clone(),
-                    geometry.font_size,
-                    &[run],
-                    Some(geometry.width),
-                    None,
-                )
-                .expect("thinking text has one style run covering all bytes")
-                .into_iter()
-                .collect();
-            let height = lines
-                .iter()
-                .map(|line| line.size(geometry.line_height).height)
-                .sum();
+            let ranges = segment_ranges(source.as_str());
+            let mut segments: Vec<Arc<PreparedThinkingSegment>> =
+                Vec::with_capacity(ranges.len());
+            let mut reuse_count = 0usize;
+            if let Some(prev) = previous.as_ref() {
+                // Reuse every completed prefix segment whose byte range is unchanged.
+                // Stop before the last previous segment unless it ended on a newline and
+                // its exact range matches the new partition.
+                for (prev_seg, new_range) in prev.segments.iter().zip(ranges.iter()) {
+                    if prev_seg.byte_range == *new_range
+                        && source.as_bytes().get(new_range.end.saturating_sub(1)) == Some(&b'\n')
+                    {
+                        segments.push(prev_seg.clone());
+                        reuse_count += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            let mut y_offset = segments
+                .last()
+                .map_or(px(0.), |last| last.y_offset + last.height);
+            let window_text_system = WindowTextSystem::new(text_system);
+            for range in &ranges[reuse_count..] {
+                // Strip the single trailing newline between segments so `shape_text` does not
+                // emit a spurious blank line at every segment boundary.
+                let slice = &source[range.clone()];
+                let display = slice.strip_suffix('\n').unwrap_or(slice);
+                let run = geometry.style.to_run(display.len());
+                let lines: Vec<_> = window_text_system
+                    .shape_text(
+                        SharedString::from(display.to_owned()),
+                        geometry.font_size,
+                        &[run],
+                        Some(geometry.width),
+                        None,
+                    )
+                    .expect("thinking segment has one style run covering all bytes")
+                    .into_iter()
+                    .collect();
+                let seg_height: Pixels = lines
+                    .iter()
+                    .map(|line| line.size(geometry.line_height).height)
+                    .sum();
+                segments.push(Arc::new(PreparedThinkingSegment {
+                    byte_range: range.clone(),
+                    lines,
+                    height: seg_height,
+                    y_offset,
+                }));
+                y_offset += seg_height;
+            }
+
             Arc::new(PreparedThinkingText {
                 source,
                 geometry,
-                lines,
-                height,
+                segments,
+                height: y_offset,
             })
         });
         self.worker = Some(cx.spawn(async move |text, cx| {
@@ -288,19 +409,39 @@ impl Render for ThinkingText {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
-                        let mut origin = bounds.origin;
                         let line_height = prepared.geometry.line_height;
-                        for line in &prepared.lines {
-                            line.paint(
-                                origin,
-                                line_height,
-                                prepared.geometry.style.text_align,
-                                Some(bounds),
-                                window,
-                                cx,
-                            )
-                            .expect("paint prepared thinking text");
-                            origin.y += line.size(line_height).height;
+                        let clip = window.content_mask().bounds;
+                        let pad = f32::from(line_height);
+                        let clip_top = f32::from(clip.top()) - pad;
+                        let clip_bottom = f32::from(clip.bottom()) + pad;
+                        let vis_range = visible_segment_range(
+                            &prepared.segments,
+                            f32::from(bounds.origin.y),
+                            clip_top,
+                            clip_bottom,
+                        );
+                        for seg in &prepared.segments[vis_range] {
+                            let mut origin = point(bounds.origin.x, bounds.origin.y + seg.y_offset);
+                            for line in &seg.lines {
+                                let line_h = line.size(line_height).height;
+                                let top_y = f32::from(origin.y);
+                                let bot_y = top_y + f32::from(line_h);
+                                if bot_y >= clip_top && top_y <= clip_bottom {
+                                    line.paint(
+                                        origin,
+                                        line_height,
+                                        prepared.geometry.style.text_align,
+                                        Some(bounds),
+                                        window,
+                                        cx,
+                                    )
+                                    .expect("paint prepared thinking text");
+                                }
+                                origin.y += line_h;
+                                if f32::from(origin.y) > clip_bottom {
+                                    break;
+                                }
+                            }
                         }
                     },
                 )
@@ -312,5 +453,56 @@ impl Render for ThinkingText {
             let end = self.source.floor_char_boundary(INLINE_LAYOUT_BYTES);
             body.child(SharedString::from(&self.source[..end]))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn segment_ranges_cover_input_cleanly_and_keep_completed_prefix_stable_on_append() {
+        let mut s = String::new();
+        for i in 0..80 {
+            s.push_str(&format!("第 {i:02} 步思考：分析矩阵对偶与稀疏收敛性边界。\n"));
+        }
+        let first = segment_ranges(&s);
+        assert!(first.len() >= 2);
+        let mut cursor = 0;
+        for range in &first {
+            assert_eq!(range.start, cursor);
+            assert!(s.is_char_boundary(range.start));
+            assert!(s.is_char_boundary(range.end));
+            cursor = range.end;
+        }
+        assert_eq!(cursor, s.len());
+
+        // Appending more lines must preserve all completed prefix segment boundaries.
+        let mut extended = s.clone();
+        for i in 80..110 {
+            extended.push_str(&format!("追加第 {i} 步推理验证。\n"));
+        }
+        let second = segment_ranges(&extended);
+        assert!(second.len() >= first.len());
+        for (a, b) in first.iter().take(first.len() - 1).zip(second.iter()) {
+            assert_eq!(a, b);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn visible_segment_range_clips_offscreen_segments() {
+        let segments: Vec<Arc<PreparedThinkingSegment>> = (0..20)
+            .map(|i| {
+                Arc::new(PreparedThinkingSegment {
+                    byte_range: 0..1,
+                    lines: Vec::new(),
+                    height: px(100.),
+                    y_offset: px(i as f32 * 100.),
+                })
+            })
+            .collect();
+        // Scrolled down by 850px (origin_y = -850), viewport 0..160.
+        let vis = visible_segment_range(&segments, -850.0, 0.0, 160.0);
+        assert_eq!(vis, 8..11);
     }
 }

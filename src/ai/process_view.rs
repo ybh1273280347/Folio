@@ -670,8 +670,29 @@ pub(super) fn ai_copy_button(
         id: id.into(),
         idle_tip,
         copied_tip,
-        text: text.into(),
+        payload: CopyPayload::Static(text.into()),
     }
+}
+
+/// Variant that computes the clipboard text lazily on click so long assistant runs
+/// never concatenate or clone their full answer during `render()`.
+pub(super) fn ai_copy_button_lazy(
+    id: impl Into<ElementId>,
+    idle_tip: &'static str,
+    copied_tip: &'static str,
+    compute: impl Fn(&mut App) -> String + 'static,
+) -> impl IntoElement {
+    AiCopyButton {
+        id: id.into(),
+        idle_tip,
+        copied_tip,
+        payload: CopyPayload::Lazy(Box::new(compute)),
+    }
+}
+
+enum CopyPayload {
+    Static(SharedString),
+    Lazy(Box<dyn Fn(&mut App) -> String>),
 }
 
 #[derive(IntoElement)]
@@ -679,7 +700,7 @@ struct AiCopyButton {
     id: ElementId,
     idle_tip: &'static str,
     copied_tip: &'static str,
-    text: SharedString,
+    payload: CopyPayload,
 }
 
 struct AiCopyFeedback {
@@ -695,7 +716,7 @@ impl RenderOnce for AiCopyButton {
             reset: Task::ready(()),
         });
         let copied = feedback.read(cx).copied;
-        let text = self.text;
+        let payload = self.payload;
         let tip = if copied {
             self.copied_tip
         } else {
@@ -726,7 +747,11 @@ impl RenderOnce for AiCopyButton {
             )
             .folio_tooltip("ai-process", tip)
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                let copied_text = match &payload {
+                    CopyPayload::Static(text) => text.to_string(),
+                    CopyPayload::Lazy(compute) => compute(cx),
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text));
                 feedback.update(cx, |feedback, cx| {
                     feedback.copied = true;
                     cx.notify();

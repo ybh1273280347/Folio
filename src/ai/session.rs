@@ -611,7 +611,7 @@ impl Session {
                                     };
                                     let diffs = build_diffs_for_tool(&name, &args, None, details);
                                     let summary = summarize_tool_call(&name, &args, &diffs);
-                                    parts.push(AssistantPart::Tool(ToolBlock {
+                                    parts.push(AssistantPart::Tool(ToolBlock::new(
                                         id,
                                         name,
                                         args,
@@ -619,10 +619,10 @@ impl Session {
                                         output,
                                         is_error,
                                         done,
-                                        duration_ms: None,
+                                        None,
                                         diffs,
                                         approval,
-                                    }));
+                                    )));
                                 }
                                 _ => {}
                             }
@@ -905,7 +905,7 @@ impl Session {
                         block.output = output;
                     }
                     if let Some((write_args, diffs)) = write_new_fallback {
-                        block.args = write_args;
+                        block.set_args(write_args);
                         block.diffs = diffs;
                     }
                     let result_details = ev.pointer("/result/details");
@@ -1041,17 +1041,17 @@ impl Session {
                         Vec::new()
                     };
                     let summary = summarize_tool_call(&name, &args, &diffs);
-                    let idx = self.get_or_create_part(content_index, || AssistantPart::Tool(ToolBlock {
-                        id: id.clone(), name: name.clone(), args: args.clone(), summary: summary.clone(),
-                        output: String::new(), is_error: false, done: false, duration_ms: None,
-                        diffs: Vec::new(), approval: None,
-                    }));
+                    let idx = self.get_or_create_part(content_index, || AssistantPart::Tool(ToolBlock::new(
+                        id.clone(), name.clone(), args.clone(), summary.clone(),
+                        String::new(), false, false, None,
+                        Vec::new(), None,
+                    )));
                     if let Some(ChatMessage::Assistant { parts, .. }) = self.messages.last_mut()
                         && let Some(AssistantPart::Tool(block)) = parts.get_mut(idx)
                     {
                         block.id = id;
                         block.name = name;
-                        block.args = args;
+                        block.set_args(args);
                         block.summary = summary;
                         if !diffs.is_empty() {
                             block.diffs = diffs;
@@ -1093,25 +1093,25 @@ impl Session {
         };
         let summary = summarize_tool_call(name, args, &diffs);
         if let Some(block) = self.find_tool_mut(call_id) {
-            block.args = args.clone();
+            block.set_args(args.clone());
             block.summary = summary;
             if !diffs.is_empty() {
                 block.diffs = diffs;
             }
             return;
         }
-        self.push_assistant_part(AssistantPart::Tool(ToolBlock {
-            id: call_id.to_owned(),
-            name: name.to_owned(),
-            args: args.clone(),
+        self.push_assistant_part(AssistantPart::Tool(ToolBlock::new(
+            call_id.to_owned(),
+            name.to_owned(),
+            args.clone(),
             summary,
-            output: String::new(),
-            is_error: false,
-            done: false,
-            duration_ms: None,
+            String::new(),
+            false,
+            false,
+            None,
             diffs,
-            approval: None,
-        }));
+            None,
+        )));
     }
 
     fn find_tool_mut(&mut self, call_id: &str) -> Option<&mut ToolBlock> {

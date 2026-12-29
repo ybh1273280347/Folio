@@ -140,7 +140,7 @@ pub(crate) fn parse_document(
     let frontmatter = split_frontmatter(source);
     let body_source = frontmatter.as_ref().map_or(source, |header| header.body);
     ranges.body = raw.len() - body_source.len();
-    let normalized = super::math::normalize_with_fence(body_source, None, Some(&mut ranges.math));
+    let normalized = super::math::normalize_with_fence(body_source, None, None, Some(&mut ranges.math));
     let source = normalized.as_ref();
     // Parse once on the already-normalized source and reuse the AST for both
     // block import and footer-trivia span inspection.

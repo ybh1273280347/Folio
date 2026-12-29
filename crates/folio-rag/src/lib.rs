@@ -4,6 +4,9 @@ pub mod chunker;
 pub mod search;
 pub mod snippet;
 pub mod store;
+mod vec_cache;
+
+pub use store::{clear_vector_cache, clear_vector_cache_for, evict_vector_cache_if_idle};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

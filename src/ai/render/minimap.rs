@@ -175,17 +175,13 @@ impl ChatPane {
         let mut first_in_view = None;
         if view_bottom > view_top {
             for (i, turn) in turns.iter().enumerate() {
-                let Some(top) = self
-                    .scroll
-                    .bounds_for_item(turn.item)
-                    .map(|b| f32::from(b.top()) + scroll_y)
-                else {
+                let Some((top, _)) = self.turn_bounds_y(turn.item) else {
                     continue;
                 };
                 let next_top = turns
                     .get(i + 1)
-                    .and_then(|next| self.scroll.bounds_for_item(next.item))
-                    .map(|b| f32::from(b.top()) + scroll_y)
+                    .and_then(|next| self.turn_bounds_y(next.item))
+                    .map(|(t, _)| t)
                     .unwrap_or(f32::INFINITY);
                 if next_top > view_top + TARGET_OFFSET && top < view_bottom {
                     in_view_flags[i] = true;
