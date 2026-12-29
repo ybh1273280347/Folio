@@ -72,7 +72,8 @@ pub fn parse_windows_proxy_string(raw: &str, is_https: bool) -> Result<String, P
 
     // Handle PAC-style `PROXY host:port; DIRECT` or `HTTPS host:port` entries as well as
     // IE static config `http=h:p;https=h:p` or plain `host:port`.
-    let mut https_entry: Option<String> = None;
+    let target_scheme = if is_https { "https" } else { "http" };
+    let mut scheme_entry: Option<String> = None;
     let mut generic_entry: Option<String> = None;
 
     for part in trimmed.split(';') {
@@ -83,7 +84,7 @@ pub fn parse_windows_proxy_string(raw: &str, is_https: bool) -> Result<String, P
         let upper = token.to_ascii_uppercase();
         if upper == "DIRECT" {
             // If DIRECT is the first rule before any proxy, treat as direct forbidden!
-            if https_entry.is_none() && generic_entry.is_none() {
+            if scheme_entry.is_none() && generic_entry.is_none() {
                 return Err(ProxyResolutionError::DirectForbidden);
             }
             continue;
@@ -101,24 +102,16 @@ pub fn parse_windows_proxy_string(raw: &str, is_https: bool) -> Result<String, P
         };
 
         if let Some((scheme, addr)) = token.split_once('=') {
-            let s = scheme.trim().to_ascii_lowercase();
-            let a = addr.trim();
-            if s == "https" && !a.is_empty() {
-                https_entry = Some(normalize_proxy_endpoint(a)?);
-            } else if s == "http" && !a.is_empty() && generic_entry.is_none() {
-                generic_entry = Some(normalize_proxy_endpoint(a)?);
+            // Windows scheme assignments select destination protocols, not proxy protocols.
+            if scheme.trim().eq_ignore_ascii_case(target_scheme) && !addr.trim().is_empty() {
+                scheme_entry = Some(normalize_proxy_endpoint(addr.trim())?);
             }
         } else if generic_entry.is_none() {
             generic_entry = Some(normalize_proxy_endpoint(token)?);
         }
     }
 
-    let chosen = if is_https {
-        https_entry.or(generic_entry)
-    } else {
-        generic_entry.or(https_entry)
-    };
-    chosen.ok_or(ProxyResolutionError::DirectForbidden)
+    scheme_entry.or(generic_entry).ok_or(ProxyResolutionError::DirectForbidden)
 }
 
 fn normalize_proxy_endpoint(raw: &str) -> Result<String, ProxyResolutionError> {
@@ -703,6 +696,10 @@ mod tests {
         assert_eq!(
             parse_windows_proxy_string("PROXY 127.0.0.1:7897; DIRECT", true).unwrap(),
             "127.0.0.1:7897"
+        );
+        assert_eq!(
+            parse_windows_proxy_string("http=127.0.0.1:8080", true),
+            Err(ProxyResolutionError::DirectForbidden)
         );
         assert_eq!(
             parse_windows_proxy_string("http=127.0.0.1:8080;https=127.0.0.1:8443", true).unwrap(),
