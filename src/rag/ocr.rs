@@ -17,7 +17,7 @@ use folio_rag::chunker::{ExtractedDocument, chunk_pdf_pages, chunk_text_document
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{BufReader, Read},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -62,8 +62,12 @@ pub fn cache_dir(root: &Path, content_hash: &str) -> PathBuf {
 }
 
 /// Unchanged index rows and rolled-back sync batches still reference the old directory.
-/// Publish a complete copy without moving the cache out from under those readers.
-pub(crate) fn migrate_legacy_cache_if_needed(root: &Path, content_hash: &str, pdf_bytes: &[u8]) -> Result<(), RagError> {
+/// Link immutable files into a staged directory. All subsequent writes replace the link.
+pub(crate) fn migrate_legacy_cache_if_needed(
+    root: &Path,
+    content_hash: &str,
+    pdf_bytes: &[u8],
+) -> Result<(), RagError> {
     let target = cache_dir(root, content_hash);
     let io_error = |err: std::io::Error| RagError::new("io_error", format!("迁移 PDF 缓存失败：{err}"));
     if target.try_exists().map_err(io_error)? {
@@ -77,8 +81,24 @@ pub(crate) fn migrate_legacy_cache_if_needed(root: &Path, content_hash: &str, pd
     let staged = tempfile::tempdir_in(target.parent().expect("PDF cache root")).map_err(io_error)?;
     for name in ["pages_text.json", "pages.json", "full.md", "summary.json"] {
         let source = legacy_dir.join(name);
-        if source.try_exists().map_err(io_error)? {
-            fs::copy(source, staged.path().join(name)).map_err(io_error)?;
+        let dest = staged.path().join(name);
+        match fs::hard_link(&source, &dest) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                let unsupported = err.kind() == io::ErrorKind::Unsupported;
+                #[cfg(windows)]
+                let unsupported = {
+                    use windows::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+                    unsupported || err.raw_os_error().is_some_and(|code| {
+                        [ERROR_INVALID_FUNCTION.0, ERROR_NOT_SUPPORTED.0].contains(&(code as u32))
+                    })
+                };
+                if !unsupported {
+                    return Err(io_error(err));
+                }
+                fs::copy(&source, &dest).map_err(io_error)?;
+            }
         }
     }
     match fs::rename(staged.path(), &target) {
@@ -228,16 +248,23 @@ struct PersistedPdfSummary {
     parse_tier: String,
 }
 
-fn write_summary_cache(out_dir: &Path, summary: &CacheSummary) {
+/// Never truncate a cache file in place: another hash may still link to its contents.
+fn publish_cache_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    staged.write_all(bytes).map_err(|e| e.to_string())?;
+    staged.persist(dir.join(name)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn write_summary_cache(out_dir: &Path, summary: &CacheSummary) -> Result<(), String> {
     let persisted = PersistedPdfSummary {
         total_pages: summary.total_pages,
         missing_pages: summary.missing_pages.len(),
         is_complete: summary.is_complete,
         parse_tier: summary.parse_tier.to_owned(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&persisted) {
-        let _ = fs::write(out_dir.join("summary.json"), bytes);
-    }
+    let bytes = serde_json::to_vec(&persisted).map_err(|e| e.to_string())?;
+    publish_cache_file(out_dir, "summary.json", &bytes)
 }
 
 fn read_cached_summary(dir: &Path) -> Option<PersistedPdfSummary> {
@@ -252,27 +279,27 @@ pub fn write_pages_cache(
 ) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("创建缓存目录失败: {e}"))?;
     let pages_bytes = serde_json::to_vec(pages).map_err(|e| e.to_string())?;
-    fs::write(out_dir.join("pages_text.json"), pages_bytes).map_err(|e| e.to_string())?;
+    publish_cache_file(out_dir, "pages_text.json", &pages_bytes)?;
 
     let summary = summarize_pages(pages);
-    write_summary_cache(out_dir, &summary);
-    let full_md_path = out_dir.join("full.md");
     if summary.is_complete {
         let full_md = join_pages_markdown(pages);
         if !full_md.trim().is_empty() {
-            fs::write(&full_md_path, full_md).map_err(|e| e.to_string())?;
+            publish_cache_file(out_dir, "full.md", full_md.as_bytes())?;
         }
-    } else {
-        let _ = fs::remove_file(&full_md_path);
+    } else if let Err(err) = fs::remove_file(out_dir.join("full.md"))
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err.to_string());
     }
 
     if let Some(anchors) = anchors
         && !anchors.is_empty()
     {
         let json_bytes = serde_json::to_vec(anchors).map_err(|e| e.to_string())?;
-        fs::write(out_dir.join("pages.json"), json_bytes).map_err(|e| e.to_string())?;
+        publish_cache_file(out_dir, "pages.json", &json_bytes)?;
     }
-    Ok(())
+    write_summary_cache(out_dir, &summary)
 }
 
 fn read_cached_pages_file(dir: &Path) -> Option<Vec<PdfPageMarkdown>> {
@@ -344,7 +371,9 @@ pub fn hydrate_pdf_library_items(root: &Path, items: &mut [PdfLibraryItem]) {
             };
         } else if let Some(pages) = read_cached_pages_file(&dir) {
             let summary = summarize_pages(&pages);
-            write_summary_cache(&dir, &summary);
+            if let Err(err) = write_summary_cache(&dir, &summary) {
+                log::warn!("补写 PDF 缓存摘要失败 ({}): {err}", dir.display());
+            }
             item.total_pages = Some(summary.total_pages);
             item.missing_pages = summary.missing_pages.len();
             item.is_complete = summary.is_complete;
@@ -1429,6 +1458,33 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn migrated_cache_shares_files_until_replaced_and_retries_keep_new_ocr() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let bytes = b"legacy PDF";
+        let old = cache_dir(root, &sha256_hex(bytes));
+        let new = cache_dir(root, "page-content");
+        write_ocr_pages_to_cache(vec!["Original page.".into()], Some(1), &old).unwrap();
+        let anchors = fs::read(old.join("pages.json")).unwrap();
+        migrate_legacy_cache_if_needed(root, "page-content", bytes).unwrap();
+
+        // A timestamp changed through one name is visible through the other hard link.
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(old.join("full.md")).unwrap()
+            .set_modified(stamp).unwrap();
+        assert_eq!(fs::metadata(new.join("full.md")).unwrap().modified().unwrap(), stamp);
+
+        write_ocr_pages_to_cache(vec!["Revised page.".into(), "Second page.".into()], Some(2), &new).unwrap();
+        migrate_legacy_cache_if_needed(root, "page-content", bytes).unwrap();
+        assert_eq!(read_cached_summary(&old).unwrap().total_pages, 1);
+        assert_eq!(read_cached_pages_file(&old).unwrap()[0].markdown, "Original page.");
+        assert_eq!(fs::read(old.join("pages.json")).unwrap(), anchors);
+        assert!(fs::read_to_string(old.join("full.md")).unwrap().contains("Original page."));
+        assert_eq!(read_cached_summary(&new).unwrap().total_pages, 2);
+        assert!(fs::read_to_string(new.join("full.md")).unwrap().contains("Second page."));
     }
 
     #[test]
