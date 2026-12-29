@@ -232,7 +232,7 @@ fn text_fingerprint(
     wrap_width_world: Option<f64>,
     color: gpui::Hsla,
     camera: &Camera,
-) -> u64 {
+) -> (u64, u64) {
     let mut h = Fnv::new();
     h.write_str(text);
     h.write_f64(font_size_world);
@@ -240,12 +240,13 @@ fn text_fingerprint(
     h.write_str(&font_cfg.ui_font);
     h.write_str(&font_cfg.cjk_fallback);
     h.write_opt_f64(wrap_width_world);
+    let layout = h.0;
     h.write_f64(f64::from(color.h));
     h.write_f64(f64::from(color.s));
     h.write_f64(f64::from(color.l));
     h.write_f64(f64::from(color.a));
     h.write_f64(camera.zoom);
-    h.0
+    (layout, h.0)
 }
 
 const MAX_ENTRIES: usize = 8192;
@@ -360,6 +361,7 @@ fn painted_ribbon_tracks_translation_camera_and_changed_tip() {
 #[derive(Default)]
 pub struct TextCache {
     entries: RefCell<HashMap<u64, ShapedText>>,
+    breaks: RefCell<HashMap<u64, super::LineBreaks>>,
 }
 
 impl TextCache {
@@ -369,6 +371,7 @@ impl TextCache {
 
     pub fn clear(&self) {
         self.entries.borrow_mut().clear();
+        self.breaks.borrow_mut().clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,7 +386,7 @@ impl TextCache {
         camera: &Camera,
         window: &gpui::Window,
     ) -> ShapedText {
-        let fp = text_fingerprint(
+        let (layout, fp) = text_fingerprint(
             text,
             font_size_world,
             font_family,
@@ -398,7 +401,11 @@ impl TextCache {
                 line_height: hit.line_height,
             };
         }
-        let (lines, line_height) = super::shape_text(
+        let mut breaks = self.breaks.borrow_mut();
+        if breaks.len() >= MAX_ENTRIES && !breaks.contains_key(&layout) {
+            breaks.clear();
+        }
+        let (lines, line_height) = super::shape_with_breaks(
             text,
             font_size_world,
             camera,
@@ -407,6 +414,7 @@ impl TextCache {
             font_family,
             font_cfg,
             window,
+            breaks.entry(layout).or_default(),
         );
         let shaped = ShapedText {
             lines: Arc::new(lines),

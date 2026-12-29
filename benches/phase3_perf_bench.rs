@@ -302,6 +302,19 @@ fn main() {
                 assert_eq!(parts.concat(), s.replace('\n', ""));
                 assert!(parts.contains(&"e\u{301}"));
                 assert!(parts.contains(&"👨‍👩‍👧‍👦"));
+                let cache = render::cache::TextCache::new();
+                let cfg = Default::default();
+                let layout = |zoom, color| cache.shaped(s, 16., render::SYSTEM_FONT, &cfg,
+                    Some(1.), color, &Camera { zoom, ..Default::default() }, window);
+                let _ = layout(1., black());
+                let scaled = layout(1.375, white());
+                let (reference, height) = render::shape_text(
+                    s, 16., &Camera { zoom: 1.375, ..Default::default() }, white(),
+                    Some(1.), render::SYSTEM_FONT, &cfg, window,
+                );
+                assert_eq!(scaled.line_height, height);
+                assert!(scaled.lines.iter().map(|l| (&l.byte_range, l.width))
+                    .eq(reference.iter().map(|l| (&l.byte_range, l.width))));
                 cx.new(|_| Bench(Default::default()))
             },
         );
