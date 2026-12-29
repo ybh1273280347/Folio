@@ -563,6 +563,8 @@ impl GraphPane {
             return;
         }
         self.filter.color_mode = mode;
+        // The simulation groups nodes by color mode during warmup.
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
         self.sim.reheat(0.35);
         self.ensure_animating(cx);
         cx.notify();
@@ -908,6 +910,8 @@ impl GraphPane {
         }
 
         if let Some(ni) = self.hit_test_node(event.position) {
+            // The node is pinned on press, before the first drag motion.
+            self.layout_epoch = self.layout_epoch.wrapping_add(1);
             self.drag_mode = DragMode::DraggingNode {
                 node_idx: ni,
                 start_screen: event.position,
@@ -971,8 +975,6 @@ impl GraphPane {
                     moved = true;
                 }
                 if moved {
-                    // Cancel any in-flight background warmup so user drags are never overwritten.
-                    self.layout_epoch = self.layout_epoch.wrapping_add(1);
                     let viewport = self.viewport_bounds.get();
                     let (wx, wy) = self.camera.screen_to_world(event.position, viewport);
                     if let Some(pos) = self.sim.positions.get_mut(node_idx) {
