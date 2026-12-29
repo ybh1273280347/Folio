@@ -1,5 +1,6 @@
 //! Shared AI conversation, tool block, model, and typography types.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -86,6 +87,7 @@ pub(super) struct ToolBlock {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) args: Value,
+    args_pretty: RefCell<Option<SharedString>>,
     pub(super) summary: String,
     pub(super) output: String,
     pub(super) is_error: bool,
@@ -93,6 +95,57 @@ pub(super) struct ToolBlock {
     pub(super) duration_ms: Option<u64>,
     pub(super) diffs: Vec<FileDiff>,
     pub(super) approval: Option<TagApproval>,
+}
+
+impl ToolBlock {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        id: String,
+        name: String,
+        args: Value,
+        summary: String,
+        output: String,
+        is_error: bool,
+        done: bool,
+        duration_ms: Option<u64>,
+        diffs: Vec<FileDiff>,
+        approval: Option<TagApproval>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            args,
+            args_pretty: RefCell::new(None),
+            summary,
+            output,
+            is_error,
+            done,
+            duration_ms,
+            diffs,
+            approval,
+        }
+    }
+
+    pub(super) fn set_args(&mut self, args: Value) {
+        self.args = args;
+        *self.args_pretty.get_mut() = None;
+    }
+
+    /// Lazily pretty-print `args` once and reuse the `SharedString` across streaming frames.
+    pub(super) fn args_pretty(&self) -> Option<SharedString> {
+        if self.args.is_null() {
+            return None;
+        }
+        let mut cache = self.args_pretty.borrow_mut();
+        if let Some(cached) = cache.as_ref() {
+            return Some(cached.clone());
+        }
+        let pretty: SharedString = serde_json::to_string_pretty(&self.args)
+            .expect("tool arguments are JSON")
+            .into();
+        *cache = Some(pretty.clone());
+        Some(pretty)
+    }
 }
 
 #[derive(Clone, Debug)]

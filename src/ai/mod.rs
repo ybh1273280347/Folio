@@ -15,6 +15,7 @@ mod scroll_glide;
 mod session;
 mod stream;
 mod thinking;
+mod transcript_layout;
 mod types;
 mod waiting;
 
@@ -37,6 +38,7 @@ use rpc::{RpcClient, RpcImage, RpcInbound};
 use scroll_glide::{ScrollGlide, ScrollGlideTarget};
 use session::{Session, SessionChanges};
 use thinking::render_thinking_detail;
+use transcript_layout::TranscriptHeightIndex;
 use types::*;
 
 use crate::math::{MathDisplaySize, MathReady, MathRenderer};
@@ -85,6 +87,23 @@ use std::{
 
 impl EventEmitter<AiPaneEvent> for AiPane {}
 impl EventEmitter<AiPaneEvent> for ChatPane {}
+
+#[derive(Clone, PartialEq, Eq)]
+struct MdStyleKey {
+    is_dark: bool,
+    surface: u32,
+    text: u32,
+    muted: u32,
+    accent: u32,
+    border: u32,
+    code_bg: u32,
+    settings_code_bg: u32,
+    body_size_bits: u32,
+    inline_code_scale_bits: u32,
+    block_code_scale_bits: u32,
+    inline_code_font: String,
+    block_code_font: String,
+}
 
 struct ChatPane {
     session: Rc<RefCell<Session>>,
@@ -151,6 +170,12 @@ struct ChatPane {
     _math: Entity<MathRenderer>,
     _mermaid: Entity<MermaidRenderer>,
     md_extensions: MarkdownExtensions,
+    cached_md_style: Option<(MdStyleKey, TextViewStyle)>,
+    transcript_layout: Rc<RefCell<TranscriptHeightIndex>>,
+    mounted_item_slots: HashMap<usize, usize>,
+    message_to_item: Vec<usize>,
+    turn_preview_cache: HashMap<usize, (usize, usize, Option<String>)>,
+    header_height_px: Rc<Cell<f32>>,
     scroll: ScrollHandle,
     stick_to_bottom: bool,
     scroll_glide: ScrollGlide,

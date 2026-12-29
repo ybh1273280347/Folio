@@ -171,6 +171,10 @@ struct MathProjection {
     text: SharedString,
     // A top-level fenced Code node verified by GFM, with its actual delimiter.
     open_fence: Option<String>,
+    // Immutable top-level block boundary: bytes in `raw[..stable_raw]` normalize
+    // identically to `stable_norm` regardless of what follows.
+    stable_raw: usize,
+    stable_norm: String,
 }
 
 impl From<String> for StreamingMath {
@@ -181,17 +185,52 @@ impl From<String> for StreamingMath {
 
 impl StreamingMath {
     pub fn as_str(&self) -> &str { &self.raw }
-    pub fn push_str(&mut self, delta: &str) { self.raw.push_str(delta); }
+
+    pub fn push_str(&mut self, delta: &str) {
+        self.raw.push_str(delta);
+    }
+
+    /// Replace the source text while preserving the cached stable prefix checkpoint
+    /// whenever `next` still matches `raw[..stable_raw]` (e.g. progressive inline
+    /// Markdown closure updating a trailing `**` or `` ` ``).
+    pub fn update(&mut self, next: &str) {
+        if next == self.raw {
+            return;
+        }
+        if let Some(delta) = next.strip_prefix(self.raw.as_str()) {
+            self.raw.push_str(delta);
+            return;
+        }
+        let mut cache = self.projection.borrow_mut();
+        if cache.stable_raw > 0
+            && next.len() >= cache.stable_raw
+            && next.as_bytes()[..cache.stable_raw] == self.raw.as_bytes()[..cache.stable_raw]
+        {
+            self.raw.truncate(cache.stable_raw);
+            self.raw.push_str(&next[cache.stable_raw..]);
+            cache.open_fence = None;
+            cache.end = cache.stable_raw;
+            return;
+        }
+        self.raw.clear();
+        self.raw.push_str(next);
+        *cache = MathProjection::default();
+    }
 
     pub fn normalized(&self) -> SharedString {
         let mut cache = self.projection.borrow_mut();
-        if cache.end == self.raw.len() { return cache.text.clone(); }
+        if cache.end == self.raw.len() {
+            return cache.text.clone();
+        }
         let appended = &self.raw[cache.end..];
         if let Some(marker) = &cache.open_fence {
             // Include the unfinished line: a closing fence can arrive one byte
             // at a time. CR is also a Markdown line ending.
             let changed = self.raw[..cache.end].rfind(['\n', '\r']).map_or(0, |i| i + 1);
-            if !self.raw[changed..].split(['\r', '\n']).any(|line| line.trim_start().starts_with(marker)) {
+            if !self.raw[changed..]
+                .split(['\r', '\n'])
+                .any(|line| line.trim_start().starts_with(marker))
+            {
                 let mut text = String::with_capacity(cache.text.len() + appended.len());
                 text.push_str(&cache.text);
                 text.push_str(appended);
@@ -201,19 +240,87 @@ impl StreamingMath {
             }
         }
         cache.open_fence = None;
-        cache.text = normalize_with_fence(&self.raw, Some(&mut cache.open_fence), None).into_owned().into();
+        let base_raw = cache.stable_raw;
+        let tail_raw = &self.raw[base_raw..];
+        let mut checkpoint = None;
+        let tail_norm =
+            normalize_with_fence(tail_raw, Some(&mut cache.open_fence), Some(&mut checkpoint), None);
+        if let Some((rel_raw, rel_norm)) = checkpoint
+            && rel_raw > 0
+            && rel_raw <= tail_raw.len()
+            && rel_norm <= tail_norm.len()
+        {
+            cache.stable_norm.push_str(&tail_norm[..rel_norm]);
+            cache.stable_raw += rel_raw;
+            let mut full = String::with_capacity(cache.stable_norm.len() + (tail_norm.len() - rel_norm));
+            full.push_str(&cache.stable_norm);
+            full.push_str(&tail_norm[rel_norm..]);
+            cache.text = full.into();
+        } else if base_raw > 0 {
+            let mut full = String::with_capacity(cache.stable_norm.len() + tail_norm.len());
+            full.push_str(&cache.stable_norm);
+            full.push_str(tail_norm.as_ref());
+            cache.text = full.into();
+        } else {
+            cache.text = tail_norm.into_owned().into();
+        }
         cache.end = self.raw.len();
         cache.text.clone()
     }
 }
 
 pub(crate) fn normalize_math_cow(source: &str) -> Cow<'_, str> {
-    normalize_with_fence(source, None, None)
+    normalize_with_fence(source, None, None, None)
+}
+
+fn ends_with_blank_line(prefix: &str) -> bool {
+    prefix.ends_with("\n\n") || prefix.ends_with("\r\n\r\n")
+}
+
+fn is_closed_checkpoint_prev(node: &markdown::mdast::Node) -> bool {
+    matches!(
+        node,
+        markdown::mdast::Node::Heading(_)
+            | markdown::mdast::Node::Paragraph(_)
+            | markdown::mdast::Node::Code(_)
+            | markdown::mdast::Node::Table(_)
+            | markdown::mdast::Node::ThematicBreak(_)
+    )
+}
+
+fn collect_plain_blank_cuts(source: &str) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    let mut search = 0;
+    while let Some(rel) = source[search..].find("\n\n") {
+        let cut = search + rel + 2;
+        if cut < source.len() {
+            let before = &source[..search + rel];
+            let prev_line = before.rsplit_once('\n').map_or(before, |(_, line)| line);
+            if !prev_line.trim_start().starts_with('>') {
+                cuts.push(cut);
+            }
+        }
+        search = cut;
+    }
+    cuts
+}
+
+fn starts_unclosed_math_delimiter(source: &str, cursor: usize) -> bool {
+    if escaped(source, cursor) {
+        return false;
+    }
+    let tail = &source[cursor..];
+    tail.starts_with("$$")
+        || tail.starts_with("\\\\[")
+        || tail.starts_with("\\\\(")
+        || tail.starts_with("\\[")
+        || tail.starts_with("\\(")
 }
 
 pub(crate) fn normalize_with_fence<'a>(
     source: &'a str,
     fence: Option<&mut Option<String>>,
+    checkpoint: Option<&mut Option<(usize, usize)>>,
     mut offsets: Option<&mut super::source::ProjectionOffsets>,
 ) -> Cow<'a, str> {
     // Only display fences (`$$`, `\[`, `\\[`), paren TeX (`\(`, `\\(`), or
@@ -241,6 +348,7 @@ pub(crate) fn normalize_with_fence<'a>(
         }
     }
     let mut code = Vec::new();
+    let mut candidate_cuts: Vec<usize> = Vec::new();
     // Inline code needs backticks, fenced code a marker run, and indented
     // code a tab or four spaces. Ordinary TeX prose needs no Markdown AST.
     if source.contains('`') || source.contains("~~~") || source.contains('\t') || source.contains("    ") {
@@ -263,12 +371,47 @@ pub(crate) fn normalize_with_fence<'a>(
                 }
             }
         }
+        if checkpoint.is_some()
+            && let Some(children) = ast.children()
+        {
+            for pair in children.windows(2) {
+                let (prev, next) = (&pair[0], &pair[1]);
+                if is_closed_checkpoint_prev(prev)
+                    && let (Some(prev_pos), Some(next_pos)) = (prev.position(), next.position())
+                {
+                    let cut = next_pos.start.offset;
+                    if cut > 0
+                        && cut < source.len()
+                        && prev_pos.end.offset + 2 <= cut
+                        && ends_with_blank_line(&source[..cut])
+                    {
+                        candidate_cuts.push(cut);
+                    }
+                }
+            }
+        }
         code_ranges(&ast, &mut code);
+    } else if checkpoint.is_some() {
+        candidate_cuts = collect_plain_blank_cuts(source);
     }
+
+    let mut cut_idx = 0usize;
+    let mut best_checkpoint: Option<(usize, usize)> = None;
+    let mut unclosed_math_seen = false;
     let mut code = code.into_iter().peekable();
     let mut result = String::with_capacity(source.len());
     let mut cursor = 0;
     while cursor < source.len() {
+        while cut_idx < candidate_cuts.len() && candidate_cuts[cut_idx] < cursor {
+            cut_idx += 1;
+        }
+        if !unclosed_math_seen
+            && cut_idx < candidate_cuts.len()
+            && candidate_cuts[cut_idx] == cursor
+        {
+            best_checkpoint = Some((cursor, result.len()));
+            cut_idx += 1;
+        }
         if let Some(range) = code.peek().filter(|range| range.start == cursor) {
             result.push_str(&source[range.clone()]);
             cursor = range.end;
@@ -369,6 +512,9 @@ pub(crate) fn normalize_with_fence<'a>(
             }
             cursor = end;
         } else {
+            if !unclosed_math_seen && starts_unclosed_math_delimiter(source, cursor) {
+                unclosed_math_seen = true;
+            }
             let ch = source[cursor..]
                 .chars()
                 .next()
@@ -376,6 +522,9 @@ pub(crate) fn normalize_with_fence<'a>(
             result.push(ch);
             cursor += ch.len_utf8();
         }
+    }
+    if let Some(slot) = checkpoint {
+        *slot = best_checkpoint;
     }
     Cow::Owned(result)
 }
@@ -427,5 +576,48 @@ mod tests {
 
         let list_indented = "- item\n  $$a + b$$";
         assert_eq!(normalize_math(list_indented), "- item\n  $$\n  a + b\n  $$");
+    }
+
+    #[test]
+    fn streaming_math_checkpoint_matches_full_normalization_across_all_prefixes_and_tail_updates() {
+        let doc = concat!(
+            "# 推导\n\n",
+            "引入 `alpha` 和行内公式 \\(x^2 + y^2 = 1\\) 进行分析。\n\n",
+            "\\[\n\\mathcal{L}(x, \\lambda) = f(x) + \\lambda g(x)\n\\]\n\n",
+            "```tex\n\\[literal code not math\\]\n```\n\n",
+            "> [!NOTE]\n> $$a + b$$\n> 注释完成。\n\n",
+            "最后一段包含 **正在流式输出的粗体中文和公式 \\(z = 0\\)** 与结尾。\n",
+        );
+
+        let mut sm = super::StreamingMath::default();
+        let mut prev = 0;
+        for (idx, ch) in doc.char_indices() {
+            let next = idx + ch.len_utf8();
+            sm.push_str(&doc[prev..next]);
+            prev = next;
+            assert_eq!(
+                sm.normalized().as_ref(),
+                normalize_math(&doc[..next]).as_str(),
+                "mismatch at byte {next}"
+            );
+        }
+
+        // Verify `update()` preserves the stable prefix checkpoint even when synthetic
+        // closing markers (`**`) move forward word-by-word on the trailing paragraph.
+        let bold_start = doc.rfind("**正在").unwrap();
+        let bold_end = doc.rfind("** 与结尾").unwrap();
+        let mut sm2 = super::StreamingMath::from(doc[..bold_start + 2].to_owned());
+        let _ = sm2.normalized();
+        let initial_stable = sm2.projection.borrow().stable_raw;
+        assert!(initial_stable > 0 && initial_stable <= bold_start);
+        for (rel, ch) in doc[bold_start + 2..bold_end].char_indices() {
+            let end = bold_start + 2 + rel + ch.len_utf8();
+            let synthetic = format!("{}**", &doc[..end]);
+            sm2.update(&synthetic);
+            assert!(sm2.projection.borrow().stable_raw >= initial_stable);
+            assert_eq!(sm2.normalized().as_ref(), normalize_math(&synthetic).as_str());
+        }
+        sm2.update(doc);
+        assert_eq!(sm2.normalized().as_ref(), normalize_math(doc).as_str());
     }
 }

@@ -236,6 +236,14 @@ impl ChatPane {
             _math: math,
             _mermaid: mermaid,
             md_extensions,
+            cached_md_style: None,
+            transcript_layout: Rc::new(RefCell::new(TranscriptHeightIndex::new(f32::from(
+                SPACING.group_tight,
+            )))),
+            mounted_item_slots: HashMap::new(),
+            message_to_item: Vec::new(),
+            turn_preview_cache: HashMap::new(),
+            header_height_px: Rc::new(Cell::new(0.0)),
             scroll: ScrollHandle::new(),
             stick_to_bottom: true,
             scroll_glide: ScrollGlide::default(),
@@ -268,6 +276,11 @@ impl ChatPane {
     pub(super) fn apply_session_changes(&mut self, changes: SessionChanges, cx: &mut Context<Self>) {
         if changes.reset_transcript {
             self.answer_views.get_mut().clear();
+            self.transcript_layout.borrow_mut().clear();
+            self.mounted_item_slots.clear();
+            self.message_to_item.clear();
+            self.turn_preview_cache.clear();
+            self.header_height_px.set(0.0);
             self.collapsed_tool_groups.clear();
             self.expanded_thinking.clear();
             self.expanded_diffs.clear();
@@ -471,24 +484,24 @@ impl ChatPane {
                                 if !block.args.is_null() {
                                     let key = StreamPartKey::ToolArgs(m_idx, p_idx);
                                     if running || self.stream_pacers.contains_key(&key) {
-                                        let json = serde_json::to_string_pretty(&block.args)
-                                            .expect("tool arguments are JSON");
-                                        let pacer =
-                                            self.stream_pacers.entry(key).or_insert_with(|| {
-                                                if running {
-                                                    stream::StreamPacer::new(
-                                                        stream::ReleaseUnit::Letter,
-                                                        overshoot,
-                                                    )
-                                                } else {
-                                                    stream::StreamPacer::settled(
-                                                        &json,
-                                                        stream::ReleaseUnit::Letter,
-                                                        overshoot,
-                                                    )
-                                                }
-                                            });
-                                        pacer.sync_source(&json, running);
+                                        if let Some(json) = block.args_pretty() {
+                                            let pacer =
+                                                self.stream_pacers.entry(key).or_insert_with(|| {
+                                                    if running {
+                                                        stream::StreamPacer::new(
+                                                            stream::ReleaseUnit::Letter,
+                                                            overshoot,
+                                                        )
+                                                    } else {
+                                                        stream::StreamPacer::settled(
+                                                            json.as_ref(),
+                                                            stream::ReleaseUnit::Letter,
+                                                            overshoot,
+                                                        )
+                                                    }
+                                                });
+                                            pacer.sync_source(json.as_ref(), running);
+                                        }
                                     }
                                 }
                                 if !block.output.is_empty() {
@@ -693,6 +706,37 @@ impl ChatPane {
             .with_priority(4)
             .into_any_element(),
         )
+    }
+
+    pub(super) fn assistant_run_full_answer(&self, run_start: usize, run_end: usize) -> String {
+        let session = self.session.borrow();
+        let end = run_end.min(session.messages.len());
+        let start = run_start.min(end);
+        let mut pieces: Vec<&str> = Vec::new();
+        for msg in &session.messages[start..end] {
+            if let ChatMessage::Assistant { parts, .. } = msg {
+                for part in parts {
+                    if let AssistantPart::Text(t) = part
+                        && !t.as_str().trim().is_empty()
+                    {
+                        pieces.push(t.as_str());
+                    }
+                }
+            }
+        }
+        pieces.join("\n\n")
+    }
+
+    pub(super) fn export_assistant_run(
+        &mut self,
+        run_start: usize,
+        run_end: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let markdown = self.assistant_run_full_answer(run_start, run_end);
+        if !markdown.is_empty() {
+            self.export_answer(&markdown, cx);
+        }
     }
 
     pub(super) fn export_answer(&mut self, markdown: &str, cx: &mut Context<Self>) {
@@ -1282,10 +1326,48 @@ impl ChatPane {
         self.scroll_glide_target = None;
     }
 
+    pub(super) fn transcript_header_offset(&self) -> f32 {
+        let pad_top = f32::from(SPACING.inset_surface);
+        let has_err = self.session.borrow().startup_error.is_some();
+        if has_err {
+            let err_h = self.header_height_px.get().max(48.0);
+            pad_top + err_h + f32::from(SPACING.group_tight)
+        } else {
+            pad_top
+        }
+    }
+
+    /// Screen-relative `(top, bottom)` Y coordinates for logical transcript item `item`.
+    /// Uses exact GPUI `bounds_for_item` when mounted and falls back to `TranscriptHeightIndex`
+    /// when off-screen so the minimap stays accurate across virtualized conversations.
+    pub(super) fn turn_bounds_y(&self, item: usize) -> Option<(f32, f32)> {
+        let scroll_y = f32::from(self.scroll.offset().y);
+        if let Some(&child_slot) = self.mounted_item_slots.get(&item)
+            && let Some(bounds) = self.scroll.bounds_for_item(child_slot)
+        {
+            let top = f32::from(bounds.top()) + scroll_y;
+            let bottom = f32::from(bounds.bottom()) + scroll_y;
+            return Some((top, bottom));
+        }
+        let layout = self.transcript_layout.borrow();
+        let top_rel = layout.item_top(item)?;
+        let height = layout.item_height(item)?;
+        let view_top = f32::from(self.scroll.bounds().top());
+        let header = self.transcript_header_offset();
+        let top = view_top + header + top_rel + scroll_y;
+        Some((top, top + height))
+    }
+
     pub(super) fn turn_scroll_offset(&self, item: usize) -> Option<f32> {
-        // ScrollHandle stores child bounds before applying the viewport's scroll offset.
-        let bounds = self.scroll.bounds_for_item(item)?;
-        Some(f32::from(self.scroll.bounds().top() + px(14.) - bounds.top()))
+        // Prefer exact GPUI pixel-snapped child bounds whenever the logical item is mounted.
+        if let Some(&child_slot) = self.mounted_item_slots.get(&item)
+            && let Some(bounds) = self.scroll.bounds_for_item(child_slot)
+        {
+            return Some(f32::from(self.scroll.bounds().top() + px(14.) - bounds.top()));
+        }
+        let top_rel = self.transcript_layout.borrow().item_top(item)?;
+        let content_top = self.transcript_header_offset() + top_rel;
+        Some(14.0 - content_top)
     }
 
     pub(super) fn smooth_scroll_to_item(&mut self, item: usize, cx: &mut Context<Self>) {
@@ -1294,7 +1376,9 @@ impl ChatPane {
         let current_y = f32::from(self.scroll.offset().y);
         let Some(target_y) = self.turn_scroll_offset(item) else {
             self.cancel_scroll_glide();
-            self.scroll.scroll_to_top_of_item(item);
+            if let Some(&child_slot) = self.mounted_item_slots.get(&item) {
+                self.scroll.scroll_to_top_of_item(child_slot);
+            }
             cx.notify();
             return;
         };

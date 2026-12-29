@@ -4,7 +4,7 @@
 
 use gpui_kit::{Rgba, SharedString, StyledText, TextStyle};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub(super) const DEFAULT_STREAM_SPEED: f32 = 110.0;
 pub(super) const STREAM_LAG_SECONDS: f32 = 0.4;
@@ -42,6 +42,7 @@ pub(super) struct StreamPacer {
     unit: ReleaseUnit,
     tail_overshoot: f32,
     settled: bool,
+    stable_close_end: Cell<usize>,
     math_cache: RefCell<markdown_editor::StreamingMath>,
 }
 
@@ -59,6 +60,7 @@ impl StreamPacer {
             unit,
             tail_overshoot,
             settled: false,
+            stable_close_end: Cell::new(0),
             math_cache: RefCell::new(markdown_editor::StreamingMath::default()),
         }
     }
@@ -77,6 +79,7 @@ impl StreamPacer {
             unit,
             tail_overshoot,
             settled: true,
+            stable_close_end: Cell::new(0),
             math_cache: RefCell::new(markdown_editor::StreamingMath::default()),
         }
     }
@@ -92,6 +95,9 @@ impl StreamPacer {
             self.revealed_bytes = self.revealed_bytes.min(prefix);
             self.revealed_chars = full[..self.revealed_bytes].chars().count();
             self.front_chars = self.front_chars.min(self.revealed_chars as f32);
+            if self.stable_close_end.get() > prefix {
+                self.stable_close_end.set(0);
+            }
         }
         if self.source != full {
             self.source.clear();
@@ -184,12 +190,43 @@ impl StreamPacer {
         &self.source[..self.revealed_bytes]
     }
 
+    pub(super) fn revealed_chars(&self) -> usize {
+        self.revealed_chars
+    }
+
     /// Returns the streaming-closed and math-normalized Markdown for `visible_text()`,
-    /// reusing the cached `StreamingMath` projection whenever the closed output is
-    /// unchanged or strictly appended.
+    /// reusing both the stable closing prefix and `StreamingMath`'s block checkpoint
+    /// even when trailing inline closure (`**`, `*`, `` ` ``) shifts each word.
     pub(super) fn normalized_markdown(&self) -> SharedString {
         let visible = self.visible_text();
-        let closed = close_streaming_markdown(visible);
+        if visible.is_empty() {
+            return SharedString::default();
+        }
+        let mut stable = self.stable_close_end.get();
+        if stable > visible.len() {
+            stable = 0;
+            self.stable_close_end.set(0);
+        }
+        let tail = &visible[stable..];
+        let (closed_tail, next_stable_rel) = close_streaming_markdown_with_checkpoint(tail);
+        if next_stable_rel > 0 {
+            self.stable_close_end.set(stable + next_stable_rel);
+        }
+
+        let closed: Cow<'_, str> = if stable == 0 {
+            closed_tail
+        } else if matches!(closed_tail, Cow::Borrowed(s) if s.len() == tail.len()) {
+            Cow::Borrowed(visible)
+        } else if let Cow::Borrowed(s) = closed_tail {
+            // `closed_tail` is a prefix of `tail`, so `visible[..stable + s.len()]` is zero-copy.
+            Cow::Borrowed(&visible[..stable + s.len()])
+        } else {
+            let mut full = String::with_capacity(stable + closed_tail.len());
+            full.push_str(&visible[..stable]);
+            full.push_str(closed_tail.as_ref());
+            Cow::Owned(full)
+        };
+
         if closed.is_empty() {
             return SharedString::default();
         }
@@ -197,11 +234,7 @@ impl StreamPacer {
         if closed.as_ref() == cache.as_str() {
             return cache.normalized();
         }
-        if let Some(delta) = closed.as_ref().strip_prefix(cache.as_str()) {
-            cache.push_str(delta);
-        } else {
-            *cache = markdown_editor::StreamingMath::from(closed.into_owned());
-        }
+        cache.update(closed.as_ref());
         cache.normalized()
     }
 
@@ -296,8 +329,12 @@ fn common_char_prefix_bytes(a: &str, b: &str) -> usize {
 /// incomplete table headers/separators/rows) so streamed text renders cleanly
 /// without layout jitter while preserving prefix-monotonic incremental parsing.
 pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
+    close_streaming_markdown_with_checkpoint(input).0
+}
+
+fn close_streaming_markdown_with_checkpoint(input: &str) -> (Cow<'_, str>, usize) {
     if input.is_empty() {
-        return Cow::Borrowed(input);
+        return (Cow::Borrowed(input), 0);
     }
 
     // 1. Track fenced code blocks line-by-line.
@@ -353,7 +390,7 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
         // If the opening fence has not received a full first code line yet, hide the incomplete header.
         if !fence_has_body_line {
             let cut = fence_header_start.unwrap_or(input.len());
-            return Cow::Borrowed(input[..cut].trim_end_matches('\n'));
+            return (Cow::Borrowed(input[..cut].trim_end_matches('\n')), 0);
         }
         // Hide a half-typed closing fence (e.g. `` `` ``) so it doesn't flash as a code line and vanish.
         if !last_line_has_nl {
@@ -363,19 +400,24 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
                 && count < fence_len
                 && close_trimmed[count * fence_ch.len_utf8()..].is_empty()
             {
-                return Cow::Borrowed(&input[..last_line_start]);
+                return (Cow::Borrowed(&input[..last_line_start]), 0);
             }
         }
         // Leave open fences unclosed: GFM parses them natively and TextViewState::append_open_fence
         // + StreamingMath can stay on their incremental fast paths.
-        return Cow::Borrowed(input);
+        return (Cow::Borrowed(input), 0);
     }
 
     // 2. Hide unclosed math blocks / inline math ($$, \[, \(, $) until their closing delimiter arrives.
-    let mut working = truncate_unclosed_math(input, &closed_fences);
+    let (mut working, stable_checkpoint) = truncate_unclosed_math_with_checkpoint(input, &closed_fences);
 
     // 3. Hide incomplete Markdown table headers, separators, and unfinished body rows.
     working = truncate_incomplete_table(working);
+    let safe_checkpoint = if stable_checkpoint <= working.len() {
+        stable_checkpoint
+    } else {
+        0
+    };
 
     // 4. Inline code / bold / italic closure on the trailing paragraph.
     let para_start = working.rfind("\n\n").map(|i| i + 2).unwrap_or(0);
@@ -478,7 +520,7 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     }
 
     if !in_code && bold_open_pos.is_none() && italic_open_pos.is_none() {
-        return Cow::Borrowed(working);
+        return (Cow::Borrowed(working), safe_checkpoint);
     }
 
     let mut out = working.to_owned();
@@ -489,7 +531,7 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
         } else {
             out.push('`');
         }
-        return Cow::Owned(out);
+        return (Cow::Owned(out), safe_checkpoint);
     }
 
     // Close or strip dangling emphasis markers in reverse nesting order.
@@ -509,7 +551,7 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
         }
     }
 
-    Cow::Owned(out)
+    (Cow::Owned(out), safe_checkpoint)
 }
 
 fn is_escaped_at(source: &str, index: usize) -> bool {
@@ -592,8 +634,12 @@ fn looks_like_currency_tail(after_dollar: &str) -> bool {
 }
 
 /// Truncates an unclosed display or inline math expression at the end of `input`,
-/// skipping closed fenced code blocks and inline code spans.
-fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<usize>]) -> &'a str {
+/// skipping closed fenced code blocks and inline code spans. Also returns a safe
+/// `\n\n` checkpoint offset where fences, inline code, and math are all closed.
+fn truncate_unclosed_math_with_checkpoint<'a>(
+    input: &'a str,
+    closed_fences: &[std::ops::Range<usize>],
+) -> (&'a str, usize) {
     struct OpenMath {
         start: usize,
         close: &'static str,
@@ -605,6 +651,7 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
     let mut fence_idx = 0usize;
     let mut in_inline_code = false;
     let mut open_math: Option<OpenMath> = None;
+    let mut stable_checkpoint = 0usize;
     let mut i = 0usize;
 
     while i < bytes.len() {
@@ -644,6 +691,23 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
         }
         if in_inline_code {
             i += 1;
+            continue;
+        }
+
+        if b == b'\n' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            // Blank line outside fenced code, inline code, and open math: everything before
+            // `i + 2` is closed. Keep at least the trailing non-empty block after `i + 2`
+            // so table/opening-fence trimming can still strip the blank line right before them.
+            let next_start = i + 2;
+            if next_start < bytes.len() && bytes[next_start..].contains(&b'\n') {
+                // Only advance once the block starting at `next_start` has at least one newline
+                // and does not start with a pipe/fence/display-math opener that might trim back.
+                let next_trim = input[next_start..].trim_start_matches([' ', '\t']);
+                if !next_trim.starts_with(['|', '`', '~', '$', '\\']) {
+                    stable_checkpoint = next_start;
+                }
+            }
+            i += 2;
             continue;
         }
 
@@ -716,7 +780,7 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
     }
 
     if let Some(open) = open_math {
-        if open.display {
+        let cut = if open.display {
             // If the opening delimiter sits alone on its line (optionally after spaces / `>`),
             // trim back to before that line so no dangling prefix remains.
             let line_start = input[..open.start].rfind('\n').map_or(0, |p| p + 1);
@@ -725,10 +789,14 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
                 .bytes()
                 .all(|b| matches!(b, b' ' | b'\t' | b'>'))
             {
-                return input[..line_start].trim_end_matches('\n');
+                input[..line_start].trim_end_matches('\n')
+            } else {
+                &input[..open.start]
             }
-        }
-        return &input[..open.start];
+        } else {
+            &input[..open.start]
+        };
+        return (cut, stable_checkpoint.min(cut.len()));
     }
 
     // Avoid flashing a bare trailing `\` right before `[` or `(` arrives.
@@ -736,10 +804,11 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
         && input.ends_with('\\')
         && !is_escaped_at(input, input.len() - 1)
     {
-        return &input[..input.len() - 1];
+        let cut = &input[..input.len() - 1];
+        return (cut, stable_checkpoint.min(cut.len()));
     }
 
-    input
+    (input, stable_checkpoint)
 }
 
 /// Counts GFM pipe-table cells on a single line (respecting escaped `\|`).
@@ -803,6 +872,7 @@ fn is_valid_table_separator(line: &str, expected_cols: usize) -> bool {
 }
 
 /// Hides incomplete GFM table headers/separators and commits body rows only once complete (`\n`).
+/// Scans backwards from EOF over only the trailing pipe-prefixed run (O(table_rows), zero full-doc Vec).
 fn truncate_incomplete_table(working: &str) -> &str {
     if working.is_empty() {
         return working;
@@ -818,28 +888,29 @@ fn truncate_incomplete_table(working: &str) -> &str {
         has_nl: bool,
     }
 
-    let mut lines: Vec<LineInfo<'_>> = Vec::new();
-    let mut offset = 0usize;
-    for raw in working.split_inclusive('\n') {
-        let has_nl = raw.ends_with('\n');
+    let mut run_rev: Vec<LineInfo<'_>> = Vec::new();
+    let mut end = working.len();
+    while end > 0 {
+        let has_nl = working.as_bytes()[end - 1] == b'\n';
+        let search_end = if has_nl { end - 1 } else { end };
+        let start = working[..search_end].rfind('\n').map_or(0, |idx| idx + 1);
+        let raw = &working[start..end];
         let trimmed = raw.trim_end_matches(['\r', '\n']).trim_start();
-        lines.push(LineInfo {
-            start: offset,
+        if !trimmed.starts_with('|') {
+            break;
+        }
+        run_rev.push(LineInfo {
+            start,
             trimmed,
             has_nl,
         });
-        offset += raw.len();
+        end = start;
     }
-
-    // Collect the contiguous trailing run of pipe-prefixed lines.
-    let mut run_start = lines.len();
-    while run_start > 0 && lines[run_start - 1].trimmed.starts_with('|') {
-        run_start -= 1;
-    }
-    let run = &lines[run_start..];
-    if run.is_empty() {
+    if run_rev.is_empty() {
         return working;
     }
+    run_rev.reverse();
+    let run = &run_rev;
 
     match run.len() {
         1 => {
@@ -1036,7 +1107,9 @@ pub(super) fn decode_color(distance: f32, is_dark: bool) -> Rgba {
 }
 
 /// Builds a `StyledText` for monospace tool args/output with a trailing 7-char
-/// Decode overlay. Characters past the 7-char tail collapse into one `TextRun`.
+/// Decode overlay. Copies the entire stable prefix in one contiguous memcpy and
+/// iterates only the trailing decode window.
+#[allow(dead_code)]
 pub(super) fn build_decode_styled_text(
     visible: &str,
     front_chars: f32,
@@ -1044,27 +1117,53 @@ pub(super) fn build_decode_styled_text(
     tick: u64,
     is_dark: bool,
 ) -> StyledText {
-    let total_chars = visible.chars().count();
+    let total_chars = if visible.is_ascii() {
+        visible.len()
+    } else {
+        visible.as_bytes().iter().filter(|&&b| (b & 0xC0) != 0x80).count()
+    };
+    build_decode_styled_text_known_chars(visible, total_chars, front_chars, base_style, tick, is_dark)
+}
+
+pub(super) fn build_decode_styled_text_known_chars(
+    visible: &str,
+    total_chars: usize,
+    front_chars: f32,
+    base_style: &TextStyle,
+    tick: u64,
+    is_dark: bool,
+) -> StyledText {
     let first_decode_char = (front_chars - DECODE_TAIL_CHARS as f32).floor().max(0.0) as usize;
     if first_decode_char >= total_chars {
         return StyledText::new(SharedString::from(visible.to_owned()))
             .with_runs(vec![base_style.to_run(visible.len())]);
     }
 
-    let mut rendered = String::with_capacity(visible.len() + 16);
-    let mut runs = Vec::with_capacity((total_chars - first_decode_char).min(16) + 1);
-    let mut stable_bytes = 0usize;
+    let tail_chars = total_chars - first_decode_char;
+    let split_byte = if visible.is_ascii() {
+        first_decode_char
+    } else if tail_chars <= total_chars / 2 {
+        visible
+            .char_indices()
+            .rev()
+            .nth(tail_chars - 1)
+            .map_or(0, |(idx, _)| idx)
+    } else {
+        visible
+            .char_indices()
+            .nth(first_decode_char)
+            .map_or(visible.len(), |(idx, _)| idx)
+    };
 
-    for (char_ix, ch) in visible.chars().enumerate() {
-        if char_ix < first_decode_char {
-            rendered.push(ch);
-            stable_bytes += ch.len_utf8();
-            continue;
-        }
-        if stable_bytes > 0 {
-            runs.push(base_style.to_run(stable_bytes));
-            stable_bytes = 0;
-        }
+    let mut rendered = String::with_capacity(visible.len() + 16);
+    let mut runs = Vec::with_capacity(tail_chars.min(16) + 1);
+    if split_byte > 0 {
+        rendered.push_str(&visible[..split_byte]);
+        runs.push(base_style.to_run(split_byte));
+    }
+
+    for (offset, ch) in visible[split_byte..].chars().enumerate() {
+        let char_ix = first_decode_char + offset;
         let distance = (front_chars - char_ix as f32).max(0.0);
         if distance < DECODE_TAIL_CHARS as f32 && !ch.is_whitespace() {
             let sub = decode_glyph(ch, char_ix, tick);
@@ -1076,9 +1175,6 @@ pub(super) fn build_decode_styled_text(
             rendered.push(ch);
             runs.push(base_style.to_run(ch.len_utf8()));
         }
-    }
-    if stable_bytes > 0 {
-        runs.push(base_style.to_run(stable_bytes));
     }
     StyledText::new(SharedString::from(rendered)).with_runs(runs)
 }
@@ -1310,6 +1406,33 @@ mod tests {
     }
 
     #[test]
+    fn pacer_checkpoint_matches_full_close_and_normalize_on_every_prefix() {
+        let doc = concat!(
+            "## 推导\n\n",
+            "引入 `alpha` 和行内公式 \\(x^2 + 1\\)。\n\n",
+            "```\n$$not math$$\n```\n\n",
+            "| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n",
+            "$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$\n\n",
+            "最终给出 **流式粗体结论与行内 $a+b$ 校验** 结束。\n",
+        );
+        let mut pacer = StreamPacer::new(ReleaseUnit::Letter, 0.0);
+        for (idx, ch) in doc.char_indices() {
+            let cut = idx + ch.len_utf8();
+            pacer.sync_source(&doc[..cut], true);
+            while pacer.visible_text().len() < cut && pacer.advance(0.05, false) {}
+            assert_eq!(pacer.visible_text().len(), cut);
+            let actual = pacer.normalized_markdown();
+            let expected_closed = close_streaming_markdown(&doc[..cut]);
+            let expected = if expected_closed.is_empty() {
+                String::new()
+            } else {
+                markdown_editor::normalize_math(expected_closed.as_ref())
+            };
+            assert_eq!(actual.as_ref(), expected.as_str(), "mismatch at byte {cut}");
+        }
+    }
+
+    #[test]
     fn decode_matches_width_class() {
         let narrow = decode_glyph('i', 3, 1);
         assert!(DECODE_NARROW.contains(&narrow));
@@ -1317,5 +1440,19 @@ mod tests {
         assert!(DECODE_REGULAR.contains(&regular));
         let cjk = decode_glyph('汉', 3, 1);
         assert!(DECODE_CJK.contains(&cjk));
+
+        // Verify tail-only decode builder handles mixed UTF-8 + ASCII safely.
+        let sample = format!("{}尾部中文测试abc123", "日志行 prefix line\n".repeat(40));
+        let total_chars = sample.chars().count();
+        let style = TextStyle::default();
+        let _ = build_decode_styled_text(&sample, total_chars as f32 - 2.0, &style, 7, false);
+        let _ = build_decode_styled_text_known_chars(
+            &sample,
+            total_chars,
+            total_chars as f32 - 2.0,
+            &style,
+            7,
+            true,
+        );
     }
 }

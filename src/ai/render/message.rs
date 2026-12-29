@@ -4,16 +4,43 @@ use super::super::*;
 use crate::ui::{RADIUS, SPACING};
 
 impl ChatPane {
-    pub(super) fn md_style(&self, body_size: Pixels, cx: &App) -> TextViewStyle {
+    pub(super) fn cached_md_style(
+        &mut self,
+        palette: Palette,
+        body_size: Pixels,
+        cx: &App,
+    ) -> TextViewStyle {
+        let key = MdStyleKey {
+            is_dark: palette.is_dark(),
+            surface: palette.surface,
+            text: palette.text,
+            muted: palette.muted,
+            accent: palette.accent,
+            border: palette.border,
+            code_bg: palette.code_background,
+            settings_code_bg: self.settings.theme.palette.code_background,
+            body_size_bits: f32::from(body_size).to_bits(),
+            inline_code_scale_bits: self.settings.inline_code_scale.to_bits(),
+            block_code_scale_bits: self.settings.block_code_scale.to_bits(),
+            inline_code_font: self.settings.inline_code_font.clone(),
+            block_code_font: self.settings.block_code_font.clone(),
+        };
+        if let Some((cached_key, cached_style)) = &self.cached_md_style
+            && *cached_key == key
+        {
+            return cached_style.clone();
+        }
         let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
         let soft_selection = base.selection().alpha(0.3);
-        crate::ui::apply_inline_code_style(
+        let built = crate::ui::apply_inline_code_style(
             markdown_editor::markdown_table_style(base),
             crate::ui::inline_code_style(&self.settings, body_size),
         )
-            .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
-            .with_heading(move |level| crate::ui::markdown_heading_style(body_size, level))
-            .with_selection(soft_selection)
+        .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
+        .with_heading(move |level| crate::ui::markdown_heading_style(body_size, level))
+        .with_selection(soft_selection);
+        self.cached_md_style = Some((key, built.clone()));
+        built
     }
 
     pub(super) fn render_diff_card(
@@ -628,19 +655,12 @@ impl ChatPane {
             )
         });
 
-        // The copy/export actions are hidden during streaming, so defer joining the full answer until settlement.
-        let full_answer = (!is_task_running)
-            .then(|| {
-                all_parts
-                    .iter()
-                    .filter_map(|(_, _, p)| match p {
-                        AssistantPart::Text(t) if !t.as_str().trim().is_empty() => Some(t.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            })
-            .unwrap_or_default();
+        // Check presence in O(parts) without concatenating or cloning full answers during render.
+        let has_answer = !is_task_running
+            && all_parts.iter().any(|(_, _, p)| {
+                matches!(p, AssistantPart::Text(t) if !t.as_str().trim().is_empty())
+            });
+        let pane_for_copy = cx.entity().downgrade();
 
         div()
             .flex()
@@ -692,18 +712,24 @@ impl ChatPane {
                         .child(answer),
                 )
             })
-            .when(!is_task_running && !full_answer.is_empty(), |root| {
+            .when(has_answer, |root| {
                 let actions = div()
                     .flex()
                     .items_center()
                     .justify_start()
                     .gap(SPACING.inline_tight)
                     .pt(SPACING.inline_tight)
-                    .child(ai_copy_button(
+                    .child(ai_copy_button_lazy(
                         SharedString::from(format!("ai-copy-msg-{run_start}")),
                         crate::i18n::ai::COPY_ANSWER.get(),
                         crate::i18n::common::COPIED.get(),
-                        full_answer.clone(),
+                        move |cx| {
+                            pane_for_copy
+                                .read_with(cx, |pane, _| {
+                                    pane.assistant_run_full_answer(run_start, run_end)
+                                })
+                                .unwrap_or_default()
+                        },
                     ))
                     .when(can_retry, |row| {
                         row.child(
@@ -754,7 +780,7 @@ impl ChatPane {
                             )
                             .folio_tooltip("ai-message", crate::i18n::ai::EXPORT_AS_NOTE.get())
                             .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.export_answer(&full_answer, cx)
+                                pane.export_assistant_run(run_start, run_end, cx)
                             })),
                     );
                 if reduced_motion {
@@ -1055,16 +1081,13 @@ impl ChatPane {
                     (
                         "input",
                         crate::i18n::ai::INPUT_ARGS_LABEL.get(),
-                        (!block.args.is_null()).then(|| {
-                            serde_json::to_string_pretty(&block.args)
-                                .expect("tool arguments are JSON")
-                        }),
+                        block.args_pretty(),
                         ps.fg_secondary,
                     ),
                     (
                         "output",
                         crate::i18n::ai::OUTPUT_LABEL.get(),
-                        (!block.output.is_empty()).then(|| block.output.clone()),
+                        (!block.output.is_empty()).then(|| SharedString::from(block.output.clone())),
                         if block.is_error {
                             ps.error_fg
                         } else {
@@ -1093,8 +1116,9 @@ impl ChatPane {
                                 color: color.into(),
                                 ..Default::default()
                             };
-                            stream::build_decode_styled_text(
+                            stream::build_decode_styled_text_known_chars(
                                 p.visible_text(),
+                                p.revealed_chars(),
                                 p.front_chars(),
                                 &base_style,
                                 tick,

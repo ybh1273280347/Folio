@@ -7,6 +7,9 @@
 #[path = "../src/ai/stream.rs"]
 #[allow(dead_code)]
 mod ai_stream;
+#[path = "../src/ai/transcript_layout.rs"]
+#[allow(dead_code)]
+mod transcript_layout;
 
 use folio_rag::{
     DirtyDocument,
@@ -526,6 +529,30 @@ fn run_stage_c_cpu() {
         black_box(styled);
         1usize
     });
+    // 4. Turn preview extraction over 120 × 12KB historical assistant messages (60 frames).
+    let long_msgs: Vec<String> = (0..120)
+        .map(|i| {
+            format!(
+                "  第 {i} 轮分析报告\n\n{}",
+                "关于矩阵特征值分解、知识库混合检索与流式渲染帧率优化的详细推导内容。 ".repeat(120)
+            )
+        })
+        .collect();
+    measure("4c_preview_120x12kb_baseline", 20, |_| {
+        let mut chars = 0usize;
+        for msg in &long_msgs {
+            let normalized: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+            chars += normalized.chars().take(240).count();
+        }
+        chars
+    });
+    measure("4c_preview_120x12kb_bounded", 20, |_| {
+        let mut chars = 0usize;
+        for msg in &long_msgs {
+            chars += transcript_layout::summarize_preview(msg, 240).len();
+        }
+        chars
+    });
 }
 
 struct TranscriptBenchView {
@@ -533,7 +560,7 @@ struct TranscriptBenchView {
     scroll: ScrollHandle,
     virtualized: bool,
     cached_style: Option<TextViewStyle>,
-    item_height_est: f32,
+    layout: transcript_layout::TranscriptHeightIndex,
 }
 
 impl Render for TranscriptBenchView {
@@ -551,36 +578,39 @@ impl Render for TranscriptBenchView {
         let total = self.views.len();
         let mut children: Vec<AnyElement> = Vec::new();
         if self.virtualized {
-            let scroll_y = f32::from(-self.scroll.offset().y).max(0.0);
             let viewport_h = f32::from(self.scroll.bounds().size.height).max(720.0);
+            let scroll_top = f32::from(-self.scroll.offset().y).max(0.0);
             let overscan = viewport_h * 1.5;
-            let start = ((scroll_y - overscan).max(0.0) / self.item_height_est).floor() as usize;
-            let end = (((scroll_y + viewport_h + overscan) / self.item_height_est).ceil() as usize)
-                .min(total);
-            if start > 0 {
-                children.push(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(start as f32 * self.item_height_est))
-                        .into_any_element(),
-                );
+            let visible = self.layout.visible_range(scroll_top, viewport_h, overscan);
+            let spans = transcript_layout::TranscriptHeightIndex::build_mount_spans(
+                total,
+                visible,
+                &[total.saturating_sub(1)],
+            );
+            let mut cursor = 0usize;
+            for span in spans {
+                if span.start > cursor {
+                    let spacer_h = self.layout.spacer_height_for_range(cursor..span.start);
+                    if spacer_h > 0.0 {
+                        children.push(div().flex_shrink_0().h(px(spacer_h)).into_any_element());
+                    }
+                }
+                for idx in span.clone() {
+                    children.push(
+                        div()
+                            .id(("ai-bench-row", idx))
+                            .flex_shrink_0()
+                            .child(TextView::new(&self.views[idx]).style(style.clone()))
+                            .into_any_element(),
+                    );
+                }
+                cursor = span.end;
             }
-            for idx in start..end {
-                children.push(
-                    div()
-                        .id(("ai-bench-row", idx))
-                        .flex_shrink_0()
-                        .child(TextView::new(&self.views[idx]).style(style.clone()))
-                        .into_any_element(),
-                );
-            }
-            if end < total {
-                children.push(
-                    div()
-                        .flex_shrink_0()
-                        .h(px((total - end) as f32 * self.item_height_est))
-                        .into_any_element(),
-                );
+            if cursor < total {
+                let spacer_h = self.layout.spacer_height_for_range(cursor..total);
+                if spacer_h > 0.0 {
+                    children.push(div().flex_shrink_0().h(px(spacer_h)).into_any_element());
+                }
             }
         } else {
             for (idx, state) in self.views.iter().enumerate() {
@@ -632,12 +662,14 @@ fn run_stage_frames() {
                         cx.new(|cx| TextViewState::markdown(&md, cx).hit_testable(true))
                     })
                     .collect();
+                let mut layout = transcript_layout::TranscriptHeightIndex::new(12.0);
+                layout.sync(&vec![120.0; views.len()], 900.0);
                 cx.new(|_| TranscriptBenchView {
                     views,
                     scroll: ScrollHandle::new(),
                     virtualized: false,
                     cached_style: None,
-                    item_height_est: 120.0,
+                    layout,
                 })
             },
         );

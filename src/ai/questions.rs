@@ -770,6 +770,11 @@ impl ChatPane {
             self.cancel_scroll_glide();
             self.scroll
                 .set_offset(point(px(0.), (px(80.) - pos.y).min(px(0.))));
+        } else if let QuestionSource::Answer { message_id, .. } = &q.source
+            && let Some(&item) = self.message_to_item.get(*message_id)
+        {
+            self.smooth_scroll_to_item(item, cx);
+            return;
         } else {
             cx.emit(AiPaneEvent::LocateQuestion(q.clone()));
         }

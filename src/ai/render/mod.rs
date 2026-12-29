@@ -189,7 +189,7 @@ impl Render for ChatPane {
             && self.session.borrow().startup_error.is_none()
             && self.session.borrow().pending_ui.is_none()
             && self.session.borrow().ext_widgets.is_empty();
-        let md_style = self.md_style(typo.body, cx);
+        let md_style = self.cached_md_style(palette, typo.body, cx);
         let total_msgs = self.session.borrow().messages.len();
         let can_rewind = self.session.borrow().can_rewind();
 
@@ -333,7 +333,644 @@ impl Render for ChatPane {
                     self.scroll.scroll_to_bottom();
                 }
                 let mut navigation = Vec::new();
+                let startup_error = self.session.borrow().startup_error.clone();
+                let has_startup_error = startup_error.is_some();
 
+                enum TranscriptEntry {
+                    User(usize),
+                    AssistantRun(usize, usize),
+                    Notice(usize),
+                }
+
+                // Partition messages into logical transcript entries and build cached TurnAnchors.
+                let (entries, estimates) = {
+                    let session = self.session.borrow();
+                    let mut entries: Vec<TranscriptEntry> = Vec::new();
+                    let mut estimates: Vec<f32> = Vec::new();
+                    self.message_to_item.clear();
+                    self.message_to_item.resize(total_msgs, 0);
+
+                    let mut msg_idx = 0usize;
+                    while msg_idx < total_msgs {
+                        let entry_idx = entries.len();
+                        match &session.messages[msg_idx] {
+                            ChatMessage::User {
+                                body,
+                                attached_file,
+                                quotes,
+                                images,
+                                ..
+                            } => {
+                                self.message_to_item[msg_idx] = entry_idx;
+                                let display_text = body.input.text();
+                                let text = if !display_text.is_empty() {
+                                    display_text.as_ref()
+                                } else if let Some(question) = body.questions.first() {
+                                    &question.annotation
+                                } else if let Some(quote) = quotes.first() {
+                                    quote.text.as_str()
+                                } else {
+                                    attached_file
+                                        .as_deref()
+                                        .unwrap_or(crate::i18n::ai::IMAGE_MESSAGE.get())
+                                };
+                                let preview = text
+                                    .lines()
+                                    .map(str::trim)
+                                    .find(|line| !line.is_empty())
+                                    .unwrap_or_default();
+                                navigation.push(TurnAnchor {
+                                    item: entry_idx,
+                                    preview: preview.chars().take(160).collect(),
+                                    assistant_preview: None,
+                                });
+                                let lines_est = (display_text.len() / 64).max(1)
+                                    + display_text.bytes().filter(|&b| b == b'\n').count();
+                                let img_h = if images.is_empty() { 0.0 } else { 84.0 };
+                                let est = (44.0 + lines_est as f32 * 22.0 + img_h).clamp(56.0, 600.0);
+                                entries.push(TranscriptEntry::User(msg_idx));
+                                estimates.push(est);
+                                msg_idx += 1;
+                            }
+                            ChatMessage::Assistant { .. } => {
+                                let run_start = msg_idx;
+                                let mut run_end = msg_idx + 1;
+                                while matches!(
+                                    session.messages.get(run_end),
+                                    Some(ChatMessage::Assistant { .. })
+                                ) {
+                                    run_end += 1;
+                                }
+                                for m in run_start..run_end {
+                                    self.message_to_item[m] = entry_idx;
+                                }
+
+                                // Find the last non-empty text part for O(1)-cached minimap preview
+                                // and estimate unmeasured height from total text/part size.
+                                let mut last_text: Option<&str> = None;
+                                let mut approx_bytes = 0usize;
+                                let mut part_count = 0usize;
+                                for msg in &session.messages[run_start..run_end] {
+                                    if let ChatMessage::Assistant { parts, .. } = msg {
+                                        part_count += parts.len();
+                                        for part in parts {
+                                            if let AssistantPart::Text(t) = part {
+                                                let s = t.as_str();
+                                                approx_bytes += s.len();
+                                                if !s.trim().is_empty() {
+                                                    last_text = Some(s);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(last_turn) = navigation.last_mut() {
+                                    let run_len = run_end - run_start;
+                                    let text_len = last_text.map_or(0, str::len);
+                                    let cached = self
+                                        .turn_preview_cache
+                                        .get(&run_start)
+                                        .filter(|(r, l, _)| *r == run_len && *l == text_len)
+                                        .map(|(_, _, p)| p.clone());
+                                    let summary = match cached {
+                                        Some(hit) => hit,
+                                        None => {
+                                            let computed = last_text
+                                                .map(|s| transcript_layout::summarize_preview(s, 240))
+                                                .filter(|s| !s.is_empty());
+                                            self.turn_preview_cache
+                                                .insert(run_start, (run_len, text_len, computed.clone()));
+                                            computed
+                                        }
+                                    };
+                                    if summary.is_some() {
+                                        last_turn.assistant_preview = summary;
+                                    }
+                                }
+                                let lines_est = (approx_bytes / 72).max(1) + part_count;
+                                let est = (64.0 + lines_est as f32 * 22.0).clamp(72.0, 1400.0);
+                                entries.push(TranscriptEntry::AssistantRun(run_start, run_end));
+                                estimates.push(est);
+                                msg_idx = run_end;
+                            }
+                            ChatMessage::Notice { text, .. } => {
+                                self.message_to_item[msg_idx] = entry_idx;
+                                let est = (48.0 + (text.len() / 64) as f32 * 20.0).clamp(48.0, 240.0);
+                                entries.push(TranscriptEntry::Notice(msg_idx));
+                                estimates.push(est);
+                                msg_idx += 1;
+                            }
+                        }
+                    }
+                    (entries, estimates)
+                };
+
+                let scroll_bounds = self.scroll.bounds();
+                let viewport_h = f32::from(scroll_bounds.size.height).max(600.0);
+                let container_w = f32::from(scroll_bounds.size.width);
+                let mount_spans = {
+                    let mut layout = self.transcript_layout.borrow_mut();
+                    layout.sync(&estimates, container_w);
+                    let total_entries = entries.len();
+                    let scroll_top = if self.stick_to_bottom && !self.scroll_glide.is_moving() {
+                        let total_h = layout.spacer_height_for_range(0..total_entries);
+                        (total_h - viewport_h).max(0.0)
+                    } else {
+                        f32::from(-self.scroll.offset().y).max(0.0)
+                    };
+                    let overscan = (viewport_h * 1.5).max(900.0);
+                    let visible = layout.visible_range(scroll_top, viewport_h, overscan);
+                    let mut pinned: Vec<usize> = Vec::with_capacity(6);
+                    if total_entries > 0
+                        && (self.stick_to_bottom
+                            || self.session.borrow().is_streaming
+                            || self.last_stream_frame.is_some())
+                    {
+                        pinned.push(total_entries - 1);
+                    }
+                    if let Some(ScrollGlideTarget::Item(target_item)) = self.scroll_glide_target {
+                        pinned.push(target_item);
+                    }
+                    if let Some(( _, msg_id, _)) = self.quote_drag
+                        && let Some(&item) = self.message_to_item.get(msg_id)
+                    {
+                        pinned.push(item);
+                    }
+                    if let Some(pending) = &self.quote_popover
+                        && let Some(&item) = self.message_to_item.get(pending.message)
+                    {
+                        pinned.push(item);
+                    }
+                    if let Some(edit_q) = &self.editing_question
+                        && let Some(q) = self.questions.iter().find(|q| q.id == edit_q.id)
+                        && let QuestionSource::Answer { message_id, .. } = &q.source
+                        && let Some(&item) = self.message_to_item.get(*message_id)
+                    {
+                        pinned.push(item);
+                    }
+                    if let Some(edit_id) = &self.editing_entry {
+                        let session = self.session.borrow();
+                        for (m_idx, msg) in session.messages.iter().enumerate() {
+                            if let ChatMessage::User { entry_id: Some(id), .. } = msg
+                                && id == edit_id
+                                && let Some(&item) = self.message_to_item.get(m_idx)
+                            {
+                                pinned.push(item);
+                                break;
+                            }
+                        }
+                    }
+                    TranscriptHeightIndex::build_mount_spans(total_entries, visible, &pinned)
+                };
+
+                self.mounted_item_slots.clear();
+                let mut rendered_messages: Vec<AnyElement> = Vec::new();
+                let mut child_slot = usize::from(has_startup_error);
+                let mut cursor = 0usize;
+                let header_offset = self.transcript_header_offset();
+                let pane_weak = cx.entity().downgrade();
+
+                for span in mount_spans {
+                    if span.start > cursor {
+                        let spacer_h = self
+                            .transcript_layout
+                            .borrow()
+                            .spacer_height_for_range(cursor..span.start);
+                        if spacer_h > 0.0 {
+                            rendered_messages.push(
+                                div()
+                                    .flex_shrink_0()
+                                    .w_full()
+                                    .h(px(spacer_h))
+                                    .into_any_element(),
+                            );
+                            child_slot += 1;
+                        }
+                    }
+
+                    for entry_idx in span.clone() {
+                        self.mounted_item_slots.insert(entry_idx, child_slot);
+                        let content_el: AnyElement = match entries[entry_idx] {
+                            TranscriptEntry::User(msg_idx) => {
+                                let session = self.session.borrow();
+                                let ChatMessage::User {
+                                    entry_id,
+                                    prompt_prefix: _,
+                                    body,
+                                    timestamp_ms: _,
+                                    attached_file,
+                                    mounted_skills,
+                                    quotes,
+                                    images,
+                                } = &session.messages[msg_idx]
+                                else {
+                                    unreachable!("user transcript entry")
+                                };
+                                let editing =
+                                    entry_id.is_some() && self.editing_entry == *entry_id;
+                                let display_text = body.input.text();
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_end()
+                                    .when(!body.questions.is_empty(), |col| {
+                                        col.child(questions::sent_preview(
+                                            body.questions.clone(),
+                                            palette,
+                                            typo,
+                                        ))
+                                    })
+                                    .when(
+                                        editing
+                                            || !display_text.is_empty()
+                                            || !images.is_empty()
+                                            || attached_file.is_some()
+                                            || !mounted_skills.is_empty()
+                                            || !quotes.is_empty(),
+                                        |col| {
+                                            col.child(
+                                                div()
+                                                    .when(!body.questions.is_empty(), |bubble| {
+                                                        bubble.mt(SPACING.inline)
+                                                    })
+                                                    .max_w(relative(0.9))
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .px(SPACING.inset_surface)
+                                                    .py(SPACING.stack_tight)
+                                                    .rounded(RADIUS.card)
+                                                    .bg(user_bubble_bg)
+                                                    .border_1()
+                                                    .border_color(user_bubble_border)
+                                                    .shadow_2xs()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(SPACING.inline)
+                                                    .when(!images.is_empty(), |b| {
+                                                        b.child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_wrap()
+                                                                .gap(SPACING.inline)
+                                                                .children(
+                                                                    images.iter().enumerate().map(
+                                                                        |(index, im)| {
+                                                                            let preview = im.clone();
+                                                                            div()
+                                                                                .id(SharedString::from(format!(
+                                                                                    "ai-image-{msg_idx}-{index}"
+                                                                                )))
+                                                                                .cursor_pointer()
+                                                                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                                                                    pane.open_overlay(preview.clone(), window, cx);
+                                                                                }))
+                                                                                .child(
+                                                                                    img(im.clone())
+                                                                                        .w(px(72.))
+                                                                                        .h(px(72.))
+                                                                                        .rounded(RADIUS.control)
+                                                                                        .object_fit(ObjectFit::Cover),
+                                                                                )
+                                                                        },
+                                                                    ),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(
+                                                        attached_file.is_some()
+                                                            || !mounted_skills.is_empty(),
+                                                        |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .max_w_full()
+                                                                    .flex()
+                                                                    .flex_wrap()
+                                                                    .items_center()
+                                                                    .gap(SPACING.inline_tight)
+                                                                    .when_some(
+                                                                        attached_file.as_ref(),
+                                                                        |r, f| {
+                                                                            r.child(
+                                                                                div()
+                                                                                    .max_w_full()
+                                                                                    .min_w_0()
+                                                                                    .overflow_hidden()
+                                                                                    .px(SPACING.inset_compact)
+                                                                                    .py(SPACING.inline_tight)
+                                                                                    .rounded(RADIUS.chip)
+                                                                                    .bg(gpui_kit::rgb(palette.surface))
+                                                                                    .border_1()
+                                                                                    .border_color(subtle_border(palette.border))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(SPACING.inline_tight)
+                                                                                    .text_size(typo.xs)
+                                                                                    .text_color(gpui_kit::rgb(palette.accent))
+                                                                                    .child(
+                                                                                        crate::ui::icon(IconName::FileText)
+                                                                                            .w(px(11.))
+                                                                                            .h(px(11.))
+                                                                                            .flex_shrink_0(),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .min_w_0()
+                                                                                            .flex_shrink(1.)
+                                                                                            .overflow_hidden()
+                                                                                            .whitespace_nowrap()
+                                                                                            .text_ellipsis()
+                                                                                            .child(format!("@{f}")),
+                                                                                    ),
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                    .children(
+                                                                        mounted_skills.iter().map(
+                                                                            |sk| {
+                                                                                let lbl = sk
+                                                                                    .strip_prefix("skill:")
+                                                                                    .unwrap_or(sk)
+                                                                                    .to_owned();
+                                                                                div()
+                                                                                    .px(SPACING.inset_compact)
+                                                                                    .py(SPACING.inline_tight)
+                                                                                    .rounded(RADIUS.chip)
+                                                                                    .bg(gpui_kit::rgb(palette.surface))
+                                                                                    .border_1()
+                                                                                    .border_color(subtle_border(palette.border))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(SPACING.inline_tight)
+                                                                                    .text_size(typo.xs)
+                                                                                    .text_color(gpui_kit::rgb(palette.muted))
+                                                                                    .child(
+                                                                                        crate::ui::icon(IconName::Sparkles)
+                                                                                            .w(px(10.))
+                                                                                            .h(px(10.))
+                                                                                            .text_color(gpui_kit::rgb(palette.accent)),
+                                                                                    )
+                                                                                    .child(lbl)
+                                                                            },
+                                                                        ),
+                                                                    ),
+                                                            )
+                                                        },
+                                                    )
+                                                    .children(quotes.iter().map(|q| {
+                                                        div()
+                                                            .px(SPACING.inset_compact)
+                                                            .py(SPACING.inline_tight)
+                                                            .rounded(RADIUS.chip)
+                                                            .bg(gpui_kit::rgb(palette.surface))
+                                                            .border_l_2()
+                                                            .border_color(gpui_kit::rgb(palette.accent))
+                                                            .text_size(typo.sm)
+                                                            .text_color(gpui_kit::rgb(palette.muted))
+                                                            .child(format!(
+                                                                "{}: {}",
+                                                                q.source,
+                                                                q.text
+                                                                    .chars()
+                                                                    .take(160)
+                                                                    .collect::<String>()
+                                                            ))
+                                                    }))
+                                                    .when(editing, |b| {
+                                                        b.w(relative(0.9)).child(
+                                                            Textarea::new(&self.edit_input)
+                                                                .appearance(false)
+                                                                .bordered(false)
+                                                                .aria_label(crate::i18n::ai::EDIT_MESSAGE.get())
+                                                                .font_family(ui_font.clone())
+                                                                .text_size(typo.body)
+                                                                .token(move |ctx, _, _| {
+                                                                    let quote = SelectionQuote::from_token(ctx.token())
+                                                                        .expect("message editor contains only quote tokens");
+                                                                    inline_quote_token(ctx, quote, palette, typo.body)
+                                                                }),
+                                                        )
+                                                    })
+                                                    .when(!editing && !display_text.is_empty(), |b| {
+                                                        b.when_some(
+                                                            self.settings.markdown_line_height.ratio(),
+                                                            |el, ratio| el.line_height(relative(ratio)),
+                                                        )
+                                                        .child(
+                                                            body.render(msg_idx)
+                                                                .selectable(true)
+                                                                .style(md_style.clone())
+                                                                .font_family(ui_font.clone())
+                                                                .text_size(typo.body),
+                                                        )
+                                                    }),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        editing
+                                            || !display_text.is_empty()
+                                            || (can_rewind && entry_id.is_some()),
+                                        |col| {
+                                            col.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_end()
+                                                    .pt(SPACING.inline_tight)
+                                                    .gap(SPACING.inline_tight)
+                                                    .when(!editing && !display_text.is_empty(), |row| {
+                                                        row.child(ai_copy_button(
+                                                            SharedString::from(format!(
+                                                                "ai-copy-user-{msg_idx}"
+                                                            )),
+                                                            crate::i18n::ai::COPY_MESSAGE.get(),
+                                                            crate::i18n::common::COPIED.get(),
+                                                            display_text.replace('\u{2063}', ""),
+                                                        ))
+                                                    })
+                                                    .when(editing, |row| {
+                                                        row.children(
+                                                            [
+                                                                (false, IconName::Close, crate::i18n::common::CANCEL.get()),
+                                                                (true, IconName::Check, crate::i18n::common::SAVE.get()),
+                                                            ]
+                                                            .map(|(save, icon, label)| {
+                                                                with_folio_tooltip(
+                                                                    SharedString::from(format!(
+                                                                        "ai-edit-{save}-tip-{msg_idx}"
+                                                                    )),
+                                                                    "ai-message",
+                                                                    label,
+                                                                    Button::new(SharedString::from(format!(
+                                                                        "ai-edit-{save}-{msg_idx}"
+                                                                    )))
+                                                                    .ghost()
+                                                                    .compact()
+                                                                    .with_size(px(16.))
+                                                                    .w(px(22.))
+                                                                    .h(px(22.))
+                                                                    .icon(crate::ui::icon(icon))
+                                                                    .accessibility_label(label)
+                                                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                                                        if save {
+                                                                            pane.submit_inline_edit(cx);
+                                                                        } else if !pane.session.borrow().is_rewinding {
+                                                                            pane.editing_entry = None;
+                                                                            pane.focus(window, cx);
+                                                                            cx.notify();
+                                                                        }
+                                                                    })),
+                                                                )
+                                                            }),
+                                                        )
+                                                    })
+                                                    .when_some(
+                                                        entry_id.as_ref().filter(|_| !editing && can_rewind),
+                                                        |row, entry_id| {
+                                                            let entry_id = entry_id.clone();
+                                                            let body = body.input.clone();
+                                                            row.child(with_folio_tooltip(
+                                                                SharedString::from(format!(
+                                                                    "ai-edit-message-tip-{msg_idx}"
+                                                                )),
+                                                                "ai-message",
+                                                                crate::i18n::ai::EDIT_MESSAGE.get(),
+                                                                Button::new(SharedString::from(format!(
+                                                                    "ai-edit-message-{msg_idx}"
+                                                                )))
+                                                                .ghost()
+                                                                .compact()
+                                                                .with_size(px(16.))
+                                                                .w(px(22.))
+                                                                .h(px(22.))
+                                                                .icon(crate::ui::icon(IconName::PencilLine))
+                                                                .accessibility_label(crate::i18n::ai::EDIT_MESSAGE.get())
+                                                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                                                    pane.stick_to_bottom = false;
+                                                                    pane.editing_entry = Some(entry_id.clone());
+                                                                    pane.edit_input.update(cx, |input, cx| {
+                                                                        input.set_value(body.clone(), window, cx);
+                                                                        input.focus(window, cx);
+                                                                    });
+                                                                    cx.notify();
+                                                                })),
+                                                            ))
+                                                        },
+                                                    ),
+                                            )
+                                        },
+                                    )
+                                    .into_any_element()
+                            }
+                            TranscriptEntry::AssistantRun(run_start, run_end) => self
+                                .render_assistant_run(
+                                    run_start,
+                                    run_end,
+                                    total_msgs,
+                                    &md_style,
+                                    &ui_font,
+                                    palette,
+                                    typo,
+                                    window,
+                                    cx,
+                                ),
+                            TranscriptEntry::Notice(msg_idx) => {
+                                let session = self.session.borrow();
+                                let ChatMessage::Notice { text, is_error } = &session.messages[msg_idx] else {
+                                    unreachable!("notice transcript entry")
+                                };
+                                div()
+                                    .px(SPACING.inset)
+                                    .py(SPACING.inline)
+                                    .rounded(RADIUS.card)
+                                    .bg(gpui_kit::rgb(palette.surface))
+                                    .border_1()
+                                    .border_color(if *is_error {
+                                        gpui_kit::rgb(palette.danger)
+                                    } else {
+                                        subtle_border(palette.border)
+                                    })
+                                    .text_size(typo.sm)
+                                    .text_color(gpui_kit::rgb(if *is_error {
+                                        palette.danger
+                                    } else {
+                                        palette.muted
+                                    }))
+                                    .child(text.clone())
+                                    .into_any_element()
+                            }
+                        };
+
+                        let layout_ref = Rc::clone(&self.transcript_layout);
+                        let scroll_ref = self.scroll.clone();
+                        let pane_ref = pane_weak.clone();
+                        let stick = self.stick_to_bottom;
+                        let gliding = self.scroll_glide.is_moving();
+                        rendered_messages.push(
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex_shrink_0()
+                                .child(content_el)
+                                .child(
+                                    canvas(
+                                        move |bounds, window, _| {
+                                            let measured_h = f32::from(bounds.size.height);
+                                            let mut layout = layout_ref.borrow_mut();
+                                            let prev_bottom = layout.item_bottom(entry_idx);
+                                            if let Some(delta) =
+                                                layout.record_measured(entry_idx, measured_h)
+                                            {
+                                                if !stick
+                                                    && !gliding
+                                                    && let Some(prev_bot) = prev_bottom
+                                                {
+                                                    let cur_offset = scroll_ref.offset();
+                                                    let scroll_top = -f32::from(cur_offset.y);
+                                                    if header_offset + prev_bot <= scroll_top + 1.0 {
+                                                        scroll_ref.set_offset(point(
+                                                            cur_offset.x,
+                                                            px(f32::from(cur_offset.y) - delta),
+                                                        ));
+                                                    }
+                                                }
+                                                let owner = pane_ref.clone();
+                                                window.on_next_frame(move |_, cx| {
+                                                    let _ = owner.update(cx, |_, cx| cx.notify());
+                                                });
+                                            }
+                                        },
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .into_any_element(),
+                        );
+                        child_slot += 1;
+                    }
+                    cursor = span.end;
+                }
+
+                if cursor < entries.len() {
+                    let trailing_h = self
+                        .transcript_layout
+                        .borrow()
+                        .spacer_height_for_range(cursor..entries.len());
+                    if trailing_h > 0.0 {
+                        rendered_messages.push(
+                            div()
+                                .flex_shrink_0()
+                                .w_full()
+                                .h(px(trailing_h))
+                                .into_any_element(),
+                        );
+                    }
+                }
+
+                let header_h_cell = Rc::clone(&self.header_height_px);
                 root.child(
                     div()
                         .relative()
@@ -366,9 +1003,11 @@ impl Render for ChatPane {
                                 .flex()
                                 .flex_col()
                                 .gap(SPACING.group_tight)
-                                .when_some(self.session.borrow().startup_error.clone(), |stream, err| {
+                                .when_some(startup_error, |stream, err| {
                                     stream.child(
                                         div()
+                                            .relative()
+                                            .flex_shrink_0()
                                             .p(SPACING.inset)
                                             .rounded(RADIUS.card)
                                             .bg(gpui_kit::rgb(palette.surface))
@@ -391,382 +1030,21 @@ impl Render for ChatPane {
                                                         pane.session.borrow_mut().connect();
                                                         cx.notify();
                                                     })),
+                                            )
+                                            .child(
+                                                canvas(
+                                                    move |bounds, _, _| {
+                                                        header_h_cell.set(f32::from(bounds.size.height));
+                                                    },
+                                                    |_, (), _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
                                             ),
                                     )
                                 })
-                    .children({
-                        let mut rendered_messages: Vec<AnyElement> = Vec::new();
-                        let mut msg_idx = 0usize;
-                        while msg_idx < total_msgs {
-                            // The startup banner is also an immediate scroll child and must count toward jump indices.
-                            let item = rendered_messages.len() + usize::from(self.session.borrow().startup_error.is_some());
-                            match &self.session.borrow().messages[msg_idx] {
-                                ChatMessage::User {
-                                    entry_id,
-                                    prompt_prefix: _,
-                                    body,
-                                    timestamp_ms: _,
-                                    attached_file,
-                                    mounted_skills,
-                                    quotes,
-                                    images,
-                                } => {
-                                    let editing = entry_id.is_some() && self.editing_entry == *entry_id;
-                                    let display_text = body.input.text();
-                                    let text = if !display_text.is_empty() {
-                                        display_text.as_ref()
-                                    } else if let Some(question) = body.questions.first() {
-                                        &question.annotation
-                                    } else if let Some(quote) = quotes.first() {
-                                        quote.text.as_str()
-                                    } else {
-                                        attached_file.as_deref().unwrap_or(crate::i18n::ai::IMAGE_MESSAGE.get())
-                                    };
-                                    let preview = text.lines().map(str::trim)
-                                        .find(|line| !line.is_empty()).unwrap_or_default();
-                                    navigation.push(TurnAnchor {
-                                        item,
-                                        preview: preview.chars().take(160).collect(),
-                                        assistant_preview: None,
-                                    });
-                                    rendered_messages.push(
-                                        div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .when(!body.questions.is_empty(), |col| {
-                                    col.child(questions::sent_preview(body.questions.clone(), palette, typo))
-                                })
-                                .when(editing || !display_text.is_empty() || !images.is_empty()
-                                    || attached_file.is_some() || !mounted_skills.is_empty() || !quotes.is_empty(), |col| col.child(
-                                    div()
-                                        .when(!body.questions.is_empty(), |bubble| bubble.mt(SPACING.inline))
-                                        .max_w(relative(0.9))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .px(SPACING.inset_surface)
-                                        .py(SPACING.stack_tight)
-                                        .rounded(RADIUS.card)
-                                        .bg(user_bubble_bg)
-                                        .border_1()
-                                        .border_color(user_bubble_border)
-                                        .shadow_2xs()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(SPACING.inline)
-                                        .when(!images.is_empty(), |b| {
-                                            b.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .gap(SPACING.inline)
-                                                    .children(images.iter().enumerate().map(|(index, im)| {
-                                                        let preview = im.clone();
-                                                        div()
-                                                            .id(SharedString::from(format!("ai-image-{msg_idx}-{index}")))
-                                                            .cursor_pointer()
-                                                            .on_click(cx.listener(move |pane, _, window, cx| {
-                                                                pane.open_overlay(preview.clone(), window, cx);
-                                                            }))
-                                                            .child(
-                                                                img(im.clone())
-                                                                    .w(px(72.))
-                                                                    .h(px(72.))
-                                                                    .rounded(RADIUS.control)
-                                                                    .object_fit(ObjectFit::Cover),
-                                                            )
-                                                    })),
-                                            )
-                                        })
-                                        .when(
-                                            attached_file.is_some() || !mounted_skills.is_empty(),
-                                            |b| {
-                                                b.child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .max_w_full()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .gap(SPACING.inline_tight)
-                                                        .when_some(attached_file.as_ref(), |r, f| {
-                                                            r.child(
-                                                                div()
-                                                                    .max_w_full()
-                                                                    .min_w_0()
-                                                                    .overflow_hidden()
-                                                                    .px(SPACING.inset_compact)
-                                                                    .py(SPACING.inline_tight)
-                                                                    .rounded(RADIUS.chip)
-                                                                    .bg(gpui_kit::rgb(
-                                                                        palette.surface,
-                                                                    ))
-                                                                    .border_1()
-                                                                    .border_color(subtle_border(
-                                                                        palette.border,
-                                                                    ))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap(SPACING.inline_tight)
-                                                                    .text_size(typo.xs)
-                                                                    .text_color(gpui_kit::rgb(
-                                                                        palette.accent,
-                                                                    ))
-                                                                    .child(
-                                                                        crate::ui::icon(
-                                                                            IconName::FileText,
-                                                                        )
-                                                                        .w(px(11.))
-                                                                        .h(px(11.))
-                                                                        .flex_shrink_0(),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .min_w_0()
-                                                                            .flex_shrink(1.)
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
-                                                                            .child(format!("@{f}")),
-                                                                    ),
-                                                            )
-                                                        })
-                                                        .children(mounted_skills.iter().map(
-                                                            |sk| {
-                                                                let lbl = sk
-                                                                    .strip_prefix("skill:")
-                                                                    .unwrap_or(sk)
-                                                                    .to_owned();
-                                                                div()
-                                                                    .px(SPACING.inset_compact)
-                                                                    .py(SPACING.inline_tight)
-                                                                    .rounded(RADIUS.chip)
-                                                                    .bg(gpui_kit::rgb(
-                                                                        palette.surface,
-                                                                    ))
-                                                                    .border_1()
-                                                                    .border_color(subtle_border(
-                                                                        palette.border,
-                                                                    ))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap(SPACING.inline_tight)
-                                                                    .text_size(typo.xs)
-                                                                    .text_color(gpui_kit::rgb(
-                                                                        palette.muted,
-                                                                    ))
-                                                                    .child(
-                                                                        crate::ui::icon(
-                                                                            IconName::Sparkles,
-                                                                        )
-                                                                        .w(px(10.))
-                                                                        .h(px(10.))
-                                                                        .text_color(gpui_kit::rgb(
-                                                                            palette.accent,
-                                                                        )),
-                                                                    )
-                                                                    .child(lbl)
-                                                            },
-                                                        )),
-                                                )
-                                            },
-                                        )
-                                        .children(quotes.iter().map(|q| {
-                                                div()
-                                                    .px(SPACING.inset_compact)
-                                                    .py(SPACING.inline_tight)
-                                                    .rounded(RADIUS.chip)
-                                                    .bg(gpui_kit::rgb(palette.surface))
-                                                    .border_l_2()
-                                                    .border_color(gpui_kit::rgb(palette.accent))
-                                                    .text_size(typo.sm)
-                                                    .text_color(gpui_kit::rgb(palette.muted))
-                                                    .child(format!(
-                                                        "{}: {}",
-                                                        q.source,
-                                                        q.text
-                                                            .chars()
-                                                            .take(160)
-                                                            .collect::<String>()
-                                                    ))
-                                        }))
-                                        .when(editing, |b| {
-                                            b.w(relative(0.9)).child(
-                                                Textarea::new(&self.edit_input)
-                                                    .appearance(false)
-                                                    .bordered(false)
-                                                    .aria_label(crate::i18n::ai::EDIT_MESSAGE.get())
-                                                    .font_family(ui_font.clone())
-                                                    .text_size(typo.body)
-                                                    .token(move |ctx, _, _| {
-                                                        let quote = SelectionQuote::from_token(ctx.token())
-                                                            .expect("message editor contains only quote tokens");
-                                                        inline_quote_token(ctx, quote, palette, typo.body)
-                                                    }),
-                                            )
-                                        })
-                                        .when(!editing && !display_text.is_empty(), |b| {
-                                            b.when_some(
-                                                self.settings.markdown_line_height.ratio(),
-                                                |el, ratio| el.line_height(relative(ratio)),
-                                            )
-                                            .child(
-                                                body.render(msg_idx)
-                                                .selectable(true)
-                                                .style(md_style.clone())
-                                                .font_family(ui_font.clone())
-                                                .text_size(typo.body),
-                                            )
-                                        }),
-                                ))
-                                .when(editing || !display_text.is_empty() || (can_rewind && entry_id.is_some()), |col| {
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_end()
-                                            .pt(SPACING.inline_tight)
-                                            .gap(SPACING.inline_tight)
-                                            .when(!editing && !display_text.is_empty(), |row| row.child(ai_copy_button(
-                                                SharedString::from(format!(
-                                                    "ai-copy-user-{msg_idx}"
-                                                )),
-                                                crate::i18n::ai::COPY_MESSAGE.get(),
-                                                crate::i18n::common::COPIED.get(),
-                                                display_text.replace('\u{2063}', ""),
-                                            )))
-                                            .when(editing, |row| row.children(
-                                                [
-                                                    (false, IconName::Close, crate::i18n::common::CANCEL.get()),
-                                                    (true, IconName::Check, crate::i18n::common::SAVE.get()),
-                                                ].map(|(save, icon, label)| {
-                                                    with_folio_tooltip(
-                                                        SharedString::from(format!("ai-edit-{save}-tip-{msg_idx}")),
-                                                        "ai-message",
-                                                        label,
-                                                        Button::new(SharedString::from(format!("ai-edit-{save}-{msg_idx}")))
-                                                            .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
-                                                            .icon(crate::ui::icon(icon))
-                                                            .accessibility_label(label)
-                                                            .on_click(cx.listener(move |pane, _, window, cx| {
-                                                                if save {
-                                                                    pane.submit_inline_edit(cx);
-                                                                } else if !pane.session.borrow().is_rewinding {
-                                                                    pane.editing_entry = None;
-                                                                    pane.focus(window, cx);
-                                                                    cx.notify();
-                                                                }
-                                                            })),
-                                                    )
-                                                })
-                                            ))
-                                            .when_some(entry_id.as_ref().filter(|_| !editing && can_rewind), |row, entry_id| {
-                                                let entry_id = entry_id.clone();
-                                                let body = body.input.clone();
-                                                row.child(with_folio_tooltip(
-                                                    SharedString::from(format!("ai-edit-message-tip-{msg_idx}")),
-                                                    "ai-message",
-                                                    crate::i18n::ai::EDIT_MESSAGE.get(),
-                                                    Button::new(SharedString::from(format!("ai-edit-message-{msg_idx}")))
-                                                        .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
-                                                        .icon(crate::ui::icon(IconName::PencilLine))
-                                                        .accessibility_label(crate::i18n::ai::EDIT_MESSAGE.get())
-                                                        .on_click(cx.listener(move |pane, _, window, cx| {
-                                                            pane.stick_to_bottom = false;
-                                                            pane.editing_entry = Some(entry_id.clone());
-                                                            pane.edit_input.update(cx, |input, cx| {
-                                                                input.set_value(body.clone(), window, cx);
-                                                                input.focus(window, cx);
-                                                            });
-                                                            cx.notify();
-                                                        })),
-                                                ))
-                                            }),
-                                    )
-                                })
-                                            .into_any_element(),
-                                    );
-                                    msg_idx += 1;
-                                }
-                                ChatMessage::Assistant { .. } => {
-                                    let run_start = msg_idx;
-                                    let mut run_end = msg_idx + 1;
-                                    while matches!(
-                                        self.session.borrow().messages.get(run_end),
-                                        Some(ChatMessage::Assistant { .. })
-                                    ) {
-                                        run_end += 1;
-                                    }
-                                    if let Some(last_turn) = navigation.last_mut() {
-                                        let session = self.session.borrow();
-                                        let summary = session.messages[run_start..run_end]
-                                            .iter()
-                                            .rev()
-                                            .find_map(|msg| match msg {
-                                                ChatMessage::Assistant { parts, .. } => parts.iter().rev().find_map(|p| match p {
-                                                    AssistantPart::Text(t) => {
-                                                        let normalized: String = t
-                                                            .as_str()
-                                                            .split_whitespace()
-                                                            .collect::<Vec<_>>()
-                                                            .join(" ");
-                                                        if normalized.is_empty() {
-                                                            None
-                                                        } else {
-                                                            Some(normalized.chars().take(240).collect())
-                                                        }
-                                                    }
-                                                    _ => None,
-                                                }),
-                                                _ => None,
-                                            });
-                                        if summary.is_some() {
-                                            last_turn.assistant_preview = summary;
-                                        }
-                                    }
-                                    rendered_messages.push(self.render_assistant_run(
-                                        run_start,
-                                        run_end,
-                                        total_msgs,
-                                        &md_style,
-                                        &ui_font,
-                                        palette,
-                                        typo,
-                                        window,
-                                        cx,
-                                    ));
-                                    msg_idx = run_end;
-                                }
-                                ChatMessage::Notice { text, is_error } => {
-                                    rendered_messages.push(
-                                        div()
-                                            .px(SPACING.inset)
-                                            .py(SPACING.inline)
-                                            .rounded(RADIUS.card)
-                                            .bg(gpui_kit::rgb(palette.surface))
-                                            .border_1()
-                                            .border_color(if *is_error {
-                                                gpui_kit::rgb(palette.danger)
-                                            } else {
-                                                subtle_border(palette.border)
-                                            })
-                                            .text_size(typo.sm)
-                                            .text_color(gpui_kit::rgb(if *is_error {
-                                                palette.danger
-                                            } else {
-                                                palette.muted
-                                            }))
-                                            .child(text.clone())
-                                            .into_any_element(),
-                                    );
-                                    msg_idx += 1;
-                                }
-                            }
-                        }
-                        rendered_messages
-                    }),
-                    )
+                                .children(rendered_messages),
+                        )
                     .child(
                         div()
                             .absolute()

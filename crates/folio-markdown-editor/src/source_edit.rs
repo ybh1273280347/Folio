@@ -585,7 +585,7 @@ fn inline_edit(
 
 fn inline_map(doc: &EditorDocument, raw: &str) -> Option<InlineMap> {
     let mut offsets = super::source::ProjectionOffsets::default();
-    let mut normalized = super::math::normalize_with_fence(raw, None, Some(&mut offsets));
+    let mut normalized = super::math::normalize_with_fence(raw, None, None, Some(&mut offsets));
     let unit_end = normalized.len();
     // Reference resolution is document-wide. Give the isolated parser the
     // same definition labels, outside the editable coordinates of this unit.
