@@ -10,5 +10,6 @@
 | AI 长回复中的代码与公式 | [流式代码](STREAMED_CODE_BENCH.md) · [公式缓存](FORMULA_CACHE_BENCH.md) |
 | 画布撤销历史占多少内存 | [历史记录的内存与耗时](CANVAS_HISTORY_BENCH.md) |
 | 静止窗口和动画触发多少次绘制 | [Windows 帧调度与原始 CSV](windows-frames/README.md) |
+| 高频用户工作流还有哪些 10×～1000× 热点 | [高频工作流全链路性能热点摸排](WORKFLOW_PERF_AUDIT.md) |
 
 复测时记录提交、构建配置、输入规模和缓存状态。正式版性能使用 Release。历史数据只说明对应环境和样例下的结果。
