@@ -330,55 +330,45 @@ impl GraphSimulation {
             .collect();
         ring1.sort_by(|&a, &b| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id));
 
-        let r1 = (96.0 + (ring1.len() as f32) * 7.0).clamp(96.0, 152.0);
-        let mut ring1_angle: HashMap<usize, f32> = HashMap::with_capacity(ring1.len());
-        let count1 = ring1.len().max(1);
-        for (k, &ni) in ring1.iter().enumerate() {
-            let angle =
-                -std::f32::consts::FRAC_PI_2 + (k as f32 / count1 as f32) * std::f32::consts::TAU;
-            self.positions[ni] = (r1 * angle.cos(), r1 * angle.sin());
-            ring1_angle.insert(ni, angle);
-        }
-
-        let mut ring2: Vec<usize> = visible
-            .visible_nodes
-            .iter()
-            .copied()
-            .filter(|&i| parent[i].is_some_and(|p| p != center_idx))
-            .collect();
-        ring2.sort_by(|&a, &b| {
-            let pa = parent[a]
-                .and_then(|p| ring1_angle.get(&p))
-                .copied()
-                .unwrap_or(0.0);
-            let pb = parent[b]
-                .and_then(|p| ring1_angle.get(&p))
-                .copied()
-                .unwrap_or(0.0);
-            pa.total_cmp(&pb)
-                .then_with(|| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id))
-        });
-
-        let r2 = r1 + 92.0;
         let mut by_parent: HashMap<usize, Vec<usize>> = HashMap::new();
-        for ni in ring2 {
-            let p = parent[ni].unwrap_or(center_idx);
-            by_parent.entry(p).or_default().push(ni);
-        }
-        let sector_span = (std::f32::consts::TAU / count1 as f32).min(1.05);
-        for (p, children) in by_parent {
-            let base = ring1_angle.get(&p).copied().unwrap_or(0.0);
-            let m = children.len();
-            for (idx, child) in children.into_iter().enumerate() {
-                let offset = if m == 1 {
-                    0.0
-                } else {
-                    let frac = (idx as f32 / (m - 1) as f32) - 0.5;
-                    frac * sector_span * 0.82
-                };
-                let angle = base + offset;
-                self.positions[child] = (r2 * angle.cos(), r2 * angle.sin());
+        for &i in &visible.visible_nodes {
+            if let Some(p) = parent[i] && p != center_idx {
+                by_parent.entry(p).or_default().push(i);
             }
+        }
+        for children in by_parent.values_mut() {
+            children.sort_by(|&a, &b| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id));
+        }
+
+        // Reserve an arc for the parent and for each second-ring title.
+        let pitch = |i: usize| {
+            let title = snapshot.nodes[i].label.chars().count().min(17) as f32;
+            60. + visible.node_radius(i, snapshot.nodes[i].kind) * 2. + title * 3.
+        };
+        let sectors: Vec<_> = ring1.iter().map(|&i| {
+            let children = by_parent.get(&i).map(Vec::as_slice).unwrap_or_default();
+            let span = pitch(i).max(children.iter().map(|&c| pitch(c)).sum::<f32>() * 0.6);
+            (i, children, span)
+        }).collect();
+        let total: f32 = sectors.iter().map(|s| s.2).sum();
+        let r1 = (total / std::f32::consts::TAU).max(152.);
+        let r2 = (r1 + 148.).max(r1 / 0.6);
+        let mut start = -std::f32::consts::FRAC_PI_2;
+        for (k, (i, children, span)) in sectors.into_iter().enumerate() {
+            let sector = std::f32::consts::TAU * span / total;
+            if k == 0 {
+                start -= sector * 0.5;
+            }
+            let angle = start + sector * 0.5;
+            self.positions[i] = (r1 * angle.cos(), r1 * angle.sin());
+            let count = children.len() as f32;
+            let arc = sector.min(count * 136. / r2);
+            for (j, &child) in children.iter().enumerate() {
+                let offset = ((j as f32 + 0.5) / count - 0.5) * arc;
+                let theta = angle + offset;
+                self.positions[child] = (r2 * theta.cos(), r2 * theta.sin());
+            }
+            start += sector;
         }
 
         self.temperature = 0.0;
