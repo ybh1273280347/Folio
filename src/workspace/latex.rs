@@ -58,7 +58,7 @@ impl Workspace {
             .ok()
             .map(|d| crate::build::compiler::work_dir_for(&d.join("builds"), &project.id));
         let synctex = self.build.synctex().cloned();
-        let index_arc = self.latex.index.clone();
+        let requested_version = self.latex.index_version;
 
         cx.spawn(async move |this, cx| {
             let built_index = cx
@@ -86,10 +86,11 @@ impl Workspace {
                     idx
                 })
                 .await;
-            if let Ok(mut guard) = index_arc.write() {
-                *guard = Arc::new(built_index);
-            }
             let _ = this.update(cx, |app, cx| {
+                if app.latex.index_version != requested_version {
+                    return;
+                }
+                *app.latex.index.write().expect("LaTeX index lock") = Arc::new(built_index);
                 app.latex.index_version = app.latex.index_version.wrapping_add(1);
                 app.latex.graphics_probe_cache.clear();
                 cx.notify();
