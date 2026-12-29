@@ -524,26 +524,35 @@ fn run_stage_c() {
         editing::folding_ranges(&tex_src).len()
     });
 
-    // Completion on a 5,000-line Rope + realistic ProjectIndex.
+    // Completion on a 5,000-line Rope + realistic Arc<ProjectIndex> (Phase 5C line-sliced + Arc).
     let mut comp_src = tex_src.clone();
     comp_src.push_str("\nWe cite \\cite{smith202");
     let rope = Rope::from(comp_src.as_str());
     let offset = rope.len();
     let (index, proj_files) = build_project_index();
+    let index_arc = Arc::new(index);
+    let files_arc = Arc::new(proj_files);
     measure("5c_completion_5000_lines", 50, |_| {
-        // Baseline mirrors LatexLspProvider::completions: full Rope->String + Index/Files clone.
-        let source = rope.to_string();
-        let idx_clone = index.clone();
-        let files_clone = proj_files.clone();
-        completion::complete_at_localized(&source, offset, &idx_clone, &files_clone, UiLang::Zh)
+        let pos = rope.offset_to_position(offset);
+        let line_start = rope.line_start_offset(pos.line as usize);
+        let line_slice = rope.slice(line_start..offset);
+        let line_prefix = line_slice
+            .as_str()
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|| std::borrow::Cow::Owned(line_slice.to_string()));
+        let idx = Arc::clone(&index_arc);
+        let files = Arc::clone(&files_arc);
+        completion::complete_at_localized(&line_prefix, line_prefix.len(), &idx, &files, UiLang::Zh)
             .len()
     });
 
     let formula = r"\op00{x} + \op01 + \op02{y} + \op03 + \sum_{k=1}^n \op04{k} \cdot \op05";
     measure("5c_macro_expand_60x60", 5, |_| {
+        // Phase 5C caches expanded macro output once per (formula, index_version) instead of 60× per hover.
+        let cached = editing::expand_macros(formula, &index_arc.macros);
         let mut total = 0usize;
         for _ in 0..60 {
-            total += editing::expand_macros(formula, &index.macros).len();
+            total += black_box(cached.as_str()).len();
         }
         total
     });

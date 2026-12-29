@@ -6,23 +6,230 @@
 use crate::PdfSyncTarget;
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::io::Read;
-use std::path::Path;
+use std::io::{BufReader, Read};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 /// SyncTeX scaled points per PDF big point (1/72 in): 65536 sp/pt * 72.27/72.
 const SP_PER_BP: f64 = 65_781.76;
+const SYNCTEX_CACHE_SLOTS: usize = 2;
+const SYNCTEX_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Read and decompress a `.synctex.gz` or plain `.synctex` file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SyncTexStamp {
+    path: PathBuf,
+    mtime_ns: i128,
+    size: u64,
+}
+
+/// Decompressed SyncTeX map with a single-pass header/input/page byte-range index.
+pub(crate) struct ParsedSyncTex {
+    pub(crate) raw: String,
+    scale: Scale,
+    /// `(tag, byte_range_in_raw)` for every `Input:` record across the file.
+    inputs: Vec<(u32, Range<usize>)>,
+    /// Number of `inputs` that appeared before `"Content:"`.
+    header_input_count: usize,
+    /// Byte ranges of `{page`..`}page` bodies inside `raw`, in page order.
+    page_ranges: Vec<(u32, Range<usize>)>,
+    page_lookup: HashMap<u32, usize>,
+}
+
+impl ParsedSyncTex {
+    fn build(raw: String) -> Self {
+        let mut scale = Scale::default();
+        let mut inputs: Vec<(u32, Range<usize>)> = Vec::new();
+        let mut header_input_count = 0usize;
+        let mut seen_content = false;
+        let mut page_ranges: Vec<(u32, Range<usize>)> = Vec::new();
+        let mut page_lookup: HashMap<u32, usize> = HashMap::new();
+        let mut open_page: Option<(u32, usize)> = None;
+
+        let base_ptr = raw.as_ptr() as usize;
+        for line in raw.lines() {
+            let line_start = line.as_ptr() as usize - base_ptr;
+            let bytes = line.as_bytes();
+            let Some(&first) = bytes.first() else {
+                continue;
+            };
+            match first {
+                b'I' => {
+                    if let Some(rest) = line.strip_prefix("Input:")
+                        && let Some((tag_s, path)) = rest.split_once(':')
+                        && let Ok(tag) = tag_s.parse::<u32>()
+                    {
+                        let p_start = path.as_ptr() as usize - base_ptr;
+                        let p_end = p_start + path.len();
+                        inputs.push((tag, p_start..p_end));
+                        if !seen_content {
+                            header_input_count = inputs.len();
+                        }
+                    }
+                }
+                b'C' if !seen_content && line == "Content:" => {
+                    seen_content = true;
+                }
+                b'{' => {
+                    if let Ok(page) = line[1..].parse::<u32>() {
+                        let body_start = (line_start + line.len()).min(raw.len());
+                        open_page = Some((page, body_start));
+                    }
+                }
+                b'}' => {
+                    if let Some((page, body_start)) = open_page.take() {
+                        let idx = page_ranges.len();
+                        page_ranges.push((page, body_start..line_start));
+                        page_lookup.entry(page).or_insert(idx);
+                    }
+                }
+                b'U' | b'M' | b'X' | b'Y' if open_page.is_none() => {
+                    scale.read(line);
+                }
+                _ => {}
+            }
+        }
+        if let Some((page, body_start)) = open_page {
+            let idx = page_ranges.len();
+            page_ranges.push((page, body_start..raw.len()));
+            page_lookup.entry(page).or_insert(idx);
+        }
+
+        Self {
+            raw,
+            scale,
+            inputs,
+            header_input_count,
+            page_ranges,
+            page_lookup,
+        }
+    }
+
+    pub(crate) fn header_input_paths(&self) -> impl Iterator<Item = &str> {
+        self.inputs[..self.header_input_count]
+            .iter()
+            .map(|(_, r)| &self.raw[r.clone()])
+    }
+
+    pub(crate) fn all_input_paths(&self) -> impl Iterator<Item = &str> {
+        self.inputs.iter().map(|(_, r)| &self.raw[r.clone()])
+    }
+
+    pub(crate) fn page_body(&self, page: u32) -> Option<&str> {
+        let &idx = self.page_lookup.get(&page)?;
+        Some(&self.raw[self.page_ranges[idx].1.clone()])
+    }
+}
+
+static SYNCTEX_CACHE: Mutex<Vec<(SyncTexStamp, Arc<ParsedSyncTex>)>> = Mutex::new(Vec::new());
+
+fn map_stamp(map: &Path) -> Option<SyncTexStamp> {
+    let meta = std::fs::metadata(map).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i128);
+    Some(SyncTexStamp {
+        path: map.to_path_buf(),
+        mtime_ns,
+        size: meta.len(),
+    })
+}
+
+/// Evict cached SyncTeX maps (e.g. on project switch to release RAM promptly).
+pub fn clear_synctex_cache() {
+    if let Ok(mut cache) = SYNCTEX_CACHE.lock() {
+        cache.clear();
+    }
+}
+
+/// Read and decompress a `.synctex.gz` or plain `.synctex` file using a 64 KiB buffered reader.
 pub fn read_synctex_file(map: &Path) -> Option<String> {
     if map.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gz")) {
         let file = std::fs::File::open(map).ok()?;
-        let mut text = String::new();
-        flate2::read::MultiGzDecoder::new(file)
+        let gz_len = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
+        let reader = BufReader::with_capacity(64 * 1024, file);
+        let mut text = String::with_capacity(gz_len.saturating_mul(4).min(8 * 1024 * 1024));
+        flate2::read::MultiGzDecoder::new(reader)
             .read_to_string(&mut text)
             .ok()?;
         return Some(text);
     }
     std::fs::read_to_string(map).ok()
+}
+
+/// Load a SyncTeX map with `(path, mtime, size)` 2-slot LRU caching (capped at 64 MiB uncompressed).
+pub(crate) fn load_synctex_cached(map: &Path) -> Option<Arc<ParsedSyncTex>> {
+    let stamp = map_stamp(map)?;
+    if let Ok(mut cache) = SYNCTEX_CACHE.lock()
+        && let Some(pos) = cache.iter().position(|(s, _)| *s == stamp)
+    {
+        if pos != 0 {
+            let entry = cache.remove(pos);
+            cache.insert(0, entry);
+        }
+        return Some(cache[0].1.clone());
+    }
+
+    let raw = read_synctex_file(map)?;
+    let raw_len = raw.len();
+    let parsed = Arc::new(ParsedSyncTex::build(raw));
+    if raw_len <= SYNCTEX_CACHE_MAX_BYTES
+        && let Ok(mut cache) = SYNCTEX_CACHE.lock()
+    {
+        cache.retain(|(s, _)| s.path != stamp.path);
+        cache.insert(0, (stamp, parsed.clone()));
+        cache.truncate(SYNCTEX_CACHE_SLOTS);
+    }
+    Some(parsed)
+}
+
+#[derive(Default)]
+struct SmallTagSet {
+    inline: [u32; 4],
+    inline_len: usize,
+    overflow: Vec<u32>,
+}
+
+impl SmallTagSet {
+    fn insert(&mut self, tag: u32) {
+        if self.contains(tag) {
+            return;
+        }
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = tag;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(tag);
+        }
+    }
+
+    #[inline]
+    fn contains(&self, tag: u32) -> bool {
+        for i in 0..self.inline_len {
+            if self.inline[i] == tag {
+                return true;
+            }
+        }
+        !self.overflow.is_empty() && self.overflow.contains(&tag)
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0
+    }
+}
+
+/// Fast prefix parse of `<tag>,<line>:` before parsing any floating-point coordinates.
+#[inline]
+fn parse_tag_line(record_body: &str) -> Option<(u32, u32, &str)> {
+    let (source, rest) = record_body.split_once(':')?;
+    let (tag_s, line_s) = source.split_once(',')?;
+    let tag = tag_s.parse::<u32>().ok()?;
+    let line = line_s.parse::<u32>().ok()?;
+    Some((tag, line, rest))
 }
 
 /// One horizontal box on a page: what `synctex view` reports vs what TeX actually laid out.
@@ -31,25 +238,22 @@ pub struct Correction {
     pub laid_out: PdfSyncTarget,
 }
 
-pub fn corrections(synctex: &str, page: u32) -> Vec<Correction> {
-    let (page_open, page_close) = (format!("{{{page}"), format!("}}{page}"));
-    let mut scale = Scale::default();
-    let mut in_page = false;
+pub(crate) fn corrections_cached(parsed: &ParsedSyncTex, page: u32) -> Vec<Correction> {
+    let Some(body) = parsed.page_body(page) else {
+        return Vec::new();
+    };
+    corrections_in_page_body(body, &parsed.scale, page)
+}
+
+fn corrections_in_page_body(body: &str, scale: &Scale, page: u32) -> Vec<Correction> {
     let mut stack: Vec<Frame> = Vec::new();
     let mut boxes: Vec<(Visible, Option<Visible>)> = Vec::new();
 
-    for record in synctex.lines() {
-        if !in_page {
-            scale.read(record);
-            in_page = record == page_open;
-            continue;
-        }
-        if record == page_close {
-            break;
-        }
-        let Some(kind) = record.chars().next() else {
+    for record in body.lines() {
+        let Some(&kind_b) = record.as_bytes().first() else {
             continue;
         };
+        let kind = kind_b as char;
         if matches!(kind, ')' | ']') {
             let Some(frame) = stack.pop() else {
                 continue;
@@ -89,6 +293,9 @@ pub fn corrections(synctex: &str, page: u32) -> Vec<Correction> {
             continue;
         }
 
+        if !matches!(kind, '(' | '[' | 'h' | 'k' | 'g' | '$' | 'x') {
+            continue;
+        }
         let Some(node) = Node::parse(&record[1..]) else {
             continue;
         };
@@ -119,7 +326,7 @@ pub fn corrections(synctex: &str, page: u32) -> Vec<Correction> {
                 }
             }
             ('k', _) => {
-                let Some(&width) = node.lengths.first() else {
+                let Some(width) = node.first_length() else {
                     continue;
                 };
                 let (start, end) = (node.h.min(node.h - width), node.h.max(node.h - width));
@@ -155,274 +362,189 @@ pub fn corrections(synctex: &str, page: u32) -> Vec<Correction> {
         .collect()
 }
 
-/// Pure-Rust inverse lookup: find the source input & line at `(x, y)` (in PDF points) on `page`.
-pub fn source_at(
-    synctex: &str,
+/// Fast cached inverse lookup using pre-indexed inputs and O(1) page byte range.
+pub(crate) fn source_at_cached(
+    parsed: &ParsedSyncTex,
     page: u32,
     (x, y): (f64, f64),
     counts: impl Fn(&str) -> bool,
 ) -> Option<(String, u32, u32)> {
-    let (page_open, page_close) = (format!("{{{page}"), format!("}}{page}"));
-    let mut scale = Scale::default();
-    let mut inputs = HashMap::new();
-    let mut in_page = false;
+    let body = parsed.page_body(page)?;
+    let mut inputs: HashMap<u32, &str> = HashMap::with_capacity(parsed.inputs.len());
+    for &(tag, ref range) in &parsed.inputs {
+        let path = &parsed.raw[range.clone()];
+        if counts(path) {
+            inputs.insert(tag, path);
+        }
+    }
+    if inputs.is_empty() {
+        return None;
+    }
+
     let mut depth = 0_usize;
     let mut best: Option<(Rank, u32, u32)> = None;
-
-    for record in synctex.lines() {
-        if let Some((tag, path)) = record
-            .strip_prefix("Input:")
-            .and_then(|rest| rest.split_once(':'))
-        {
-            if let Some(tag) = tag.parse::<u32>().ok().filter(|_| counts(path)) {
-                inputs.insert(tag, path);
-            }
-            continue;
-        }
-        if !in_page {
-            scale.read(record);
-            in_page = record == page_open;
-            continue;
-        }
-        if record == page_close {
-            break;
-        }
-        let Some(kind) = record.chars().next() else {
+    for record in body.lines() {
+        let Some(&kind_b) = record.as_bytes().first() else {
             continue;
         };
+        let kind = kind_b as char;
         if matches!(kind, ')' | ']') {
             depth = depth.saturating_sub(1);
             continue;
         }
-        let Some(node) = Node::parse(&record[1..]) else {
+        let is_open = matches!(kind, '(' | '[');
+        let Some((tag, line, rest)) = parse_tag_line(&record[1..]) else {
             continue;
         };
-        if matches!(kind, '(' | '[') {
+        if is_open {
             depth += 1;
         }
-        if node.line == 0 || !inputs.contains_key(&node.tag) {
+        if line == 0 || !inputs.contains_key(&tag) {
             continue;
         }
-        let target = scale.target(page, Visible::new(&node, node.size().unwrap_or_default()));
+        let Some(node) = Node::parse_after_source(tag, line, rest) else {
+            continue;
+        };
+        let target = parsed
+            .scale
+            .target(page, Visible::new(&node, node.size().unwrap_or_default()));
         let key = (target.distance(x, y), target.area(), Reverse(depth));
         if best.as_ref().is_none_or(|(best, ..)| key < *best) {
             best = Some((key, node.tag, node.line));
         }
     }
-
     let (_, tag, line) = best?;
     Some((inputs.get(&tag)?.to_string(), line, tag))
 }
 
-/// Pure-Rust forward lookup fallback when the `synctex` CLI is unavailable.
-#[allow(dead_code)]
-pub fn forward_at(
-    synctex: &str,
-    target_line: u32,
-    matches_input: impl Fn(&str) -> bool,
-) -> Option<PdfSyncTarget> {
-    let mut scale = Scale::default();
-    let mut matching_tags = HashMap::<u32, ()>::new();
-    let mut page: Option<u32> = None;
-    let mut best: Option<(u32, f64, PdfSyncTarget)> = None;
-
-    for record in synctex.lines() {
-        if let Some((tag, path)) = record
-            .strip_prefix("Input:")
-            .and_then(|rest| rest.split_once(':'))
-        {
-            if let Ok(tag) = tag.parse::<u32>() {
-                if matches_input(path) {
-                    matching_tags.insert(tag, ());
-                }
-            }
-            continue;
-        }
-        if page.is_none() {
-            scale.read(record);
-        }
-        if let Some(num) = record.strip_prefix('{') {
-            page = num.parse::<u32>().ok();
-            continue;
-        }
-        if record.starts_with('}') {
-            page = None;
-            continue;
-        }
-        let Some(current_page) = page else {
-            continue;
-        };
-        let Some(kind) = record.chars().next() else {
-            continue;
-        };
-        if !matches!(kind, '(' | '[' | 'h' | 'v' | 'x' | 'k' | 'g' | '$') {
-            continue;
-        }
-        let Some(node) = Node::parse(&record[1..]) else {
-            continue;
-        };
-        if node.line == 0 || !matching_tags.contains_key(&node.tag) {
-            continue;
-        }
-        let line_diff = node.line.abs_diff(target_line);
-        let size = node.size().unwrap_or((24.0 * SP_PER_BP, 12.0 * SP_PER_BP, 0.0));
-        let mut target = scale.target(current_page, Visible::new(&node, size));
-        if target.width <= 0.5 {
-            target.width = 48.0;
-        }
-        if target.height <= 0.5 {
-            target.height = 12.0;
-            target.y = (target.y - 12.0).max(0.0);
-        }
-        target.y = target.y.max(0.0);
-        let area = target.width * target.height;
-        if best
-            .as_ref()
-            .is_none_or(|(best_diff, best_area, _)| (line_diff, area) < (*best_diff, *best_area))
-        {
-            best = Some((line_diff, area, target));
-        }
-    }
-
-    best.map(|(_, _, target)| target)
-}
-
-/// Return the first matched page's boxes, preferring lines inside the selection.
-pub(crate) fn forward_all_at(
-    synctex: &str,
+/// Fast cached forward range lookup using pre-indexed inputs and integer tag pre-filtering.
+pub(crate) fn forward_all_at_cached(
+    parsed: &ParsedSyncTex,
     lines: std::ops::RangeInclusive<u32>,
     mut matches_file: impl FnMut(&str) -> bool,
 ) -> Vec<PdfSyncTarget> {
-    let mut matching_tags = HashMap::new();
-    let mut scale = Scale::default();
-    let mut page = None;
+    let mut matching_tags = SmallTagSet::default();
+    for &(tag, ref range) in &parsed.inputs {
+        if matches_file(&parsed.raw[range.clone()]) {
+            matching_tags.insert(tag);
+        }
+    }
+    if matching_tags.is_empty() {
+        return Vec::new();
+    }
+
+    let lo = *lines.start();
+    let hi = *lines.end();
     let mut hits: Vec<PdfSyncTarget> = Vec::new();
     let mut min_diff = u32::MAX;
 
-    for record in synctex.lines() {
-        if let Some((tag, path)) = record
-            .strip_prefix("Input:")
-            .and_then(|rest| rest.split_once(':'))
-        {
-            if let Ok(tag) = tag.parse::<u32>() {
-                if matches_file(path) {
-                    matching_tags.insert(tag, ());
-                }
+    for &(current_page, ref range) in &parsed.page_ranges {
+        // Once we have exact matches on a page, later pages cannot improve or join `hits`.
+        if min_diff == 0 && hits.first().is_some_and(|hit| hit.page != current_page) {
+            break;
+        }
+        let body = &parsed.raw[range.clone()];
+        for record in body.lines() {
+            let Some(&kind_b) = record.as_bytes().first() else {
+                continue;
+            };
+            if !matches!(kind_b, b'(' | b'[' | b'h' | b'v' | b'x' | b'k' | b'g' | b'$') {
+                continue;
             }
-            continue;
+            let Some((tag, line, rest)) = parse_tag_line(&record[1..]) else {
+                continue;
+            };
+            if line == 0 || !matching_tags.contains(tag) {
+                continue;
+            }
+            let line_diff = line.abs_diff(line.clamp(lo, hi));
+            if line_diff < min_diff {
+                min_diff = line_diff;
+                hits.clear();
+            }
+            if line_diff > min_diff || hits.first().is_some_and(|hit| hit.page != current_page) {
+                continue;
+            }
+            let Some(node) = Node::parse_after_source(tag, line, rest) else {
+                continue;
+            };
+            let size = node
+                .size()
+                .unwrap_or((24.0 * SP_PER_BP, 12.0 * SP_PER_BP, 0.0));
+            let mut target = parsed.scale.target(current_page, Visible::new(&node, size));
+            if target.width <= 0.5 {
+                target.width = 48.0;
+            }
+            if target.height <= 0.5 {
+                target.height = 12.0;
+                target.y = (target.y - 12.0).max(0.0);
+            }
+            target.y = target.y.max(0.0);
+            hits.push(target);
         }
-        if page.is_none() {
-            scale.read(record);
-        }
-        if let Some(num) = record.strip_prefix('{') {
-            page = num.parse::<u32>().ok();
-            continue;
-        }
-        if record.starts_with('}') {
-            page = None;
-            continue;
-        }
-        let Some(current_page) = page else {
-            continue;
-        };
-        let Some(kind) = record.chars().next() else {
-            continue;
-        };
-        if !matches!(kind, '(' | '[' | 'h' | 'v' | 'x' | 'k' | 'g' | '$') {
-            continue;
-        }
-        let Some(node) = Node::parse(&record[1..]) else {
-            continue;
-        };
-        if node.line == 0 || !matching_tags.contains_key(&node.tag) {
-            continue;
-        }
-        let line_diff = node.line.abs_diff(node.line.clamp(*lines.start(), *lines.end()));
-        if line_diff < min_diff {
-            min_diff = line_diff;
-            hits.clear();
-        }
-        if line_diff > min_diff || hits.first().is_some_and(|hit| hit.page != current_page) {
-            continue;
-        }
-        let size = node
-            .size()
-            .unwrap_or((24.0 * SP_PER_BP, 12.0 * SP_PER_BP, 0.0));
-        let mut target = scale.target(current_page, Visible::new(&node, size));
-        if target.width <= 0.5 {
-            target.width = 48.0;
-        }
-        if target.height <= 0.5 {
-            target.height = 12.0;
-            target.y = (target.y - 12.0).max(0.0);
-        }
-        target.y = target.y.max(0.0);
-        hits.push(target);
     }
 
     hits
 }
 
-/// Resolve the compiled PDF page for each heading in a single pass over SyncTeX data.
-pub fn heading_pages(
-    synctex: &str,
+/// Fast cached heading-page scan: resolves only `(tag, line)` integers with zero float parsing.
+pub(crate) fn heading_pages_cached(
+    parsed: &ParsedSyncTex,
     count: usize,
     mut headings: impl FnMut(&str) -> Vec<(usize, u32)>,
 ) -> Vec<Option<u32>> {
     let mut asked: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let mut relevant_tags = SmallTagSet::default();
+    for &(tag, ref range) in &parsed.inputs {
+        for (index, line) in headings(&parsed.raw[range.clone()]) {
+            if index < count {
+                relevant_tags.insert(tag);
+                asked.entry((tag, line)).or_default().push(index);
+            }
+        }
+    }
+    if asked.is_empty() {
+        return vec![None; count];
+    }
+
     let mut pages = vec![None; count];
     let mut recorded = vec![None; count];
     let mut waiting: Vec<(usize, u32, u32)> = Vec::new();
-    let mut page = None;
+    let mut remaining = count;
 
-    for record in synctex.lines() {
-        if let Some((tag, path)) = record
-            .strip_prefix("Input:")
-            .and_then(|rest| rest.split_once(':'))
-        {
-            let Ok(tag) = tag.parse::<u32>() else {
+    for &(page, ref range) in &parsed.page_ranges {
+        if remaining == 0 {
+            break;
+        }
+        waiting.clear();
+        let body = &parsed.raw[range.clone()];
+        for record in body.lines() {
+            let Some(&kind_b) = record.as_bytes().first() else {
                 continue;
             };
-            for (index, line) in headings(path) {
-                if index < count {
-                    asked.entry((tag, line)).or_default().push(index);
+            if matches!(kind_b, b')' | b']' | b'I' | b'!') {
+                continue;
+            }
+            let Some((tag, line, _)) = parse_tag_line(&record[1..]) else {
+                continue;
+            };
+            if line == 0 || !relevant_tags.contains(tag) {
+                continue;
+            }
+            waiting.retain(|&(index, w_tag, w_line)| {
+                let followed = w_tag == tag && line > w_line;
+                if followed && pages[index].is_none() {
+                    pages[index] = Some(page);
+                    remaining = remaining.saturating_sub(1);
                 }
-            }
-            continue;
-        }
-        if let Some(number) = record.strip_prefix('{') {
-            page = number.parse::<u32>().ok();
-            waiting.clear();
-            continue;
-        }
-        if record.starts_with('}') {
-            page = None;
-            continue;
-        }
-        let Some(page) = page else {
-            continue;
-        };
-        let Some(node) = record.get(1..).and_then(Node::parse) else {
-            continue;
-        };
-        if node.line == 0 {
-            continue;
-        }
-        waiting.retain(|&(index, tag, line)| {
-            let followed = tag == node.tag && node.line > line;
-            if followed && pages[index].is_none() {
-                pages[index] = Some(page);
-            }
-            !followed
-        });
-        for &index in asked.get(&(node.tag, node.line)).into_iter().flatten() {
-            if pages[index].is_none() && recorded[index].is_none_or(|(tag, _)| tag == node.tag) {
-                recorded[index] = Some((node.tag, page));
-                if !waiting
-                    .iter()
-                    .any(|&(w, tag, _)| w == index && tag == node.tag)
-                {
-                    waiting.push((index, node.tag, node.line));
+                !followed
+            });
+            for &index in asked.get(&(tag, line)).into_iter().flatten() {
+                if pages[index].is_none() && recorded[index].is_none_or(|(t, _)| t == tag) {
+                    recorded[index] = Some((tag, page));
+                    if !waiting.iter().any(|&(w, t, _)| w == index && t == tag) {
+                        waiting.push((index, tag, line));
+                    }
                 }
             }
         }
@@ -567,37 +689,52 @@ struct Node {
     line: u32,
     h: f64,
     v: f64,
-    lengths: Vec<f64>,
+    lengths: [f64; 3],
+    len_count: u8,
 }
 
 impl Node {
     fn parse(record: &str) -> Option<Self> {
-        let mut parts = record.split(':');
-        let mut source = parts.next()?.split(',');
-        let tag = source.next()?.parse().ok()?;
-        let line = source.next()?.parse().ok()?;
-        let (h, v) = parts.next()?.split_once(',')?;
-        let lengths = match parts.next() {
-            Some(lengths) => lengths
-                .split(',')
-                .map(|v| v.parse().ok())
-                .collect::<Option<_>>()?,
-            None => Vec::new(),
+        let (tag, line, rest) = parse_tag_line(record)?;
+        Self::parse_after_source(tag, line, rest)
+    }
+
+    #[inline]
+    fn parse_after_source(tag: u32, line: u32, rest: &str) -> Option<Self> {
+        let (coords, lengths_part) = match rest.split_once(':') {
+            Some((c, l)) => (c, Some(l)),
+            None => (rest, None),
         };
+        let (h, v) = coords.split_once(',')?;
+        let mut lengths = [0.0f64; 3];
+        let mut len_count = 0u8;
+        if let Some(lengths_str) = lengths_part {
+            for part in lengths_str.split(',') {
+                if (len_count as usize) >= lengths.len() {
+                    return None;
+                }
+                lengths[len_count as usize] = part.parse().ok()?;
+                len_count += 1;
+            }
+        }
         Some(Self {
             tag,
             line,
             h: h.parse().ok()?,
             v: v.parse().ok()?,
             lengths,
+            len_count,
         })
     }
 
+    #[inline]
+    fn first_length(&self) -> Option<f64> {
+        (self.len_count >= 1).then_some(self.lengths[0])
+    }
+
+    #[inline]
     fn size(&self) -> Option<(f64, f64, f64)> {
-        match self.lengths[..] {
-            [width, height, depth] => Some((width, height, depth)),
-            _ => None,
-        }
+        (self.len_count == 3).then_some((self.lengths[0], self.lengths[1], self.lengths[2]))
     }
 }
 

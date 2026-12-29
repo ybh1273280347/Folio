@@ -644,7 +644,7 @@ impl Workspace {
                     app.latex.dismiss_hover_preview();
                     app.edit_document(&path, text.to_string(), cx);
                     if files::is_tex(Path::new(&path)) {
-                        state.update(cx, |ed, cx| crate::latex::sync_editor_folds(ed, cx));
+                        app.schedule_latex_fold_sync(state.clone(), cx);
                     }
                     let document = &app.documents.open[&path];
                     let peer = match role {
