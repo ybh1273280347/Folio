@@ -148,13 +148,13 @@ test('Folio skills and MCP tools are isolated from global Pi resources', { timeo
       const ai = path.resolve(agentDir, '../ai');
       const local = path.join(ai, 'skills/local-note');
       const global = path.join(agentDir, 'skills/pi-only');
-      const duplicate = path.join(ai, 'skills/folio-canvas');
+      const duplicate = path.join(ai, 'skills/folio-graph');
       fs.mkdirSync(local, {recursive:true});
       fs.mkdirSync(global, {recursive:true});
       fs.mkdirSync(duplicate, {recursive:true});
       fs.writeFileSync(path.join(local, 'SKILL.md'), '---\nname: local-note\ndescription: local\n---\nlocal-instructions');
       fs.writeFileSync(path.join(global, 'SKILL.md'), '---\nname: pi-only\ndescription: global\n---\nglobal-instructions');
-      fs.writeFileSync(path.join(duplicate, 'SKILL.md'), '---\nname: folio-canvas\ndescription: shadow\n---\nshadow');
+      fs.writeFileSync(path.join(duplicate, 'SKILL.md'), '---\nname: folio-graph\ndescription: shadow\n---\nshadow');
       const script = path.join(ai, 'echo.cjs');
       fs.writeFileSync(script, `
         const replies = {
@@ -178,7 +178,7 @@ test('Folio skills and MCP tools are isolated from global Pi resources', { timeo
   const response = await client.request({...project, sessionId, type:'get_commands'});
   const skills = response.data.commands.filter(c => c.source === 'skill');
   assert.equal(skills.some(c => c.name === 'skill:pi-only'), false);
-  assert.notEqual(skills.find(c => c.name === 'skill:folio-canvas').description, 'shadow');
+  assert.notEqual(skills.find(c => c.name === 'skill:folio-graph').description, 'shadow');
   assert.match(JSON.stringify(requests[0].messages), /local-instructions/);
   assert.match(JSON.stringify(requests[1].messages.at(-1)), /folio-result/);
 });

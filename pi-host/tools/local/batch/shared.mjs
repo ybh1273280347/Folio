@@ -358,7 +358,7 @@ export async function walkFiles(rootDir, {
   let dirsVisited = 0;
   let truncated = false;
 
-  while (queue.length > 0) {
+  while (dirsVisited < queue.length) {
     if (signal?.aborted) {
       throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
     }
@@ -366,8 +366,7 @@ export async function walkFiles(rootDir, {
       truncated = true;
       break;
     }
-    const current = queue.shift();
-    dirsVisited++;
+    const current = queue[dirsVisited++];
     let entries;
     try {
       entries = await fs.readdir(current.abs, { withFileTypes: true });
@@ -382,12 +381,7 @@ export async function walkFiles(rootDir, {
         if (ignoreDirs.has(name)) continue;
         queue.push({ abs, rel });
       } else if (entry.isFile()) {
-        if (includeMtime) {
-          const st = await fs.stat(abs).catch(() => null);
-          results.push({ abs, rel, mtimeMs: st?.mtimeMs ?? 0 });
-        } else {
-          results.push({ abs, rel, mtimeMs: 0 });
-        }
+        results.push({ abs, rel, mtimeMs: 0 });
         if (results.length >= maxFiles) {
           truncated = true;
           break;
@@ -396,6 +390,20 @@ export async function walkFiles(rootDir, {
     }
   }
 
+  if (includeMtime) {
+    await runWithConcurrency(results, 12, async file => {
+      signal?.throwIfAborted();
+      if (Date.now() > deadline) {
+        truncated = true;
+        return;
+      }
+      try {
+        file.mtimeMs = (await fs.stat(file.abs)).mtimeMs;
+      } catch (error) {
+        if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      }
+    });
+  }
   return { files: results, truncated };
 }
 

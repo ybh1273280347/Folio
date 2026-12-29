@@ -119,7 +119,7 @@ pub struct AiPane {
     pending_selections: HashMap<String, (String, Option<AttachedFile>, String)>,
     pending_questions: HashMap<String, Vec<Question>>,
     opened: bool,
-    polling: bool,
+    wake: async_channel::Sender<()>,
     _poll: Task<()>,
     _inputs: Vec<Subscription>,
 }
@@ -180,6 +180,14 @@ impl AiPane {
         }
         let restoring = store.projects.keys().cloned().collect();
         let project_key = rpc::project_key(&cwd);
+        let (wake, incoming) = async_channel::bounded(1);
+        let poll = cx.spawn(async move |this, cx| {
+            while incoming.recv().await.is_ok() {
+                if this.update(cx, |pane: &mut Self, cx| pane.poll(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             cwd,
             project_key,
@@ -214,38 +222,10 @@ impl AiPane {
             pending_selections: HashMap::new(),
             pending_questions: HashMap::new(),
             opened: false,
-            polling: false,
-            _poll: Task::ready(()),
+            wake,
+            _poll: poll,
             _inputs: vec![search_sub, rename_sub],
         }
-    }
-
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if self.polling {
-            return;
-        }
-        self.polling = true;
-        self._poll = cx.spawn(async move |this, cx| {
-            let mut interval = Duration::from_millis(35);
-            loop {
-                cx.background_executor().timer(interval).await;
-                let mut keep_polling = false;
-                match this.update(cx, |pane: &mut Self, cx| {
-                    pane.poll(cx);
-                    keep_polling = pane.host.is_some()
-                        || !pane.controls.is_empty()
-                        || !pane.sessions.is_empty();
-                    if !keep_polling {
-                        pane.polling = false;
-                    } else {
-                        interval = pane.poll_interval();
-                    }
-                }) {
-                    Ok(()) if keep_polling => {}
-                    _ => break,
-                }
-            }
-        });
     }
 
     fn project(&self) -> String {
@@ -273,7 +253,7 @@ impl AiPane {
             };
             self.host = Some(host.clone());
             self.controls
-                .insert(project.clone(), RpcClient::connect(host, &self.cwd, None));
+                .insert(project.clone(), RpcClient::connect(host, &self.cwd, None, self.wake.clone()));
             self.error = None;
         }
         Ok(&self.controls[&project])
@@ -302,9 +282,8 @@ impl AiPane {
     }
 
     fn command(&mut self, value: Value, cx: &mut Context<Self>) {
-        match self.control().and_then(|client| client.send(value)) {
-            Ok(_) => self.ensure_polling(cx),
-            Err(error) => self.set_error(error, cx),
+        if let Err(error) = self.control().and_then(|client| client.send(value)) {
+            self.set_error(error, cx);
         }
         cx.notify();
     }
@@ -521,11 +500,6 @@ impl AiPane {
                                 entry.pinned = pinned;
                             }
                         }
-                        "set_session_name" => {
-                            if let Some(client) = self.controls.get(&project) {
-                                let _ = client.send(json!({"type":"list_sessions"}));
-                            }
-                        }
                         _ => {}
                     }
                 }
@@ -535,12 +509,21 @@ impl AiPane {
                 }
                 RpcInbound::Event(event) => {
                     let kind = event["type"].as_str().unwrap_or("");
-                    if matches!(
-                        kind,
-                        "session_status" | "session_info_changed" | "agent_settled" | "title_error"
-                    ) {
-                        if let Some(client) = self.controls.get(&project) {
-                            let _ = client.send(json!({"type":"list_sessions"}));
+                    if let Some(entry) = self.histories.get_mut(&project)
+                        .and_then(|rows| rows.iter_mut().find(|row| event["sessionId"] == row.id))
+                    {
+                        if kind == "session_status" {
+                            entry.running = event["isStreaming"] == true;
+                            entry.waiting = event["waiting"] == true;
+                            entry.failed = event["failed"] == true;
+                            if let Some(modified) = event["modified"].as_str() {
+                                entry.modified = modified.to_owned();
+                            }
+                            if let Some(preview) = event["firstMessage"].as_str() {
+                                entry.preview = preview.to_owned();
+                            }
+                        } else if kind == "session_info_changed" {
+                            entry.name = event["name"].as_str().map(str::to_owned);
                         }
                     }
                     if kind == "agent_settled" {
@@ -596,18 +579,6 @@ impl AiPane {
         }
     }
 
-    fn poll_interval(&self) -> Duration {
-        if self.sessions.values().any(|tab| {
-            let session = tab.state.borrow();
-            session.is_streaming || session.pending_ui.is_some()
-        }) {
-            Duration::from_millis(35)
-        } else if self.opened {
-            Duration::from_millis(120)
-        } else {
-            Duration::from_millis(250)
-        }
-    }
     pub fn dismiss_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.drawer {
             return false;
@@ -782,7 +753,6 @@ impl AiPane {
             self.error = Some(error);
             return;
         }
-        self.ensure_polling(cx);
         let host = self.host.clone().expect("connected host");
         let pending = self.pending_questions.remove(&identity.0).unwrap_or_default();
         if let Some(tab) = self.sessions.get(&identity) {
@@ -800,7 +770,7 @@ impl AiPane {
             }
             return;
         }
-        let state = Rc::new(RefCell::new(Session::new(host, self.cwd.clone(), id)));
+        let state = Rc::new(RefCell::new(Session::new(host, self.cwd.clone(), id, self.wake.clone())));
         state.borrow_mut().connect();
         let view = cx.new(|cx| {
             ChatPane::new(

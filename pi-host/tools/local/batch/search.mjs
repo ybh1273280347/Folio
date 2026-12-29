@@ -270,7 +270,7 @@ function matchesFileFilters(relPosix, globRe, typeRes) {
   return true;
 }
 
-async function runTextOrRegexQuery(query, targetInfo, signal) {
+async function runTextOrRegexQuery(query, targetInfo, signal, walk) {
   const caseSensitive = query.caseSensitive ?? true;
   const outputMode = query.outputMode ?? 'content';
   const maxResults = Math.max(1, Math.min(200, query.maxResults ?? 40));
@@ -319,7 +319,7 @@ async function runTextOrRegexQuery(query, targetInfo, signal) {
 
   // Pure Node.js fallback when rg is unavailable.
   return await runNodeTextOrRegexSearch(query, targetInfo, {
-    caseSensitive, outputMode, maxResults, contextLines, multiline, isLiteral, signal,
+    caseSensitive, outputMode, maxResults, contextLines, multiline, isLiteral, signal, walk,
   });
 }
 
@@ -341,7 +341,7 @@ async function runNodeTextOrRegexSearch(query, targetInfo, opts) {
   if (stat.isFile()) {
     candidates = [{ abs: targetInfo.canonicalPath, rel: targetInfo.relPath }];
   } else {
-    const walked = await walkFiles(targetInfo.canonicalPath, { signal });
+    const walked = await opts.walk(targetInfo.canonicalPath);
     const globRe = query.glob ? globToRegExp(query.glob) : null;
     const typeGlobs = getFileTypeGlobs(query.fileType);
     const typeRes = typeGlobs ? typeGlobs.map(g => globToRegExp(g, false)) : null;
@@ -429,7 +429,7 @@ async function runNodeTextOrRegexSearch(query, targetInfo, opts) {
   return out.slice(0, maxResults * (contextLines > 0 ? contextLines * 2 + 2 : 1)).join('\n');
 }
 
-async function runGlobQuery(query, targetInfo, signal) {
+async function runGlobQuery(query, targetInfo, walk) {
   const maxResults = Math.max(1, Math.min(200, query.maxResults ?? 40));
   const sortBy = query.sortBy ?? 'path';
   let pattern = query.pattern.trim();
@@ -440,10 +440,7 @@ async function runGlobQuery(query, targetInfo, signal) {
     pattern = `**/${pattern}`;
   }
   const re = globToRegExp(pattern, query.caseSensitive ?? (process.platform !== 'win32'));
-  const walked = await walkFiles(targetInfo.canonicalPath, {
-    includeMtime: sortBy === 'mtime',
-    signal,
-  });
+  const walked = await walk(targetInfo.canonicalPath, sortBy === 'mtime');
   const matched = walked.files
     .map(f => ({
       rel: targetInfo.relPath === '.' ? f.rel : `${targetInfo.relPath}/${f.rel}`,
@@ -462,9 +459,9 @@ async function runGlobQuery(query, targetInfo, signal) {
   return `${shown.join('\n')}${extra}`;
 }
 
-async function runFuzzyQuery(query, targetInfo, signal) {
+async function runFuzzyQuery(query, targetInfo, walk) {
   const maxResults = Math.max(1, Math.min(200, query.maxResults ?? 40));
-  const walked = await walkFiles(targetInfo.canonicalPath, { signal });
+  const walked = await walk(targetInfo.canonicalPath);
   const typeGlobs = getFileTypeGlobs(query.fileType);
   const typeRes = typeGlobs ? typeGlobs.map(g => globToRegExp(g, false)) : null;
   const globRe = query.glob ? globToRegExp(query.glob) : null;
@@ -503,6 +500,12 @@ export async function executeBatchSearch(projectRoot, input, signal) {
   const maxChars = Math.max(1000, Math.min(MAX_INLINE_BYTES, input?.maxChars ?? DEFAULT_MAX_CHARS));
 
   let failed = false;
+  const walks = new Map();
+  const walk = (root, includeMtime = false) => {
+    const key = Number(includeMtime) + root;
+    if (!walks.has(key)) walks.set(key, walkFiles(root, { signal, includeMtime }));
+    return walks.get(key);
+  };
   const sections = await runWithConcurrency(queries, 6, async (query, index) => {
     const scopeNote = query.path ? ` (in ${query.path})` : '';
     const header = `## Query ${index + 1} [${query.type}] ${query.pattern}${scopeNote}`;
@@ -510,11 +513,11 @@ export async function executeBatchSearch(projectRoot, input, signal) {
       const targetInfo = await resolveInsideProject(projectRoot, query.path ?? '.', { allowRoot: true });
       let body;
       if (query.type === 'text' || query.type === 'regex') {
-        body = await runTextOrRegexQuery(query, targetInfo, signal);
+        body = await runTextOrRegexQuery(query, targetInfo, signal, walk);
       } else if (query.type === 'glob') {
-        body = await runGlobQuery(query, targetInfo, signal);
+        body = await runGlobQuery(query, targetInfo, walk);
       } else if (query.type === 'fuzzy') {
-        body = await runFuzzyQuery(query, targetInfo, signal);
+        body = await runFuzzyQuery(query, targetInfo, walk);
       } else if (query.type === 'git') {
         body = await runGitQuery(query, targetInfo, signal);
       } else {

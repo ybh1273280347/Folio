@@ -31,6 +31,17 @@ test('Exa reaches its destination through the system proxy instead of a direct c
   assert.equal(result.details.error.type, 'connection_error');
 });
 
+test('consecutive Exa calls reuse the same mandatory proxy', async t => {
+  const network = t.mock.method(globalThis, 'fetch', async () => Response.json({ results: [] }));
+  const tool = webTools(() => ({ exaApiKey: 'key' }))[0];
+  await tool.execute('first', { query: 'first' });
+  await tool.execute('second', { query: 'second' });
+  assert.equal(childProcess.execFile.mock.callCount(), 1);
+  const first = network.mock.calls[0].arguments[1].dispatcher;
+  assert.ok(first);
+  assert.equal(network.mock.calls[1].arguments[1].dispatcher, first);
+});
+
 test('Exa reports missing system proxy configuration without trying a direct request', async t => {
   childProcess.execFile.mock.mockImplementation((_command, _args, _options, callback) => {
     callback(null, 'https://api.exa.ai/search');

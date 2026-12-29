@@ -6,10 +6,6 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-import pdf_inspector
-from patchright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeoutError
-from scrapling.engines.toolbelt.custom import Response
-from scrapling.fetchers import StealthyFetcher
 
 
 def selected_pages(value: str | None) -> list[int] | None:
@@ -45,15 +41,21 @@ def main() -> None:
     pages = selected_pages(args.pages)
     args.output.mkdir(parents=True, exist_ok=True)
     # Read raw bytes before creating a Scrapling selector: extension-less download URLs can be PDFs.
-    with httpx.Client(follow_redirects=True, timeout=35) as client:
-        response = client.get(args.url, headers={"User-Agent": "Mozilla/5.0 Folio/1.0"})
+    with httpx.stream("GET", args.url, follow_redirects=True, timeout=35,
+                      headers={"User-Agent": "Mozilla/5.0 Folio/1.0"}) as response:
         response.raise_for_status()
-    data = response.content
+        # Dynamic HTML needs only a prefix for PDF detection before browser navigation.
+        chunks = response.iter_bytes()
+        data = next(chunks, b"")
+        if args.mode == "http" or "text/html" not in response.headers.get("content-type", "").lower() or data.lstrip().startswith(b"%PDF-"):
+            data += b"".join(chunks)
     result = {"url": str(response.url), "title": "", "needs_ocr_pages": []}
     content_type = response.headers.get("content-type", "").lower()
     pdf_download = urlparse(str(response.url)).path.lower().endswith(".pdf") and content_type in {"", "application/octet-stream"}
     is_pdf = data.lstrip().startswith(b"%PDF-") or "application/pdf" in content_type or pdf_download
     if is_pdf:
+        import pdf_inspector
+
         pdf_path = args.output / "source.pdf"
         pdf_path.write_bytes(data)
         try:
@@ -70,8 +72,22 @@ def main() -> None:
             result["next_step"] = "将 pdf_path 传给 folio_ocr_parse 的 source，或渲染指定页面读图。"
     else:
         if args.mode == "dynamic":
-            page = StealthyFetcher.fetch(str(response.url), headless=True, network_idle=True, google_search=False)
+            from patchright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeoutError
+            from scrapling.fetchers import StealthyFetcher
+
+            try:
+                page = StealthyFetcher.fetch(str(response.url), headless=True, network_idle=True, google_search=False)
+            except BrowserTimeoutError:
+                failure("timeout", "动态网页加载超时。", True)
+            except BrowserError as error:
+                network = re.search(r"net::(ERR_[A-Z_]+)", str(error))
+                if network:
+                    failure("connection_error", f"动态网页连接失败（{network.group(1)}）。", True)
+                else:
+                    failure("browser_error", "动态浏览器抓取失败，请检查浏览器依赖或改用 HTTP 模式。")
         else:
+            from scrapling.engines.toolbelt.custom import Response
+
             page = Response(str(response.url), data, response.status_code, response.reason_phrase,
                             dict(response.cookies), dict(response.headers), dict(response.request.headers))
         result.update(kind="html", title=page.css("title::text").get() or "")
@@ -101,13 +117,5 @@ if __name__ == "__main__":
         failure("invalid_response", "网页响应协议异常或重定向次数过多。")
     except (httpx.InvalidURL, ValueError) as error:
         failure("invalid_request", str(error).partition("\n")[0][:200])
-    except BrowserTimeoutError:
-        failure("timeout", "动态网页加载超时。", True)
-    except BrowserError as error:
-        network = re.search(r"net::(ERR_[A-Z_]+)", str(error))
-        if network:
-            failure("connection_error", f"动态网页连接失败（{network.group(1)}）。", True)
-        else:
-            failure("browser_error", "动态浏览器抓取失败，请检查浏览器依赖或改用 HTTP 模式。")
     except OSError as error:
         failure("file_error", f"读写抓取产物失败（{type(error).__name__}）。")
