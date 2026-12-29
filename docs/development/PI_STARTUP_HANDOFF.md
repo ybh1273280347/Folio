@@ -2,11 +2,25 @@
 
 **分支** `perf/pi-startup` · **代码基线** `9ca813e5` · [首轮报告与原始数据](../benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md) · [并行任务](PI_NATIVE_TOOLS_HANDOFF.md)
 
+## 会话 A · 启动优化
+
+在 Codex 中打开主工作目录 `D:\projects\my_projects\Latex\gpui-prototype`，使用已检出的 `perf/pi-startup`。会话 B 使用同级的 `gpui-prototype-native-tools`。两个目录共用 Git 仓库，各自保留分支、暂存区和未提交文件。
+
+在当前会话的 pwsh 中确认入口。若目录或分支不符，先定位正确的工作目录，不要在另一个会话的目录切换分支。
+
+```pwsh
+Set-Location -LiteralPath 'D:\projects\my_projects\Latex\gpui-prototype'
+git worktree list
+git status -sb -uall
+git merge-base --is-ancestor 9ca813e5 HEAD
+if ($LASTEXITCODE -ne 0 -or (git branch --show-current) -ne 'perf/pi-startup') { throw '请核对会话 A 的目录、分支和基线' }
+```
+
 ## 给接手会话的任务
 
 保留 Pi 1.5.2 的 Agent Loop，找出首次打开会话仍需约 1 秒的原因，按实测贡献逐项优化。先提交可复现的分段基准，再逐项提交实现和对比数据。首个交付是能解释首开耗时构成的测量结果。用户本轮无需测试包，未授权合并下一阶段或推送。
 
-开工先执行 `git status -sb -uall`、`git worktree list`、`git merge-base --is-ancestor 9ca813e5 HEAD`，确认在自己的目录和分支。发现未提交文件先列出并按项目约定询问。读 [架构](../../ARCHITECTURE.md)、[AI 故障记录](../../BugExperience/ai.md)、[内存经验](MemoryExperience.md) 和 [宿主指南](../../pi-host/README.md)。涉及面板交互时先读 [前端经验](../../FrontExperience.md)。
+发现未提交文件先列出并按项目约定询问。读 [架构](../../ARCHITECTURE.md)、[AI 故障记录](../../BugExperience/ai.md)、[内存经验](MemoryExperience.md) 和 [宿主指南](../../pi-host/README.md)。涉及面板交互时先读 [前端经验](../../FrontExperience.md)。
 
 ## 已完成与待解问题
 
@@ -50,7 +64,7 @@ node --test --test-force-exit pi-host/test/host.test.mjs
 
 ## 并行约定与交接
 
-- 两个会话必须使用独立 checkout。同一目录禁止并发切分支。未获用户明确指示不要创建 worktree。两边错开编译和性能测量，分开 target、编译缓存、用户数据和 Pi 会话目录。
+- 已分配两个工作目录，无需再建 worktree。只在本目录编辑、暂存、提交。分支引用与 stash 由两边共享，不要操作对方的分支或暂存记录。错开编译和性能测量，使用本目录的 `target/`、`pi-host/node_modules/` 和独立编译缓存。手动运行宿主时将 `FOLIO_USER_DATA`、`PI_CODING_AGENT_DIR` 指向本目录下的隔离测试数据。
 - 本分支负责 `host.mjs` 的运行时导入、模型配置、会话初始化和 `rpc.rs` 的进程启动参数。工具分支负责工具工厂、注册清单、通道、请求路由及工具依赖移除。保留 `customTools` 和工具工厂入参，避免整文件格式化。若需同时调整同一导入块，先约定由一方集中接线。
 - 新建独立启动探针。现有综合脚本直接导入 Node 工具实现，其迁移由工具分支负责。启动探针不依赖即将移除的工具文件。
 - 建议启动分支先验收合入。工具分支同步更新后的 main，再复测启动和工具链。每次交接写明 HEAD、已完成阶段、基准命令及数据位置、未验证项、共享文件变化和下一步。不要把另一个分支移除依赖带来的收益归入本分支。

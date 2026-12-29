@@ -2,11 +2,25 @@
 
 **分支** `feat/pi-native-tools` · **代码基线** `9ca813e5` · [首轮报告与原始数据](../benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md) · [并行任务](PI_STARTUP_HANDOFF.md)
 
+## 会话 B · 工具原生化
+
+在 Codex 中打开独立工作目录 `D:\projects\my_projects\Latex\gpui-prototype-native-tools`，使用已检出的 `feat/pi-native-tools`。会话 A 使用同级的 `gpui-prototype`。两个目录共用 Git 仓库，各自保留分支、暂存区和未提交文件。
+
+在当前会话的 pwsh 中确认入口。若目录或分支不符，先定位正确的工作目录，不要在主工作目录切换到工具分支。
+
+```pwsh
+Set-Location -LiteralPath 'D:\projects\my_projects\Latex\gpui-prototype-native-tools'
+git worktree list
+git status -sb -uall
+git merge-base --is-ancestor 9ca813e5 HEAD
+if ($LASTEXITCODE -ne 0 -or (git branch --show-current) -ne 'feat/pi-native-tools') { throw '请核对会话 B 的目录、分支和基线' }
+```
+
 ## 给接手会话的任务
 
 保留 Pi 的 Agent Loop、工具注册、模型协议和扩展生态。把适合本地执行的文件与网络能力迁入 Folio Rust 进程。允许保留确实依赖 Node、Python 或浏览器的专用能力。首个交付是同一份输入在现有 Node、Rust 引擎及完整 Pi 往返路径上的可比结果，先用只读 batch_search 走通。每阶段独立提交，保留行为证据。用户本轮无需测试包，未授权合并下一阶段或推送。
 
-开工先执行 `git status -sb -uall`、`git worktree list`、`git merge-base --is-ancestor 9ca813e5 HEAD`，确认自己的目录和分支。发现未提交文件先列出并按项目约定询问。读 [架构](../../ARCHITECTURE.md)、[AI 故障记录](../../BugExperience/ai.md)、[宿主指南](../../pi-host/README.md)。涉及面板交互时先读 [前端经验](../../FrontExperience.md)。
+发现未提交文件先列出并按项目约定询问。读 [架构](../../ARCHITECTURE.md)、[AI 故障记录](../../BugExperience/ai.md)、[宿主指南](../../pi-host/README.md)。涉及面板交互时先读 [前端经验](../../FrontExperience.md)。
 
 ## 先建立测量与契约基线
 
@@ -57,7 +71,7 @@ node --test --test-force-exit pi-host/test/host.test.mjs
 
 ## 并行约定与交接
 
-- 两个会话必须使用独立 checkout。同一目录禁止并发切分支。未获用户明确指示不要创建 worktree。错开编译与性能测量，隔离 target、编译缓存、用户数据和 Pi 会话目录。
+- 已分配两个工作目录，无需再建 worktree。只在本目录编辑、暂存、提交。分支引用与 stash 由两边共享，不要操作对方的分支或暂存记录。错开编译和性能测量，使用本目录的 `target/`、`pi-host/node_modules/`、`pi-host/.venv/` 和独立编译缓存。手动运行宿主时将 `FOLIO_USER_DATA`、`PI_CODING_AGENT_DIR` 指向本目录下的隔离测试数据。
 - 本分支负责工具工厂、`customTools`、通道注册、`rpc.rs` 请求路由和工具基准。启动分支负责 `host.mjs` 运行时加载、模型配置、会话初始化及 `Host::shared` 的启动参数。删除已迁移工具的动态导入时先协调同一个导入块，避免整文件重排。
 - 每阶段核对真实请求、响应、取消、超时、跨项目与多窗口归属。同步迁移脚本、文档和调用方，清理被替代执行逻辑。改动网络边界时同步更新架构指南。禁止空实现和静默降级。
 - 建议启动分支先验收合入。本分支先完成独立对比，再同步更新后的 main，重新验证宿主加载、工具注册、取消和端到端耗时。交接记录 HEAD、阶段、原始结果位置、共享文件变动、未验证项与下一步。
