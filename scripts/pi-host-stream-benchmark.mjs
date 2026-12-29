@@ -170,16 +170,19 @@ try {
         if (result.isError || !result.text.includes('.md')) throw new Error(result.text);
       }
     }
-    const { executeApplyEdits } = await import(new URL('./tools/local/batch/edit.mjs', pathToFileURL(host)));
-    metrics.editMs = [];
-    for (const dir of ['folder-1', 'folder-2', 'folder-3']) {
-      const edits = Array.from({ length: 25 }, (_, i) => ({ path: `${dir}/${i}.md`,
-        hunks: [{ target: 'abc', replacement: 'xyz' }] }));
-      const t = performance.now();
-      const result = await executeApplyEdits(cwd, { edits });
-      metrics.editMs.push(performance.now() - t);
-      if (result.isError || edits.some(edit => fs.readFileSync(path.join(cwd, edit.path), 'utf8') !== 'xyz')) {
-        throw new Error(result.text);
+    const editModulePath = fileURLToPath(new URL('./tools/local/batch/edit.mjs', pathToFileURL(host)));
+    if (fs.existsSync(editModulePath)) {
+      const { executeApplyEdits } = await import(pathToFileURL(editModulePath));
+      metrics.editMs = [];
+      for (const dir of ['folder-1', 'folder-2', 'folder-3']) {
+        const edits = Array.from({ length: 25 }, (_, i) => ({ path: `${dir}/${i}.md`,
+          hunks: [{ target: 'abc', replacement: 'xyz' }] }));
+        const t = performance.now();
+        const result = await executeApplyEdits(cwd, { edits });
+        metrics.editMs.push(performance.now() - t);
+        if (result.isError || edits.some(edit => fs.readFileSync(path.join(cwd, edit.path), 'utf8') !== 'xyz')) {
+          throw new Error(result.text);
+        }
       }
     }
   }

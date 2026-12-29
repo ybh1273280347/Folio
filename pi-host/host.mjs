@@ -248,14 +248,14 @@ async function createRecord(cwd, manager, replacement) {
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
   runtime ??= Promise.all([
     import(sdk), import('./sessions/resources.mjs'), import('./tools/local/python.mjs'),
-    import('./tools/local/batch/index.mjs'), import(new URL('./core/tools/path-utils.js', sdk)),
+    import(new URL('./core/tools/path-utils.js', sdk)),
     import(new URL('./modes/interactive/theme/theme.js', sdk)).then(module => {
       module.initTheme('dark', false);
       return module.theme;
     }),
   ]);
   const [{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
-    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }, theme] = await runtime;
+    { folioResources, folioMcp }, { pythonTool }, { resolveToCwd }, theme] = await runtime;
   const record = { project, id, cwd, manager, theme, sequence: 0, running: false, failed: false,
     pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create(),
     partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
@@ -298,7 +298,7 @@ async function createRecord(cwd, manager, replacement) {
   ] });
   await loader.reload();
   const { session } = await createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
-    resourceLoader: loader, customTools: [pythonTool(cwd), ...batchTools(cwd), ...webTools(() => settings, cwd, root),
+    resourceLoader: loader, customTools: [pythonTool(cwd), ...webTools(() => settings, cwd, root),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] });
   record.session = session;

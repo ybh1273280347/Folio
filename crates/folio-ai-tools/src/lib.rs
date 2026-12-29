@@ -3,6 +3,7 @@
 //! Designed to run inside Folio's Rust process (dispatched directly by `ai::rpc::Host`
 //! on background threads, independent of GPUI windows) as well as standalone benchmarks.
 
+pub mod edit;
 pub mod index;
 pub mod outline;
 pub mod search;
@@ -59,6 +60,7 @@ pub fn error_rpc_result(code: &str, message: impl Into<String>, retryable: bool)
 #[derive(Default)]
 pub struct NativeToolEngine {
     pub index: index::ProjectIndexStore,
+    pub mutation_locks: edit::FileMutationLocks,
 }
 
 impl NativeToolEngine {
@@ -91,6 +93,10 @@ impl NativeToolEngine {
             "read_slices" => match outline::execute_read_slices(project_root, &params, cancel) {
                 Ok(output) => output.into_rpc_result(),
                 Err(outline::OutlineExecError::Cancelled) => cancelled_rpc_result(),
+            },
+            "apply_edits" => match edit::execute_apply_edits(self, project_root, &params, cancel) {
+                Ok(output) => output.into_rpc_result(),
+                Err(edit::EditExecError::Cancelled) => cancelled_rpc_result(),
             },
             other => error_rpc_result(
                 "unknown_operation",

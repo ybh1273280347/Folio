@@ -113,11 +113,30 @@ test('partial batch edits keep only committed diffs across SDK and JSONL', { tim
     ] },
     message: '批量修改两个文件',
   });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'apply_edits');
+  assert.equal(pending.channel, 'native_local');
+  assert.equal(pending.projectKey, project.projectKey);
+  const result = {
+    status: 'ok',
+    text: 'Failed (retry ONLY failed files):\n- missing.md: file not found\n\nPartial apply (1 written, 0 unchanged, 1 failed):\n\n- ok.md: created (+1 -0)',
+    isError: true,
+    details: {
+      files: [{ path: 'ok.md', action: 'created', patch: '--- ok.md\n+++ ok.md\n@@ -0,0 +1 @@\n+saved', added: 1, removed: 0 }],
+      summary: { written: 0, created: 1, unchanged: 0, failed: 1, dryRun: false },
+    },
+  };
+  assert.equal((await client.request({
+    ...project,
+    sessionId,
+    type: 'workspace_tool_response',
+    channel: 'native_local',
+    id: pending.id,
+    result,
+  })).success, true);
   const ended = await client.event(sessionId, 'tool_execution_end');
   assert.equal(ended.isError, true);
   assert.equal(ended.result.details.files.length, 1);
   assert.equal(ended.result.details.files[0].path, 'ok.md');
-  assert.equal(fs.readFileSync(path.join(project.cwd, 'ok.md'), 'utf8'), 'saved');
   assert.equal((await run).success, true);
 });
 

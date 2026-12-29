@@ -1,0 +1,136 @@
+{
+  "timestamp": "2026-12-29T17:09:44.464Z",
+  "commit": "b03f20bb",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 3,
+  "modes": [
+    "node",
+    "rust",
+    "rpc"
+  ],
+  "only": [
+    "edit"
+  ],
+  "scales": {
+    "2000": {
+      "fileCount": 2000,
+      "corpusCreateMs": 0,
+      "corpusReused": true,
+      "modes": {
+        "node": {
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                9.397,
+                3.015,
+                2.957
+              ],
+              "medianMs": 3.015
+            },
+            "files_10": {
+              "samplesMs": [
+                24.779,
+                23.016,
+                21.311
+              ],
+              "medianMs": 23.016
+            },
+            "files_25": {
+              "samplesMs": [
+                54.067,
+                51.514,
+                53.044
+              ],
+              "medianMs": 53.044
+            },
+            "files_50": {
+              "samplesMs": [
+                344.333,
+                109.414,
+                126.644
+              ],
+              "medianMs": 126.644
+            }
+          }
+        },
+        "rust": {
+          "edit": {
+            "files_1": {
+              "medianMs": 1.808,
+              "samplesMs": [
+                4.637,
+                1.808,
+                1.583
+              ]
+            },
+            "files_10": {
+              "medianMs": 17.676,
+              "samplesMs": [
+                17.332,
+                17.916,
+                17.676
+              ]
+            },
+            "files_25": {
+              "medianMs": 42.678,
+              "samplesMs": [
+                44.412,
+                42.678,
+                38.071
+              ]
+            },
+            "files_50": {
+              "medianMs": 72.601,
+              "samplesMs": [
+                72.601,
+                72.113,
+                73.387
+              ]
+            }
+          }
+        },
+        "rpc": {
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                13.325,
+                3.81,
+                4.543
+              ],
+              "medianMs": 4.543,
+              "wireBytes": 1337
+            },
+            "files_10": {
+              "samplesMs": [
+                28.045,
+                20.874,
+                22.319
+              ],
+              "medianMs": 22.319,
+              "wireBytes": 5213
+            },
+            "files_25": {
+              "samplesMs": [
+                40.126,
+                42.618,
+                41.556
+              ],
+              "medianMs": 41.556,
+              "wireBytes": 11754
+            },
+            "files_50": {
+              "samplesMs": [
+                74.164,
+                71.057,
+                78.09
+              ],
+              "medianMs": 74.164,
+              "wireBytes": 22654
+            }
+          }
+        }
+      }
+    }
+  }
+}

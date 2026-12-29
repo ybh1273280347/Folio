@@ -1,5 +1,43 @@
 /** Native Rust local tools routed over the `native_local` JSONL RPC channel. */
+import path from 'node:path';
 import { Type } from '@sinclair/typebox';
+
+// Lazy-load only the SDK's file-mutation-queue module so host.mjs startup never
+// eagerly imports the full Pi SDK, while still sharing the exact same queue Map
+// as built-in `edit` and `write`.
+let mutationQueuePromise;
+function getWithFileMutationQueue() {
+  mutationQueuePromise ??= import(new URL(
+    './core/tools/file-mutation-queue.js',
+    import.meta.resolve('@earendil-works/pi-coding-agent'),
+  )).then(mod => mod.withFileMutationQueue);
+  return mutationQueuePromise;
+}
+
+function collectMutationQueuePaths(cwd, edits) {
+  if (!cwd || !Array.isArray(edits)) return [];
+  const seen = new Map();
+  for (const entry of edits) {
+    if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) continue;
+    const resolved = path.resolve(cwd, entry.path.trim());
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (!seen.has(key)) seen.set(key, resolved);
+  }
+  return [...seen.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([, absPath]) => absPath);
+}
+
+async function runInMutationQueue(paths, fn) {
+  if (!paths.length) return fn();
+  const withFileMutationQueue = await getWithFileMutationQueue();
+  const step = index => (
+    index >= paths.length
+      ? fn()
+      : withFileMutationQueue(paths[index], () => step(index + 1))
+  );
+  return step(0);
+}
 
 function toPiToolResult(res) {
   if (res?.status === 'cancelled') {
@@ -24,7 +62,8 @@ function toPiToolResult(res) {
   };
 }
 
-export function nativeLocalTools(request) {
+export function nativeLocalTools(request, record) {
+  const cwd = record?.cwd;
   return [
     {
       name: 'batch_search',
@@ -91,6 +130,41 @@ export function nativeLocalTools(request) {
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
         const res = await request('read_slices', params, signal);
+        return toPiToolResult(res);
+      },
+    },
+    {
+      name: 'apply_edits',
+      executionMode: 'sequential',
+      label: '批量编辑',
+      description: '对当前 Folio 项目内的 1–50 个文本文件执行多处/跨文件编辑或新建文件。每个条目指定 path 及 hunks（精确 target→replacement，支持 startLine/endLine 行窗口与 replaceAll）或 create（新建整文件，配合 overwrite: true 覆写）。默认全量预校验后逐文件替换，失败时尝试回滚并报告未恢复项；大批量可传 bestEffort: true 逐文件原子提交并仅返回失败项的相近行提示；传 dryRun: true 仅校验不落盘。注意：修改 .canvas、.drawio、.base 文件请继续使用各自的专用 Folio 工具。',
+      promptSnippet: 'Preflight multi-file text edits and attempt rollback on failure within the current Folio project',
+      parameters: Type.Object({
+        edits: Type.Array(
+          Type.Object({
+            path: Type.String({ minLength: 1, description: 'Project-relative path to edit or create' }),
+            hunks: Type.Optional(Type.Array(
+              Type.Object({
+                target: Type.String({ minLength: 1, description: 'Exact text to replace' }),
+                replacement: Type.String({ description: 'Replacement text (may be empty to delete)' }),
+                startLine: Type.Optional(Type.Integer({ minimum: 1 })),
+                endLine: Type.Optional(Type.Integer({ minimum: 1 })),
+                replaceAll: Type.Optional(Type.Boolean()),
+              }, { additionalProperties: false }),
+              { minItems: 1 },
+            )),
+            create: Type.Optional(Type.String({ description: 'Full UTF-8 text content for creating/overwriting a file' })),
+            overwrite: Type.Optional(Type.Boolean({ description: 'Allow replacing an existing file when using create' })),
+          }, { additionalProperties: false }),
+          { minItems: 1, maxItems: 50 },
+        ),
+        bestEffort: Type.Optional(Type.Boolean({ description: 'Commit valid files atomically per file and report only failed files for retry' })),
+        dryRun: Type.Optional(Type.Boolean({ description: 'Validate edits without writing to disk' })),
+      }, { additionalProperties: false }),
+      async execute(_toolCallId, params, signal) {
+        // Share Pi's per-file mutation queue with built-in `edit` and `write` without whole-file RPC.
+        const queuePaths = params?.dryRun ? [] : collectMutationQueuePaths(cwd, params?.edits);
+        const res = await runInMutationQueue(queuePaths, () => request('apply_edits', params, signal));
         return toPiToolResult(res);
       },
     },

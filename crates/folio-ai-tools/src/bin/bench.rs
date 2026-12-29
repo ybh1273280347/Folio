@@ -232,6 +232,69 @@ fn run_direct() -> Result<(), Box<dyn std::error::Error>> {
         out.insert("outline".into(), Value::Object(outline_out));
     }
 
+    if spec.only.iter().any(|s| s == "edit") {
+        let mut edit_out = serde_json::Map::new();
+        for count in [1usize, 10, 25, 50] {
+            let mut samples = Vec::new();
+            let mut current_token = "old_token".to_owned();
+            for r in 0..spec.rounds {
+                let next_token = format!("new_token_rust_{count}_r{r}");
+                let edits: Vec<Value> = (0..count)
+                    .map(|i| {
+                        json!({
+                            "path": format!("edit-bench/edit-{i:02}.md"),
+                            "hunks": [{ "target": format!("{current_token}_{i}"), "replacement": format!("{next_token}_{i}") }]
+                        })
+                    })
+                    .collect();
+                let t = Instant::now();
+                let res = folio_ai_tools::edit::execute_apply_edits(
+                    &engine,
+                    &corpus_dir,
+                    &json!({ "edits": edits }),
+                    &cancel,
+                )
+                .expect("edit");
+                samples.push(round_ms(t.elapsed().as_secs_f64() * 1000.0));
+                if res.is_error
+                    || res.details.as_ref().and_then(|d| d["files"].as_array()).map(|a| a.len())
+                        != Some(count)
+                {
+                    return Err(format!("rust edit-{count} failed: {}", res.text).into());
+                }
+                current_token = next_token;
+            }
+            // Restore back to old_token
+            let restore: Vec<Value> = (0..count)
+                .map(|i| {
+                    json!({
+                        "path": format!("edit-bench/edit-{i:02}.md"),
+                        "hunks": [{ "target": format!("{current_token}_{i}"), "replacement": format!("old_token_{i}") }]
+                    })
+                })
+                .collect();
+            let restore_res = folio_ai_tools::edit::execute_apply_edits(
+                &engine,
+                &corpus_dir,
+                &json!({ "edits": restore }),
+                &cancel,
+            )
+            .expect("restore");
+            if restore_res.is_error {
+                return Err(format!("rust restore-{count} failed: {}", restore_res.text).into());
+            }
+            let med = round_ms(median(samples.clone()));
+            edit_out.insert(
+                format!("files_{count}"),
+                json!({
+                    "samplesMs": samples,
+                    "medianMs": med,
+                }),
+            );
+        }
+        out.insert("edit".into(), Value::Object(edit_out));
+    }
+
     println!("{}", serde_json::to_string(&Value::Object(out))?);
     Ok(())
 }
