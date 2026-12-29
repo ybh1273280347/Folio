@@ -615,7 +615,7 @@ export async function executeReadSlices(projectRoot, input, signal) {
   const combined = [];
   const groups = new Map();
   let failed = false;
-  for (const [index, spec] of [...outlines, ...lineRanges].entries()) {
+  await runWithConcurrency([...outlines, ...lineRanges], 8, async (spec, index) => {
     signal?.throwIfAborted();
     const label = `${index < outlines.length ? 'Outline' : 'Slice'}: ${spec}`;
     try {
@@ -627,7 +627,7 @@ export async function executeReadSlices(projectRoot, input, signal) {
       failed = true;
       combined[index] = `## ${label}\nError: ${err.message}`;
     }
-  }
+  });
   await runWithConcurrency([...groups.values()], 8, async ({ target, entries }) => {
     signal?.throwIfAborted();
     const snapshot = readLines(target);

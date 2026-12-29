@@ -19,6 +19,7 @@ import {
   isPlainObject,
   readUtf8TextFile,
   resolveInsideProject,
+  runWithConcurrency,
   sliceSafeChars,
   truncateToBudget,
 } from './shared.mjs';
@@ -529,6 +530,11 @@ export async function executeApplyEdits(projectRoot, input, signal) {
   const rejected = new Set();
   const validationErrors = [];
 
+  // Resolve paths concurrently, then merge duplicate edits in their original order.
+  const targets = await runWithConcurrency(rawEdits, 8, async entry => {
+    signal?.throwIfAborted();
+    return resolveInsideProject(projectRoot, entry?.path).catch(error => error);
+  });
   for (let i = 0; i < rawEdits.length; i++) {
     if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
     const entry = rawEdits[i];
@@ -537,11 +543,9 @@ export async function executeApplyEdits(projectRoot, input, signal) {
       continue;
     }
 
-    let resolved;
-    try {
-      resolved = await resolveInsideProject(projectRoot, entry.path);
-    } catch (err) {
-      validationErrors.push(`${entry.path}: ${err instanceof Error ? err.message : String(err)}`);
+    const resolved = targets[i];
+    if (resolved instanceof Error) {
+      validationErrors.push(`${entry.path}: ${resolved.message}`);
       continue;
     }
     if (isGitInternalPath(resolved.relPath)) {
@@ -632,9 +636,14 @@ export async function executeApplyEdits(projectRoot, input, signal) {
 
 async function applyBatch(mergedByCanonical, validationErrors, bestEffort, dryRun, signal) {
   const plans = [];
-  for (const item of mergedByCanonical.values()) {
+  const items = [...mergedByCanonical.values()];
+  const stats = await runWithConcurrency(items, 8, async item => {
+    signal?.throwIfAborted();
+    return fs.stat(item.canonicalPath).catch(err => (err?.code === 'ENOENT' ? null : err));
+  });
+  for (const [index, item] of items.entries()) {
     if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-    const stat = await fs.stat(item.canonicalPath).catch(err => (err?.code === 'ENOENT' ? null : err));
+    const stat = stats[index];
     if (stat instanceof Error) {
       validationErrors.push(`${item.relPath}: cannot inspect file (${stat.message})`);
       continue;
