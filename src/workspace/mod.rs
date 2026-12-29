@@ -10,6 +10,7 @@ mod graph;
 mod latex;
 mod layout;
 mod panels;
+mod pdf_tools;
 mod projects;
 mod tags;
 mod tools;
@@ -174,6 +175,7 @@ pub struct Workspace {
     focus: FocusHandle,
     close_requested: bool,
     dialogs: Dialogs,
+    pdf_tools: pdf_tools::PdfToolsState,
     image_lightbox: Option<(Entity<crate::image::ImageLightbox>, Subscription)>,
     table_lightbox: Option<(Entity<crate::markdown::TableLightbox>, Subscription)>,
     editor_zoom_hud: crate::ui::ZoomHud,
@@ -355,6 +357,12 @@ impl Workspace {
                             cx.stop_propagation();
                             return;
                         }
+                        if key == "escape" && app.pdf_tools.is_open() {
+                            app.pdf_tools.dismiss();
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
                         if key == "escape"
                             && app.database.is_fullscreen()
                             && !app.show_preferences
@@ -446,6 +454,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             close_requested: false,
             dialogs: Dialogs::default(),
+            pdf_tools: pdf_tools::PdfToolsState::default(),
             image_lightbox: None,
             table_lightbox: None,
             editor_zoom_hud: crate::ui::ZoomHud::default(),

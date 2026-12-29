@@ -504,3 +504,117 @@ pub fn img_load_failed(err: &dyn std::fmt::Display) -> String {
         Locale::En => format!("Failed to load image: {err}"),
     }
 }
+
+// PDF structural toolbox (src/workspace/pdf_tools.rs, file tree & tab bar menus)
+pub const PDF_TOOLS_MENU: BiText = BiText::new("PDF 工具", "PDF Tools");
+pub const PDF_TOOL_METADATA: BiText = BiText::new("文档属性与元数据…", "Document Properties & Metadata…");
+pub const PDF_TOOL_MERGE: BiText = BiText::new("合并 PDF…", "Merge PDFs…");
+pub const PDF_TOOL_SPLIT: BiText = BiText::new("拆分 / 抽取页面…", "Split / Extract Pages…");
+pub const PDF_TOOL_EDIT_PAGES: BiText = BiText::new("旋转 / 删页 / 重排…", "Rotate / Delete / Reorder Pages…");
+pub const PDF_TOOL_SECURITY: BiText = BiText::new("加密 / 解除密码另存…", "Encrypt / Decrypt Copy…");
+
+pub fn pdf_merge_selected(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("合并选中的 {count} 个 PDF…"),
+        Locale::En => format!("Merge {count} Selected PDFs…"),
+    }
+}
+
+pub const PDF_META_TITLE_FIELD: BiText = BiText::new("标题", "Title");
+pub const PDF_META_AUTHOR_FIELD: BiText = BiText::new("作者", "Author");
+pub const PDF_META_SUBJECT_FIELD: BiText = BiText::new("主题", "Subject");
+pub const PDF_META_KEYWORDS_FIELD: BiText = BiText::new("关键词", "Keywords");
+pub const PDF_OUTPUT_FILENAME: BiText = BiText::new("输出文件名（另存到同目录）", "Output Filename (saved in same folder)");
+pub const PDF_PASSWORD_OPEN: BiText = BiText::new("原文件密码", "Document Password");
+pub const PDF_PASSWORD_USER: BiText = BiText::new("打开密码（必填）", "Open Password (required)");
+pub const PDF_PASSWORD_OWNER: BiText = BiText::new("权限密码（可选，留空同打开密码）", "Owner Password (optional)");
+pub const PDF_UNLOCK_READ: BiText = BiText::new("解锁读取", "Unlock");
+pub const PDF_LOCKED_HINT: BiText = BiText::new(
+    "此 PDF 已加密，请输入密码后再读取或编辑。",
+    "This PDF is encrypted. Enter its password to inspect or process it.",
+);
+pub const PDF_SAVE_COPY: BiText = BiText::new("生成副本", "Save Copy");
+pub const PDF_RUNNING: BiText = BiText::new("处理中…", "Processing…");
+pub const PDF_ADD_FILES: BiText = BiText::new("添加 PDF…", "Add PDFs…");
+pub const PDF_MERGE_HINT: BiText = BiText::new(
+    "按从上到下的顺序合并为新 PDF，原文件不会被修改。",
+    "Files will be merged top-to-bottom into a new PDF. Source files are untouched.",
+);
+pub const PDF_SPLIT_TAB_EXTRACT: BiText = BiText::new("抽取指定页", "Extract");
+pub const PDF_SPLIT_TAB_EVERY: BiText = BiText::new("按页数拆分", "Every N Pages");
+pub const PDF_SPLIT_TAB_RANGES: BiText = BiText::new("按多段拆分", "By Ranges");
+pub const PDF_PAGE_RANGE_LABEL: BiText = BiText::new("页码范围", "Page Range");
+pub const PDF_PAGE_RANGE_PH: BiText = BiText::new("例如 1-3, 5, end-1-end, odd, even", "e.g. 1-3, 5, end-1-end, odd, even");
+pub const PDF_SPLIT_EVERY_LABEL: BiText = BiText::new("每份页数", "Pages per File");
+pub const PDF_SPLIT_RANGES_LABEL: BiText = BiText::new("多段范围（分号 ; 分隔）", "Ranges (separated by ;)");
+pub const PDF_SPLIT_RANGES_PH: BiText = BiText::new("例如 1-3; 4-6; 7-end", "e.g. 1-3; 4-6; 7-end");
+pub const PDF_EDIT_TAB_ROTATE: BiText = BiText::new("旋转页面", "Rotate");
+pub const PDF_EDIT_TAB_DELETE: BiText = BiText::new("删除页面", "Delete");
+pub const PDF_EDIT_TAB_REORDER: BiText = BiText::new("重排页面", "Reorder");
+pub const PDF_ROTATE_ANGLE_LABEL: BiText = BiText::new("旋转角度", "Rotation Angle");
+pub const PDF_ROTATE_RANGE_LABEL: BiText = BiText::new("作用页码（留空表示全部页面）", "Target Pages (blank = all pages)");
+pub const PDF_DELETE_RANGE_LABEL: BiText = BiText::new("要删除的页码", "Pages to Delete");
+pub const PDF_REORDER_RANGE_LABEL: BiText = BiText::new("新的页面顺序", "New Page Order");
+pub const PDF_REORDER_RANGE_PH: BiText = BiText::new("例如 3, 1, 2, 4-end 或 reverse", "e.g. 3, 1, 2, 4-end or reverse");
+pub const PDF_SEC_TAB_ENCRYPT: BiText = BiText::new("AES-256 加密另存", "Encrypt (AES-256)");
+pub const PDF_SEC_TAB_DECRYPT: BiText = BiText::new("解除密码另存", "Decrypt Copy");
+pub const PDF_SEC_ENCRYPT_HINT: BiText = BiText::new(
+    "使用 PDF 2.0 AES-256 加密生成新副本，原文件保持不变。",
+    "Creates an AES-256 encrypted copy. Original file remains untouched.",
+);
+pub const PDF_SEC_DECRYPT_HINT: BiText = BiText::new(
+    "输入密码解除加密并生成无密码副本，原文件保持不变。",
+    "Creates an unencrypted copy using the supplied password. Original file remains untouched.",
+);
+pub const PDF_ENCRYPTED_BADGE: BiText = BiText::new("已加密", "Encrypted");
+pub const PDF_UNENCRYPTED_BADGE: BiText = BiText::new("未加密", "Unencrypted");
+
+pub fn pdf_saved_single(name: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已生成 PDF：{name}"),
+        Locale::En => format!("Saved PDF: {name}"),
+    }
+}
+
+pub fn pdf_saved_multiple(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已拆分生成 {count} 个 PDF 文件"),
+        Locale::En => format!("Created {count} split PDF files"),
+    }
+}
+
+pub fn pdf_info_summary(pages: usize, size_text: &str, version: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("{pages} 页 · {size_text} · PDF {version}"),
+        Locale::En => format!("{pages} pages · {size_text} · PDF {version}"),
+    }
+}
+
+pub fn pdf_range_preview_extract(selected: usize, total: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("共 {total} 页 · 将抽取 {selected} 页"),
+        Locale::En => format!("{total} pages total · {selected} will be extracted"),
+    }
+}
+
+pub fn pdf_range_preview_delete(removed: usize, total: usize) -> String {
+    let kept = total.saturating_sub(removed);
+    match locale() {
+        Locale::ZhCn => format!("共 {total} 页 · 删除 {removed} 页，保留 {kept} 页"),
+        Locale::En => format!("{total} pages total · remove {removed}, keep {kept}"),
+    }
+}
+
+pub fn pdf_range_preview_reorder(output: usize, total: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("原 {total} 页 · 输出 {output} 页"),
+        Locale::En => format!("{total} source pages · {output} output pages"),
+    }
+}
+
+pub fn pdf_split_every_preview(parts: usize, total: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("共 {total} 页 · 将拆分为 {parts} 份 PDF"),
+        Locale::En => format!("{total} pages total · will create {parts} PDF files"),
+    }
+}

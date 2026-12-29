@@ -2743,6 +2743,8 @@ dependencies = [
  "hayro",
  "kurbo 0.13.1",
  "log",
+ "pdfc-core",
+ "pdfc-ops",
 ]
 
 [[package]]
@@ -7319,6 +7321,38 @@ dependencies = [
  "itoa",
  "memchr",
  "ryu",
+]
+
+[[package]]
+name = "pdfc-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76006fa645870988e8c491b909e41dfe59dcd925aa1c78c9b76f1ba16afb6793"
+dependencies = [
+ "pdfc-crypto",
+ "pdfc-flate",
+]
+
+[[package]]
+name = "pdfc-crypto"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "745352645d4bf638d02a0e3f31903fe2b0570a1f1f878fa3dcdb9984ae85e6c9"
+
+[[package]]
+name = "pdfc-flate"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4bef9b65f2b2134ac74021911bab1c1f91473ecd4892afa20fd7e1ed34593dc"
+
+[[package]]
+name = "pdfc-ops"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2744e97f38f1fe61e9367eb37a4c3eb10fc35163d31bef884ef33beda2dbb12a"
+dependencies = [
+ "pdfc-core",
+ "pdfc-flate",
 ]
 
 [[package]]
