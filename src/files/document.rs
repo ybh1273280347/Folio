@@ -14,6 +14,15 @@ pub struct DiskDocument {
 }
 
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CANVAS_BYTES: u64 = 32 * 1024 * 1024;
+
+fn document_limit(path: &Path) -> u64 {
+    if super::kind::document_kind(path) == Some(super::FileKind::Canvas) {
+        MAX_CANVAS_BYTES
+    } else {
+        MAX_TEXT_DOCUMENT_BYTES
+    }
+}
 
 /// The lowercase SHA-256 used by persisted fingerprints and document version checks.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -30,11 +39,11 @@ pub fn read_document(root: &Path, relative: &str) -> io::Result<DiskDocument> {
     read_document_at(&project_path(root, relative)?)
 }
 
-fn validate_text_size(len: u64) -> io::Result<()> {
-    if len > MAX_TEXT_DOCUMENT_BYTES {
+fn validate_text_size(len: u64, limit: u64) -> io::Result<()> {
+    if len > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            crate::i18n::workspace::err_file_too_large(MAX_TEXT_DOCUMENT_BYTES / (1024 * 1024)),
+            crate::i18n::workspace::err_file_too_large(limit / (1024 * 1024)),
         ));
     }
     Ok(())
@@ -75,10 +84,11 @@ pub(crate) fn line_byte_range(text: &str, line: usize) -> Option<std::ops::Range
 pub fn read_document_at(path: &Path) -> io::Result<DiskDocument> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    validate_text_size(len)?;
+    let limit = document_limit(path);
+    validate_text_size(len, limit)?;
     let mut bytes = Vec::with_capacity(len as usize);
-    file.take(MAX_TEXT_DOCUMENT_BYTES + 1).read_to_end(&mut bytes)?;
-    validate_text_size(bytes.len() as u64)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    validate_text_size(bytes.len() as u64, limit)?;
     reject_binary_text(&bytes)?;
     let text = String::from_utf8(bytes).map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData,
@@ -108,7 +118,7 @@ pub fn save_document_at(
         return Ok(Err(current));
     }
     // Keep every successfully saved document readable through the same entry point.
-    validate_text_size(text.len() as u64)?;
+    validate_text_size(text.len() as u64, document_limit(path))?;
     reject_binary_text(text.as_bytes())?;
     fs::write(path, text.as_bytes())?;
     Ok(Ok(DiskDocument {
@@ -144,6 +154,19 @@ mod tests {
                 .text,
             "draft"
         );
+    }
+
+    #[test]
+    fn large_canvas_saves_and_reopens_without_raising_plain_text_limit() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("board.CANVAS");
+        fs::write(&path, "{}").unwrap();
+        let text = format!("{{}}{}", " ".repeat(MAX_TEXT_DOCUMENT_BYTES as usize));
+        let saved = save_document_at(&path, &text, &sha256_hex(b"{}")).unwrap().unwrap();
+        assert_eq!(read_document_at(&path).unwrap(), saved);
+        let plain = path.with_extension("txt");
+        fs::rename(&path, &plain).unwrap();
+        assert_eq!(read_document_at(&plain).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
