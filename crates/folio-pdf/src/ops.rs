@@ -199,7 +199,7 @@ pub fn update_metadata(
     metadata::set_info(&mut document, "Subject", clean_opt(&patch.subject));
     metadata::set_info(&mut document, "Keywords", clean_opt(&patch.keywords));
     let xmp = metadata::xmp_from_info(&document);
-    let _ = metadata::set_xmp(&mut document, &xmp);
+    metadata::set_xmp(&mut document, &xmp).map_err(map_ops_error)?;
     Ok(doc::save(&document))
 }
 

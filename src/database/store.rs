@@ -611,19 +611,56 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
     Some(map)
 }
 
-/// Apply all changes for one non-Markdown document in one transaction.
+/// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
+/// and restore the original revision if COMMIT fails.
 pub(crate) fn set_non_md_properties(
     db_path: &Path,
     path: &str,
+    full: &Path,
     changes: &[(&str, CellValue)],
 ) -> Result<(), String> {
+    use folio_pdf::ops;
+
+    // The tools apply removals before assignments. Only persist the final value per key.
+    let changes: BTreeMap<_, _> = changes.iter().map(|(key, value)| (*key, value)).collect();
+    let pdf = files::is_pdf(full) && changes.keys().any(|key| ops::is_standard_metadata_key(key));
+    let revision = if pdf {
+        let bytes = fs::read(full).map_err(|e| format!("读取 PDF 失败：{e}"))?;
+        let locked = "加密 PDF 无法在数据库中直接修改元数据，请使用「PDF 工具」另存副本";
+        let info = ops::inspect_info(&bytes, None).map_err(|err| match err {
+            ops::OpsFailure::Locked => locked.to_owned(),
+            other => other.to_string(),
+        })?;
+        if info.encrypted {
+            return Err(locked.to_owned());
+        }
+        let mut next = info.metadata.clone();
+        for (&key, value) in &changes {
+            let field = match key {
+                "title" => &mut next.title,
+                "author" => &mut next.author,
+                "subject" => &mut next.subject,
+                "keywords" => &mut next.keywords,
+                _ => continue,
+            };
+            *field = value.as_plain_text().trim().to_owned();
+        }
+        let updated = (next != info.metadata)
+            .then(|| ops::update_metadata(&bytes, None, &next))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Some((bytes, updated))
+    } else {
+        None
+    };
+
     with_db(db_path, true, |conn| {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let now = now_ms();
         for (key, value) in changes {
-            if value.is_empty() {
+            if value.is_empty() || (pdf && ops::is_standard_metadata_key(key)) {
                 tx.execute(
                     "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
                     params![path, key],
@@ -636,10 +673,29 @@ pub(crate) fn set_non_md_properties(
                      VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(path, prop_key) DO UPDATE SET
                        value_json = excluded.value_json,
-                       updated_at = excluded.updated_at",
+                       updated_at = excluded.updated_at
+                     WHERE document_custom_properties.value_json <> excluded.value_json",
                     params![path, key, json, now],
                 )
                 .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some((original, updated)) = revision {
+            if let Some(updated) = updated {
+                tx.execute("DELETE FROM document_properties_cache WHERE path = ?1", [path])
+                    .map_err(|e| e.to_string())?;
+                files::replace_pdf(full, &original, &updated)
+                    .map_err(|e| format!("写回 PDF 元数据失败：{e}"))?;
+                if let Err(commit) = tx.commit() {
+                    files::replace_pdf(full, &updated, &original).map_err(|restore| {
+                        format!("数据库提交失败：{commit}，恢复 PDF 失败：{restore}")
+                    })?;
+                    return Err(commit.to_string());
+                }
+                return Ok(());
+            }
+            if fs::read(full).map_err(|e| e.to_string())? != original {
+                return Err("PDF 已被修改，请刷新后重试".to_owned());
             }
         }
         tx.commit().map_err(|e| e.to_string())
@@ -876,7 +932,7 @@ mod tests {
         fs::write(root.join("papers/b.pdf"), b"%PDF-1.4").unwrap();
 
         let db = project_metadata_path(root);
-        set_non_md_properties(&db, "papers/b.pdf", &[
+        set_non_md_properties(&db, "papers/b.pdf", &root.join("papers/b.pdf"), &[
             ("status", CellValue::Text("待读".into())),
             ("year", CellValue::Number(2025.0)),
         ]).unwrap();
@@ -979,12 +1035,12 @@ mod tests {
         let replacement = CellValue::Text("replacement".into());
         let files = [ProjectFile { path: "note.pdf".into(), kind: FileKind::Pdf }];
         let tags = TagSnapshot::default();
-        set_non_md_properties(&db, "note.pdf", &[("status", original.clone())]).unwrap();
+        set_non_md_properties(&db, "note.pdf", &root.join("note.pdf"), &[("status", original.clone())]).unwrap();
         trash_properties(&db, "note.pdf", "first").unwrap();
         let rows = scan_workspace(root, &db, &files, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows[0].properties.get("status"), None);
 
-        set_non_md_properties(&db, "note.pdf", &[("status", replacement.clone())]).unwrap();
+        set_non_md_properties(&db, "note.pdf", &root.join("note.pdf"), &[("status", replacement.clone())]).unwrap();
         restore_trashed_properties(&db, "first", "note-restored.pdf").unwrap();
         trash_properties(&db, "note-restored.pdf", "second").unwrap();
         purge_trashed_properties(&db, "first").unwrap();
@@ -1108,15 +1164,12 @@ mod tests {
 
         // Custom non-standard columns persist in SQLite alongside PDF `/Info` metadata,
         // while stale custom rows for standard PDF metadata keys never shadow the PDF file.
-        set_non_md_properties(
-            &db,
-            "paper.pdf",
-            &[
-                ("status", CellValue::Text("精读".into())),
-                ("author", CellValue::Text("不应覆盖PDF本体".into())),
-            ],
-        )
-        .unwrap();
+        Connection::open(&db).unwrap().execute(
+            "INSERT INTO document_custom_properties VALUES ('paper.pdf', 'author', ?1, 0)",
+            [serde_json::to_string(&CellValue::Text("旧作者".into())).unwrap()],
+        ).unwrap();
+        let full = root.join("paper.pdf");
+        set_non_md_properties(&db, "paper.pdf", &full, &[("status", CellValue::Text("精读".into()))]).unwrap();
         let single = scan_single_file(root, &db, &files[0], None, &tags, Some(0)).unwrap();
         assert_eq!(
             single.properties.get("title"),
@@ -1130,5 +1183,53 @@ mod tests {
             single.properties.get("status"),
             Some(&CellValue::Text("精读".into()))
         );
+
+        let changes = [
+            ("author", CellValue::Empty),
+            ("author", CellValue::Text(" 李四 ".into())),
+            ("status", CellValue::Empty),
+            ("status", CellValue::Text("已读".into())),
+        ];
+        set_non_md_properties(&db, "paper.pdf", &full, &changes).unwrap();
+        let edited = scan_single_file(root, &db, &files[0], None, &tags, Some(0)).unwrap();
+        assert_eq!(edited.properties["author"], CellValue::Text("李四".into()));
+        assert_eq!(edited.properties["status"], CellValue::Text("已读".into()));
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "UPDATE document_custom_properties SET updated_at = 42;
+             CREATE TRIGGER reject_replay BEFORE UPDATE ON document_custom_properties
+             BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;",
+        ).unwrap();
+        fs::File::options().write(true).open(&full).unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(3600)).unwrap();
+        let stamp = file_stamp(&full);
+        set_non_md_properties(&db, "paper.pdf", &full, &changes).unwrap();
+        assert_eq!(file_stamp(&full), stamp);
+        assert_eq!(conn.query_row("SELECT sum(updated_at) FROM document_custom_properties", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+    }
+
+    #[test]
+    fn failed_pdf_commit_restores_file_and_custom_properties() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = project_metadata_path(dir.path());
+        let full = dir.path().join("paper.pdf");
+        let original = include_bytes!("../../tests/fixtures/annotations.pdf");
+        fs::write(&full, original).unwrap();
+        set_non_md_properties(&db, "paper.pdf", &full, &[("status", CellValue::Text("待读".into()))]).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        // Force failure at COMMIT, after the file replacement, not at statement execution.
+        conn.execute_batch(
+            "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER fail_commit AFTER DELETE ON document_custom_properties
+             BEGIN INSERT INTO child VALUES (1); END;",
+        ).unwrap();
+        let err = set_non_md_properties(&db, "paper.pdf", &full, &[
+            ("author", CellValue::Text("新作者".into())),
+            ("status", CellValue::Empty),
+        ]).unwrap_err();
+        assert!(err.contains("FOREIGN KEY"), "{err}");
+        assert_eq!(fs::read(full).unwrap(), original.as_slice());
+        assert_eq!(conn.query_row("SELECT prop_key FROM document_custom_properties", [], |r| r.get::<_, String>(0)).unwrap(), "status");
     }
 }

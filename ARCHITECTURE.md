@@ -94,7 +94,7 @@ flowchart LR
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
 | 视图与属性定义 | `.base` 视图定义以纯文本 JSON 保存于原路径，打开时走 `DocumentBuffer`。项目类型和选项以 `project_property_schemas` 为准。[Workspace](src/workspace/database.rs) 只从已有 `.base` 补入项目表中缺少的定义。 |
 | Markdown 属性与草稿 | 属性值来自正文 YAML。打开文档的写入走共享草稿，冲突或删除时拒绝数据库写回。关闭文档按磁盘版本保存。[扫描](src/database/store.rs) 优先读取有效草稿，只把磁盘解析结果写入 `document_properties_cache`。标签操作合并到 Markdown，正文中的 tags 经 [标签同步](src/workspace/tags/actions.rs) 更新 SQLite 分配。 |
-| 非 Markdown 属性与路径 | PDF、Canvas 等的属性值由 `document_custom_properties` 维护，项目与独立文件使用各自的元数据库。改名或移动由文档生命周期调用存储事务迁移路径。回收时属性与条目 ID 关联，恢复时迁回目标路径，彻底删除时清理该条目。 |
+| 非 Markdown 属性与路径 | PDF 的 `title`、`author`、`subject`、`keywords` 以文件内的 `/Info` 为准，扫描结果可缓存。其余自定义属性由 `document_custom_properties` 维护，项目与独立文件使用各自的元数据库。混合更新由 [store](src/database/store.rs) 在同一写事务内清理旧键、更新自定义属性和失效缓存，替换 PDF 后提交，提交失败按版本恢复原文件。改名或移动由文档生命周期调用存储事务迁移路径。回收时属性与条目 ID 关联，恢复时迁回目标路径，彻底删除时清理该条目。 |
 | 元数据库与知识索引 | [storage](src/storage.rs) 定义项目与独立文件的元数据库位置，表结构由各功能模块维护。[项目索引模块](src/rag/project_index.rs) 将 PDF OCR 提醒的忽略记录保存在项目元数据库。[RagStore](crates/folio-rag/src/store.rs) 定义另一个可重建的 `.folio/rag.sqlite3`，供知识库、AI 查询和回收站共用。 |
 | AI 会话 | Pi JSONL 保存对话和会话名称。Folio 的 `ai-tabs.json` 与 `ai-session-metadata.json` 保存标签、置顶和标题来源等应用状态。面板切换只改变交互视图，运行中任务仍由原会话承接。 |
 | 构建产物、预览和缓存 | 成功的编译或导出发布 PDF，前台预览跟随成功结果。失败时保留上一份有效预览。PDF 页图、图表光栅图、导出布局和文件树索引可从源内容重建。 |

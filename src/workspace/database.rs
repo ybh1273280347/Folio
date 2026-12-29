@@ -890,54 +890,7 @@ impl Workspace {
             if !full.is_file() {
                 return Err(crate::i18n::workspace::err_file_not_found(&full));
             }
-            if files::is_pdf(&full) {
-                let mut pdf_meta_changes: Vec<(&str, String)> = Vec::new();
-                let mut custom_changes: Vec<(&str, CellValue)> = Vec::new();
-                for (key, value) in changes {
-                    if folio_pdf::ops::is_standard_metadata_key(key) {
-                        pdf_meta_changes.push((*key, value.as_plain_text()));
-                    } else {
-                        custom_changes.push((*key, value.clone()));
-                    }
-                }
-                if !pdf_meta_changes.is_empty() {
-                    let bytes = fs::read(&full).map_err(|e| format!("读取 PDF 失败：{e}"))?;
-                    let info = folio_pdf::ops::inspect_info(&bytes, None).map_err(|err| match err {
-                        folio_pdf::ops::OpsFailure::Locked => {
-                            "加密 PDF 无法在数据库中直接修改元数据，请使用「PDF 工具」另存副本".to_owned()
-                        }
-                        other => other.to_string(),
-                    })?;
-                    if info.encrypted {
-                        return Err("加密 PDF 无法在数据库中直接修改元数据，请使用「PDF 工具」另存副本".to_owned());
-                    }
-                    let mut next = info.metadata;
-                    for (key, text) in &pdf_meta_changes {
-                        match *key {
-                            "title" => next.title = text.clone(),
-                            "author" => next.author = text.clone(),
-                            "subject" => next.subject = text.clone(),
-                            "keywords" => next.keywords = text.clone(),
-                            _ => {}
-                        }
-                    }
-                    let updated = folio_pdf::ops::update_metadata(&bytes, None, &next)
-                        .map_err(|e| e.to_string())?;
-                    crate::workspace::pdf_tools::write_pdf_atomic(&full, &updated)
-                        .map_err(|e| format!("写回 PDF 元数据失败：{e}"))?;
-                    // Clear any legacy custom-property shadow entries for these standard PDF keys.
-                    let clears: Vec<(&str, CellValue)> = pdf_meta_changes
-                        .iter()
-                        .map(|(k, _)| (*k, CellValue::Empty))
-                        .collect();
-                    let _ = store::set_non_md_properties(&db_path, &rel_path, &clears);
-                }
-                if !custom_changes.is_empty() {
-                    store::set_non_md_properties(&db_path, &rel_path, &custom_changes)?;
-                }
-            } else {
-                store::set_non_md_properties(&db_path, &rel_path, changes)?;
-            }
+            store::set_non_md_properties(&db_path, &rel_path, &full, changes)?;
             self.documents.keep_document(&rel_path);
         }
 
@@ -1072,7 +1025,7 @@ impl Workspace {
             let changes: Vec<_> = properties.iter()
                 .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))
                 .collect();
-            store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &changes)
+            store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &full, &changes)
                 .map_err(io::Error::other)?;
         }
         if open_in_reading_pane {

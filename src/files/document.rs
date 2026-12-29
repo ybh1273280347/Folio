@@ -16,6 +16,19 @@ pub struct DiskDocument {
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CANVAS_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Serialize the final revision check and replacement across the PDF toolbox and database.
+pub(crate) fn replace_pdf(path: &Path, expected: &[u8], next: &[u8]) -> io::Result<()> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("PDF directory"))?;
+    io::Write::write_all(&mut staged, next)?;
+    let _guard = WRITER.lock().unwrap();
+    if fs::read(path)? != expected {
+        return Err(io::Error::other("PDF 已被修改，请刷新后重试"));
+    }
+    staged.persist(path)?;
+    Ok(())
+}
+
 fn document_limit(path: &Path) -> u64 {
     if super::kind::document_kind(path) == Some(super::FileKind::Canvas) {
         MAX_CANVAS_BYTES

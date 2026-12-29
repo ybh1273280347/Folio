@@ -157,7 +157,7 @@ pub(super) fn unique_pdf_output_path(dir: &Path, raw_name: &str, fallback_stem: 
     Err("无法生成唯一输出文件名".to_owned())
 }
 
-pub(super) fn write_pdf_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("无效输出目录"))?;
     fs::create_dir_all(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
@@ -166,9 +166,6 @@ pub(super) fn write_pdf_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_pdf_atomic(path, bytes)
-}
 
 impl Workspace {
     pub(super) fn open_pdf_tool(
@@ -638,7 +635,12 @@ impl Workspace {
                     let bytes = fs::read(&source).map_err(|e| format!("读取文件失败：{e}"))?;
                     let out = ops::update_metadata(&bytes, pw.as_deref(), &patch)
                         .map_err(|e| e.to_string())?;
-                    write_atomic(&dest, &out).map_err(|e| format!("保存失败：{e}"))?;
+                    if in_place {
+                        crate::files::replace_pdf(&source, &bytes, &out)
+                    } else {
+                        write_atomic(&dest, &out)
+                    }
+                    .map_err(|e| format!("保存失败：{e}"))?;
                     Ok(vec![dest])
                 }
                 Job::Merge { files, dest } => {
