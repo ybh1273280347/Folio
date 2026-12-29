@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
+    io::{self, BufRead, BufReader},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -89,6 +90,95 @@ fn properties_from_markdown_text(text: &str) -> BTreeMap<String, CellValue> {
     map
 }
 
+/// Reads only the leading YAML Frontmatter block of a Markdown file, avoiding
+/// reading megabytes of body text when scanning workspaces cold.
+fn read_markdown_frontmatter_prefix(full_path: &Path) -> io::Result<Option<String>> {
+    let file = fs::File::open(full_path)?;
+    let mut reader = BufReader::with_capacity(4096, file);
+    let peek = reader.fill_buf()?;
+    let after_bom = peek.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(peek);
+    if !after_bom.starts_with(b"---") {
+        return Ok(None);
+    }
+
+    let mut buf = String::new();
+    if reader.read_line(&mut buf)? == 0 {
+        return Ok(None);
+    }
+    let first_line = buf
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&buf)
+        .strip_suffix("\r\n")
+        .or_else(|| {
+            buf.strip_prefix('\u{feff}')
+                .unwrap_or(&buf)
+                .strip_suffix('\n')
+        })
+        .unwrap_or(buf.strip_prefix('\u{feff}').unwrap_or(&buf))
+        .trim_end_matches([' ', '\t']);
+    if first_line != "---" {
+        return Ok(None);
+    }
+
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        buf.push_str(&line);
+        let trimmed = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(&line)
+            .trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
+            return Ok(Some(buf));
+        }
+    }
+}
+
+fn load_single_backlink_count(conn: &Connection, rel: &str) -> usize {
+    let mut total = 0usize;
+    let norm = normalize_path_key(rel);
+    if metadata_has_table(conn, "markdown_links").unwrap_or(false)
+        && let Ok(mut stmt) = conn.prepare(
+            "SELECT target_path, COUNT(*) FROM markdown_links
+             WHERE trash_id = '' AND source_path != target_path
+               AND lower(replace(target_path, '\\', '/')) = ?1
+             GROUP BY target_path",
+        )
+        && let Ok(rows) = stmt.query_map([&norm], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+    {
+        for (target, count) in rows.flatten() {
+            if normalize_path_key(&target) == norm {
+                total += count.max(0) as usize;
+            }
+        }
+    }
+    if metadata_has_table(conn, "canvas_links").unwrap_or(false)
+        && let Ok(mut stmt) = conn.prepare(
+            "SELECT target_path, COUNT(*) FROM canvas_links
+             WHERE trash_id = '' AND canvas_path != target_path
+               AND lower(replace(target_path, '\\', '/')) = ?1
+             GROUP BY target_path",
+        )
+        && let Ok(rows) = stmt.query_map([&norm], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+    {
+        for (target, count) in rows.flatten() {
+            if normalize_path_key(&target) == norm {
+                total += count.max(0) as usize;
+            }
+        }
+    }
+    total
+}
+
 fn normalize_path_key(path: &str) -> String {
     let slash = path.replace('\\', "/");
     if cfg!(windows) {
@@ -133,11 +223,11 @@ fn load_backlink_counts(conn: &Connection) -> HashMap<String, usize> {
 
 /// Scan workspace files, reusing cached Frontmatter parses when mtime/size matches,
 /// reading live drafts for open Markdown editors, and merging non-Markdown custom properties.
-pub(crate) fn scan_workspace(
+pub(crate) fn scan_workspace<S: AsRef<str>>(
     root: &Path,
     db_path: &Path,
     files: &[ProjectFile],
-    live_drafts: &BTreeMap<String, &str>,
+    live_drafts: &BTreeMap<String, S>,
     tags: &TagSnapshot,
 ) -> Result<Vec<DocumentRow>, String> {
     let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
@@ -215,14 +305,17 @@ pub(crate) fn scan_workspace(
         let properties = if file.kind == FileKind::Markdown {
             let cached = cached_md.remove(&rel);
             if let Some(draft_text) = live_drafts.get(&rel) {
-                properties_from_markdown_text(draft_text)
+                properties_from_markdown_text(draft_text.as_ref())
             } else if let Some((c_mtime, c_size, json)) = cached
                 && (c_mtime, c_size) == (mtime_ns, file_size)
                 && let Ok(props) = serde_json::from_str(&json)
             {
                 props
-            } else if let Ok(text) = fs::read_to_string(&full) {
-                let parsed = properties_from_markdown_text(&text);
+            } else if let Ok(prefix) = read_markdown_frontmatter_prefix(&full) {
+                let parsed = prefix
+                    .as_deref()
+                    .map(properties_from_markdown_text)
+                    .unwrap_or_default();
                 let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
                 cache_updates.push((rel.clone(), mtime_ns, file_size, json));
                 parsed
@@ -291,6 +384,119 @@ pub(crate) fn scan_workspace(
     }
 
     Ok(rows)
+}
+
+/// Incrementally refresh a single document row without statting or reading the rest of the workspace.
+pub(crate) fn scan_single_file(
+    root: &Path,
+    db_path: &Path,
+    file: &ProjectFile,
+    live_draft: Option<&str>,
+    tags: &TagSnapshot,
+    existing_backlinks: Option<usize>,
+) -> Result<DocumentRow, String> {
+    let rel = file.path.replace('\\', "/");
+    let full = root.join(&rel);
+    let (mtime_ns, file_size) = file_stamp(&full);
+
+    let (properties, backlinks) = if file.kind == FileKind::Markdown && let Some(draft) = live_draft {
+        let props = properties_from_markdown_text(draft);
+        let backlinks = match existing_backlinks {
+            Some(b) => b,
+            None => open_metadata_index(db_path, false)?
+                .map_or(0, |conn| load_single_backlink_count(&conn, &rel)),
+        };
+        (props, backlinks)
+    } else {
+        let conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
+        ensure_tables(&conn)?;
+        let props = if file.kind == FileKind::Markdown {
+            let cached: Option<(i64, i64, String)> = conn
+                .query_row(
+                    "SELECT mtime_ms, file_size, props_json FROM document_properties_cache WHERE path = ?1",
+                    params![&rel],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((c_mtime, c_size, json)) = cached
+                && (c_mtime, c_size) == (mtime_ns, file_size)
+                && let Ok(parsed) = serde_json::from_str(&json)
+            {
+                parsed
+            } else if let Ok(prefix) = read_markdown_frontmatter_prefix(&full) {
+                let parsed = prefix
+                    .as_deref()
+                    .map(properties_from_markdown_text)
+                    .unwrap_or_default();
+                let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                conn.execute(
+                    "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(path) DO UPDATE SET
+                       mtime_ms = excluded.mtime_ms,
+                       file_size = excluded.file_size,
+                       props_json = excluded.props_json",
+                    params![&rel, mtime_ns, file_size, json],
+                )
+                .map_err(|e| e.to_string())?;
+                parsed
+            } else {
+                BTreeMap::new()
+            }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT prop_key, value_json FROM document_custom_properties WHERE path = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![&rel], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut map = BTreeMap::new();
+            for item in rows {
+                let (prop_key, value_json) = item.map_err(|e| e.to_string())?;
+                if value_json == r#"{"type":"number","value":null}"# {
+                    continue;
+                }
+                let val: CellValue = serde_json::from_str(&value_json)
+                    .map_err(|e| format!("{rel} / {prop_key}: {e}"))?;
+                if !val.is_empty() {
+                    map.insert(prop_key, val);
+                }
+            }
+            map
+        };
+        let backlinks = existing_backlinks.unwrap_or_else(|| load_single_backlink_count(&conn, &rel));
+        (props, backlinks)
+    };
+
+    let row_tags: Vec<String> = tags
+        .assigned
+        .get(&file.path)
+        .or_else(|| tags.assigned.get(&rel))
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| {
+                    tags.tags
+                        .iter()
+                        .find(|t| t.id == *id)
+                        .map(|t| t.name.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(DocumentRow {
+        title: title_from_rel_path(&rel),
+        folder: folder_from_rel_path(&rel),
+        kind: file.kind,
+        modified_ms: mtime_ns / 1_000_000,
+        tags: row_tags,
+        backlinks,
+        properties,
+        path: file.path.clone(),
+    })
 }
 
 /// Apply all changes for one non-Markdown document in one transaction.
@@ -581,7 +787,7 @@ mod tests {
         tags.assigned
             .insert("papers/a.md".into(), vec!["t1".into()]);
 
-        let rows = scan_workspace(root, &db, &files, &BTreeMap::new(), &tags).unwrap();
+        let rows = scan_workspace(root, &db, &files, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows.len(), 2);
         let row_a = rows.iter().find(|r| r.path == "papers/a.md").unwrap();
         assert_eq!(
@@ -627,7 +833,7 @@ mod tests {
             kind: FileKind::Pdf,
         }];
         let moved_rows =
-            scan_workspace(root, &db, &moved_files, &BTreeMap::new(), &tags).unwrap();
+            scan_workspace(root, &db, &moved_files, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(
             moved_rows[0].properties.get("status"),
             Some(&CellValue::Text("待读".into()))
@@ -662,7 +868,7 @@ mod tests {
         let tags = TagSnapshot::default();
         set_non_md_properties(&db, "note.pdf", &[("status", original.clone())]).unwrap();
         trash_properties(&db, "note.pdf", "first").unwrap();
-        let rows = scan_workspace(root, &db, &files, &BTreeMap::new(), &tags).unwrap();
+        let rows = scan_workspace(root, &db, &files, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows[0].properties.get("status"), None);
 
         set_non_md_properties(&db, "note.pdf", &[("status", replacement.clone())]).unwrap();
@@ -671,15 +877,59 @@ mod tests {
         purge_trashed_properties(&db, "first").unwrap();
         restore_trashed_properties(&db, "second", "note-restored.pdf").unwrap();
         let restored = [files[0].clone(), ProjectFile { path: "note-restored.pdf".into(), kind: FileKind::Pdf }];
-        let rows = scan_workspace(root, &db, &restored, &BTreeMap::new(), &tags).unwrap();
+        let rows = scan_workspace(root, &db, &restored, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows[0].properties.get("status"), Some(&replacement));
         assert_eq!(rows[1].properties.get("status"), Some(&original));
 
         trash_properties(&db, "note-restored.pdf", "third").unwrap();
         purge_trashed_properties(&db, "third").unwrap();
         restore_trashed_properties(&db, "third", "note-restored.pdf").unwrap();
-        let rows = scan_workspace(root, &db, &restored, &BTreeMap::new(), &tags).unwrap();
+        let rows = scan_workspace(root, &db, &restored, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows[0].properties.get("status"), Some(&replacement));
         assert_eq!(rows[1].properties.get("status"), None);
+    }
+
+    #[test]
+    fn prefix_reader_skips_plain_body_and_handles_bom_and_single_file_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plain = root.join("plain.md");
+        fs::write(&plain, "# No frontmatter\n\n---\nNot yaml\n---\n").unwrap();
+        assert_eq!(read_markdown_frontmatter_prefix(&plain).unwrap(), None);
+
+        let bom_md = root.join("bom.md");
+        let body = "Body text.\n".repeat(500);
+        fs::write(
+            &bom_md,
+            format!("\u{feff}---\r\nstatus: 已读\r\nrating: 5\r\n---\r\n{body}"),
+        )
+        .unwrap();
+        let prefix = read_markdown_frontmatter_prefix(&bom_md).unwrap().unwrap();
+        assert!(prefix.len() < 128, "prefix reader must stop at closing fence");
+        let parsed = properties_from_markdown_text(&prefix);
+        assert_eq!(parsed.get("status"), Some(&CellValue::Text("已读".into())));
+
+        let db = project_metadata_path(root);
+        let file = ProjectFile {
+            path: "bom.md".into(),
+            kind: FileKind::Markdown,
+        };
+        let row = scan_single_file(root, &db, &file, None, &TagSnapshot::default(), Some(3)).unwrap();
+        assert_eq!(row.properties.get("status"), Some(&CellValue::Text("已读".into())));
+        assert_eq!(row.backlinks, 3);
+
+        let draft_row = scan_single_file(
+            root,
+            &db,
+            &file,
+            Some("---\nstatus: 精读中\n---\n"),
+            &TagSnapshot::default(),
+            Some(3),
+        )
+        .unwrap();
+        assert_eq!(
+            draft_row.properties.get("status"),
+            Some(&CellValue::Text("精读中".into()))
+        );
     }
 }

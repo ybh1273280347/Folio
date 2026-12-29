@@ -20,6 +20,24 @@ use crate::{
 
 impl Render for DatabasePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Evict anchors from cells scrolled offscreen >= 2 frames ago while keeping the
+        // immediately preceding painted frame intact for render-phase reads.
+        self.anchor_gen = self.anchor_gen.wrapping_add(1);
+        let min_keep = self.anchor_gen.saturating_sub(2);
+        {
+            let mut seen = self.anchor_seen.borrow_mut();
+            if seen.len() > 96 {
+                let mut anchors = self.anchors.borrow_mut();
+                seen.retain(|k, &mut gen_seen| {
+                    if gen_seen >= min_keep {
+                        true
+                    } else {
+                        anchors.remove(k);
+                        false
+                    }
+                });
+            }
+        }
         if !cx.has_active_drag() {
             self.dragging_rows.store(false, Ordering::Relaxed);
         }
@@ -475,11 +493,7 @@ impl Render for DatabasePane {
         let table_content = self.render_table_view(window, cx);
         let find_bar = self.render_floating_find_bar(db_type, cx);
         let batch_bar = (!self.selected_rows.is_empty()).then(|| {
-            let selected_paths = self.selected_paths_in_order();
-            let count = selected_paths.len();
-            let move_paths = selected_paths.clone();
-            let tag_paths = selected_paths.clone();
-            let delete_paths = selected_paths;
+            let count = self.selected_rows.len();
             let dark = palette.is_dark();
             let danger = gpui_kit::rgb(palette.danger);
             let hover_bg = gpui_kit::rgb(palette.hover);
@@ -581,8 +595,9 @@ impl Render for DatabasePane {
                                 .child(i18n_db::BTN_BATCH_MOVE.get())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
+                                    let paths = this.selected_paths_in_order();
                                     this.open_folder_editor(
-                                        move_paths.clone(),
+                                        paths,
                                         "db-batch-move",
                                         true,
                                         window,
@@ -592,8 +607,15 @@ impl Render for DatabasePane {
                                 .on_drop(cx.listener(
                                     move |this, dragged: &DatabaseRowDrag, window, cx| {
                                         this.dragging_rows.store(false, Ordering::Relaxed);
+                                        let paths = if dragged.use_selection
+                                            && !this.selected_rows.is_empty()
+                                        {
+                                            this.selected_paths_in_order()
+                                        } else {
+                                            vec![dragged.anchor_path.clone()]
+                                        };
                                         this.open_folder_editor(
-                                            dragged.paths.clone(),
+                                            paths,
                                             "db-batch-move",
                                             true,
                                             window,
@@ -628,8 +650,9 @@ impl Render for DatabasePane {
                                 .child(i18n_db::BTN_BATCH_TAGS.get())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
+                                    let paths = this.selected_paths_in_order();
                                     this.open_tags_editor(
-                                        tag_paths.clone(),
+                                        paths,
                                         "db-batch-tags",
                                         true,
                                         window,
@@ -677,18 +700,22 @@ impl Render for DatabasePane {
                                     .absolute()
                                     .size_full()
                                 })
-                                .on_click(cx.listener(move |_, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    cx.emit(DatabaseEvent::DeleteFiles {
-                                        paths: delete_paths.clone(),
-                                    });
+                                    let paths = this.selected_paths_in_order();
+                                    cx.emit(DatabaseEvent::DeleteFiles { paths });
                                 }))
                                 .on_drop(cx.listener(
                                     move |this, dragged: &DatabaseRowDrag, _, cx| {
                                         this.dragging_rows.store(false, Ordering::Relaxed);
-                                        cx.emit(DatabaseEvent::DeleteFiles {
-                                            paths: dragged.paths.clone(),
-                                        });
+                                        let paths = if dragged.use_selection
+                                            && !this.selected_rows.is_empty()
+                                        {
+                                            this.selected_paths_in_order()
+                                        } else {
+                                            vec![dragged.anchor_path.clone()]
+                                        };
+                                        cx.emit(DatabaseEvent::DeleteFiles { paths });
                                     },
                                 ))
                                 .child(

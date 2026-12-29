@@ -831,7 +831,7 @@ impl Workspace {
             self.documents.source_changed(path);
         }
         if properties_changed {
-            self.mark_database_dirty(cx);
+            self.mark_database_file_dirty(path, cx);
         }
     }
 
@@ -853,7 +853,7 @@ impl Workspace {
             self.documents.source_changed(path);
         }
         if properties_changed {
-            self.mark_database_dirty(cx);
+            self.mark_database_file_dirty(path, cx);
         }
     }
 
@@ -1013,7 +1013,7 @@ impl Workspace {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);
                     self.refresh_active_markdown_backlinks(cx);
-                    self.mark_database_dirty(cx);
+                    self.mark_database_file_dirty(path, cx);
                 }
                 self.schedule_rag_sync();
                 cx.notify();

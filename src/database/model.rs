@@ -1,7 +1,7 @@
 //! Core data model for Folio document databases (`.base` views and document properties).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap},
     path::Path,
 };
 
@@ -700,51 +700,102 @@ impl DocumentRow {
             }
         }
     }
+
+    pub fn is_cell_empty(&self, col: &ColumnKey, schema_ty: Option<PropertyType>) -> bool {
+        match col {
+            ColumnKey::BuiltIn(BuiltInColumn::Title) => self.title.is_empty(),
+            ColumnKey::BuiltIn(BuiltInColumn::Kind) => false,
+            ColumnKey::BuiltIn(BuiltInColumn::Folder) => self.folder.is_empty(),
+            ColumnKey::BuiltIn(BuiltInColumn::Tags) => self.tags.is_empty(),
+            ColumnKey::BuiltIn(BuiltInColumn::Modified) => self.modified_ms <= 0,
+            ColumnKey::BuiltIn(BuiltInColumn::Backlinks) => false,
+            ColumnKey::Property(key) => match self.properties.get(key) {
+                None => true,
+                Some(val) => coerce_cell_for_type(val, schema_ty).is_empty(),
+            },
+        }
+    }
+}
+
+/// Pre-normalized [`BaseSource`] predicate hoisted out of row loops.
+pub(crate) struct PreparedSource {
+    folder: Option<String>,
+    include_subfolders: bool,
+    file_kinds: Vec<String>,
+    tags_lower: Vec<String>,
+}
+
+impl PreparedSource {
+    pub(crate) fn new(source: &BaseSource) -> Self {
+        let folder = source
+            .folder
+            .as_deref()
+            .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
+            .filter(|f| !f.is_empty());
+        let file_kinds = source
+            .file_kinds
+            .iter()
+            .map(|k| k.trim().to_owned())
+            .collect();
+        let tags_lower = source
+            .tags
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .collect();
+        Self {
+            folder,
+            include_subfolders: source.include_subfolders,
+            file_kinds,
+            tags_lower,
+        }
+    }
+
+    pub(crate) fn matches(&self, row: &DocumentRow) -> bool {
+        if let Some(folder) = self.folder.as_deref() {
+            if self.include_subfolders {
+                let matches_exact = path_segment_eq(&row.folder, folder);
+                let matches_child = row.folder.len() > folder.len()
+                    && row.folder.as_bytes().get(folder.len()) == Some(&b'/')
+                    && path_segment_eq(&row.folder[..folder.len()], folder);
+                if !matches_exact && !matches_child {
+                    return false;
+                }
+            } else if !path_segment_eq(&row.folder, folder) {
+                return false;
+            }
+        }
+
+        if !self.file_kinds.is_empty() {
+            let kind_key = file_kind_key(row.kind);
+            if !self
+                .file_kinds
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(kind_key))
+            {
+                return false;
+            }
+        }
+
+        if !self.tags_lower.is_empty() {
+            if !self.tags_lower.iter().all(|required| {
+                row.tags.iter().any(|t| {
+                    if t.is_ascii() && required.is_ascii() {
+                        t.eq_ignore_ascii_case(required)
+                    } else {
+                        t.to_lowercase() == *required
+                    }
+                })
+            }) {
+                return false;
+            }
+        }
+
+        true
+    }
 }
 
 pub fn row_matches_source(row: &DocumentRow, source: &BaseSource) -> bool {
-    if let Some(folder) = source
-        .folder
-        .as_deref()
-        .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
-        .filter(|f| !f.is_empty())
-    {
-        if source.include_subfolders {
-            let matches_exact = path_segment_eq(&row.folder, &folder);
-            let matches_child = row.folder.len() > folder.len()
-                && row.folder.as_bytes().get(folder.len()) == Some(&b'/')
-                && path_segment_eq(&row.folder[..folder.len()], &folder);
-            if !matches_exact && !matches_child {
-                return false;
-            }
-        } else if !path_segment_eq(&row.folder, &folder) {
-            return false;
-        }
-    }
-
-    if !source.file_kinds.is_empty() {
-        let kind_key = file_kind_key(row.kind);
-        if !source
-            .file_kinds
-            .iter()
-            .any(|allowed| allowed.trim().eq_ignore_ascii_case(kind_key))
-        {
-            return false;
-        }
-    }
-
-    if !source.tags.is_empty() {
-        let row_tags: BTreeSet<String> = row.tags.iter().map(|t| t.to_lowercase()).collect();
-        if !source
-            .tags
-            .iter()
-            .all(|required| row_tags.contains(&required.trim().to_lowercase()))
-        {
-            return false;
-        }
-    }
-
-    true
+    PreparedSource::new(source).matches(row)
 }
 
 fn path_segment_eq(a: &str, b: &str) -> bool {
@@ -808,12 +859,65 @@ pub fn folder_from_rel_path(rel_path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Caches uniform per-UTC-day local timezone offsets so sorting/filtering thousands
+/// of timestamps avoids repeated OS timezone queries while preserving exact DST behavior.
+#[derive(Default)]
+pub(crate) struct LocalDateCache {
+    /// Maps `utc_day` -> `Some(offset_secs)` when the entire UTC day shares one local offset,
+    /// or `None` on a DST transition day (falling back to exact `chrono::Local`).
+    utc_day_offsets: HashMap<i64, Option<i64>>,
+}
+
+impl LocalDateCache {
+    const UNIX_EPOCH_CE_DAYS: i32 = 719_163;
+
+    pub(crate) fn local_day_index(&mut self, ms: i64) -> Option<i32> {
+        use chrono::{DateTime, Datelike, Local, Offset};
+        if ms <= 0 {
+            return None;
+        }
+        let secs = ms.div_euclid(1000);
+        let utc_day = secs.div_euclid(86_400);
+        let offset = *self.utc_day_offsets.entry(utc_day).or_insert_with(|| {
+            let day_start = utc_day.checked_mul(86_400)?;
+            let day_end = day_start.checked_add(86_399)?;
+            let o1 = DateTime::from_timestamp(day_start, 0)?
+                .with_timezone(&Local)
+                .offset()
+                .fix()
+                .local_minus_utc() as i64;
+            let o2 = DateTime::from_timestamp(day_end, 0)?
+                .with_timezone(&Local)
+                .offset()
+                .fix()
+                .local_minus_utc() as i64;
+            (o1 == o2).then_some(o1)
+        });
+        if let Some(off_secs) = offset {
+            let local_day = (secs + off_secs).div_euclid(86_400);
+            Self::UNIX_EPOCH_CE_DAYS.checked_add(i32::try_from(local_day).ok()?)
+        } else {
+            let nanos = (ms.rem_euclid(1000) * 1_000_000) as u32;
+            DateTime::from_timestamp(secs, nanos)
+                .map(|dt| dt.with_timezone(&Local).date_naive().num_days_from_ce())
+        }
+    }
+
+    pub(crate) fn local_naive_date(&mut self, ms: i64) -> Option<chrono::NaiveDate> {
+        self.local_day_index(ms)
+            .and_then(chrono::NaiveDate::from_num_days_from_ce_opt)
+    }
+}
+
 pub fn format_timestamp_iso_date(ms: i64) -> String {
-    use chrono::{DateTime, Local};
+    use chrono::{DateTime, Datelike, Local};
     let secs = ms.div_euclid(1000);
     let nanos = (ms.rem_euclid(1000) * 1_000_000) as u32;
     DateTime::from_timestamp(secs, nanos)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
+        .map(|dt| {
+            let d = dt.with_timezone(&Local).date_naive();
+            format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day())
+        })
         .unwrap_or_default()
 }
 

@@ -825,10 +825,14 @@ impl DatabasePane {
                 let right_click_path = row.path.clone();
                 let is_row_selected = self.selected_rows.contains(&row.path);
                 let row_selected_bg = palette.accent_alpha(0.06);
-                let drag_paths = if is_row_selected {
-                    self.selected_paths_in_order()
-                } else {
-                    vec![row.path.clone()]
+                let drag_payload = pane::DatabaseRowDrag {
+                    anchor_path: row.path.clone(),
+                    use_selection: is_row_selected,
+                    count: if is_row_selected {
+                        self.selected_rows.len()
+                    } else {
+                        1
+                    },
                 };
                 let drag_path = row.path.clone();
                 let drag_group = group_key.clone();
@@ -841,7 +845,7 @@ impl DatabasePane {
                     .id(SharedString::from(format!("db-row-{row_idx}")))
                     .group(row_group_name.clone())
                     .on_drag(
-                        pane::DatabaseRowDrag { paths: drag_paths },
+                        drag_payload,
                         move |dragged, offset, _, cx| {
                             let _ = pane_handle.update(cx, |this, cx| {
                                 this.dragging_rows
@@ -855,7 +859,7 @@ impl DatabasePane {
                                 cx.notify();
                             });
                             cx.new(|_| pane::DatabaseRowDragPreview {
-                                count: dragged.paths.len(),
+                                count: dragged.count,
                                 path: drag_path.clone(),
                                 title: drag_title.clone(),
                                 offset,

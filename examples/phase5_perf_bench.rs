@@ -252,7 +252,7 @@ fn run_stage_a() {
         });
     }
     let tags = tags::Snapshot::default();
-    let empty_drafts = BTreeMap::new();
+    let empty_drafts: BTreeMap<String, &str> = BTreeMap::new();
 
     measure("5a_scan_cold_1000_md", 3, |iter| {
         let db = root.join(".folio").join(format!("cold_{iter}.sqlite3"));
@@ -270,14 +270,13 @@ fn run_stage_a() {
             .len()
     });
 
-    // Baseline single-file edit refresh calls full `scan_workspace` across all 1,000 files.
-    let edited_rel = "notes/doc_0000.md".to_owned();
+    // Phase 5A single-file edit refresh uses incremental `scan_single_file` instead of full scan.
+    let edited_file = project_files[0].clone();
     measure("5a_single_file_edit_refresh_1000", 5, |iter| {
         let draft = format!("---\nstatus: 精读中\nrating: {}\n---\n\n# Edited {iter}\n", iter + 1);
-        let mut drafts = BTreeMap::new();
-        drafts.insert(edited_rel.clone(), draft.as_str());
-        db_store::scan_workspace(root, &warm_db, &project_files, &drafts, &tags)
-            .expect("edit refresh")
+        db_store::scan_single_file(root, &warm_db, &edited_file, Some(&draft), &tags, Some(2))
+            .expect("single file refresh")
+            .properties
             .len()
     });
 }
