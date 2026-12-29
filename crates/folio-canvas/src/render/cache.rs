@@ -6,7 +6,7 @@ use gpui::Pixels;
 use uuid::Uuid;
 
 use crate::camera::Camera;
-use crate::render::rough::WorldGeom;
+use crate::render::rough::{WorldGeom, ReadyPath, paint_colored};
 use crate::scene::{Element, ElementId, ElementKind, LineType, TextAlign, WPoint};
 
 struct Fnv(u64);
@@ -75,7 +75,7 @@ fn hash_points(h: &mut Fnv, points: &[WPoint]) {
 fn fingerprint_into(h: &mut Fnv, el: &Element) {
     h.write(el.id.as_bytes());
     h.write_u64(el.seed);
-    for v in [el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h] {
+    for v in [el.bounds.w, el.bounds.h] {
         h.write_f64(v);
     }
     let s = &el.style;
@@ -150,6 +150,10 @@ fn fingerprint_into(h: &mut Fnv, el: &Element) {
         }
         ElementKind::Freedraw { points, widths } => {
             h.write_u64(6);
+            // The sampled brush wobble has a world-x phase, unlike pressure ribbons.
+            if (widths.is_empty() || s.brush.is_some()) && s.roughness >= 0.01 {
+                h.write_f64(el.bounds.x);
+            }
             hash_points(h, points);
             for w in widths {
                 h.write_f64(*w);
@@ -247,8 +251,20 @@ fn text_fingerprint(
 const MAX_ENTRIES: usize = 8192;
 
 struct GeometryEntry {
+    source: std::sync::Weak<Element>,
     fingerprint: u64,
     geom: Arc<WorldGeom>,
+    paths: Option<(PaintKey, Vec<ReadyPath>)>,
+}
+
+#[derive(PartialEq)]
+struct PaintKey {
+    x: f64,
+    y: f64,
+    zoom: f64,
+    origin: gpui::Point<Pixels>,
+    opacity: f32,
+    stroke: u32,
 }
 
 #[derive(Default)]
@@ -276,11 +292,38 @@ impl RenderCache {
         entries.insert(
             el.id,
             GeometryEntry {
+                source: Default::default(),
                 fingerprint: fp,
                 geom: geom.clone(),
+                paths: None,
             },
         );
         geom
+    }
+
+    pub fn paths(&self, el: &Arc<Element>, camera: &Camera, origin: gpui::Point<Pixels>,
+        opacity: f32, stroke: u32) -> (Arc<WorldGeom>, Vec<ReadyPath>) {
+        // Arc::make_mut dissociates weak references before any write.
+        let unchanged = self.entries.borrow().get(&el.id)
+            .filter(|entry| entry.source.as_ptr() == Arc::as_ptr(el))
+            .map(|entry| entry.geom.clone());
+        let geom = unchanged.unwrap_or_else(|| self.geometry(el));
+        // GPUI paths use logical pixels. Window::paint_path applies the current DPI.
+        let key = PaintKey { x: camera.x - el.bounds.x, y: camera.y - el.bounds.y,
+            zoom: camera.zoom, origin, opacity, stroke };
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries.get_mut(&el.id).unwrap();
+        entry.source = Arc::downgrade(el);
+        if let Some((old, paths)) = &entry.paths && *old == key {
+            return (geom, paths.clone());
+        }
+        let paths = paint_colored(&geom, el, camera, origin, opacity, stroke);
+        entry.paths = Some((key, paths.clone()));
+        (geom, paths)
+    }
+
+    pub fn retain_scene(&self, scene: &crate::Scene) {
+        self.entries.borrow_mut().retain(|id, _| scene.get(*id).is_some());
     }
 }
 

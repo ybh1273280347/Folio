@@ -14,6 +14,7 @@ use crate::scene::{
     StrokeStyle, WBounds, WPoint, curve_samples, diamond_polygon,
 };
 
+#[derive(Clone)]
 pub struct ReadyPath {
     pub path: Path,
     pub color: Background,
@@ -455,7 +456,7 @@ fn rough_shape(
 
 pub fn world_geometry(el: &Element) -> WorldGeom {
     let style = &el.style;
-    let b = &el.bounds;
+    let b = &WBounds::new(0., 0., el.bounds.w, el.bounds.h);
     match &el.kind {
         ElementKind::Image { .. }
         | ElementKind::Text { .. }
@@ -493,8 +494,7 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
                 rough_shape(style, el.seed, *b, |g: &KurboGenerator| g.polygon(&points))
             }
         }
-        ElementKind::Polygon { smooth, .. } => {
-            let points = el.absolute_points();
+        ElementKind::Polygon { smooth, points } => {
             if points.len() < 3 {
                 return WorldGeom::Empty;
             }
@@ -506,8 +506,8 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
                 rough_shape(style, el.seed, *b, |g: &KurboGenerator| g.polygon(&pts))
             }
         }
-        ElementKind::Freedraw { .. } if !el.ink_widths().is_empty() && style.brush.is_none() => {
-            let points = el.absolute_points();
+        ElementKind::Freedraw { points, .. } if !el.ink_widths().is_empty() && style.brush.is_none() => {
+            if points.is_empty() { return WorldGeom::Empty; }
             if points.len() < 2 {
                 return dot_geometry(el, &points);
             }
@@ -518,8 +518,7 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
                 .collect();
             WorldGeom::Outline(crate::ink::ribbon_outline(&points, &widths))
         }
-        ElementKind::Line { .. } | ElementKind::Arrow { .. } | ElementKind::Freedraw { .. } => {
-            let points = el.absolute_points();
+        ElementKind::Line { points, .. } | ElementKind::Arrow { points, .. } | ElementKind::Freedraw { points, .. } => {
             if points.len() == 1 {
                 return dot_geometry(el, &points);
             }
@@ -542,7 +541,7 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
                         if roughness < 0.01 {
                             *p
                         } else {
-                            let phase = p.x * 0.05 + seed_f * 0.1 + pass_f * 1.7;
+                            let phase = (p.x + el.bounds.x) * 0.05 + seed_f * 0.1 + pass_f * 1.7;
                             let shift = pass_f * roughness * 2.0;
                             let dx = amp * phase.sin() + shift * 0.5;
                             let dy = amp * (phase * 1.3 + 1.5).cos() + shift * 0.5;
@@ -597,11 +596,19 @@ pub fn paint_world_geom_with_opacity(
     canvas_origin: Point<Pixels>,
     opacity_scale: f32,
 ) -> Vec<ReadyPath> {
+    paint_colored(geom, el, camera, canvas_origin, opacity_scale, el.style.stroke)
+}
+
+pub fn paint_colored(
+    geom: &WorldGeom, el: &Element, camera: &Camera, canvas_origin: Point<Pixels>,
+    opacity_scale: f32, stroke: u32,
+) -> Vec<ReadyPath> {
+    let camera = &Camera { x: camera.x - el.bounds.x, y: camera.y - el.bounds.y, zoom: camera.zoom };
     let style = &el.style;
     let mut out: Vec<ReadyPath> = Vec::new();
     let eff_opacity = (style.opacity * opacity_scale).clamp(0.0, 1.0);
 
-    let stroke_color = color_u32(style.stroke, eff_opacity);
+    let stroke_color = color_u32(stroke, eff_opacity);
     let fill_color: Background = match style.background {
         Some(c) => color_u32(c, eff_opacity).into(),
         None => stroke_color.into(),
@@ -694,7 +701,8 @@ pub fn paint_world_geom_with_opacity(
             if !stroke_visible {
                 return out;
             }
-            for pass in passes {
+            let mut passes = passes.iter().peekable();
+            while let Some(pass) = passes.next() {
                 let Some(first) = pass.points.first() else {
                     continue;
                 };
@@ -705,13 +713,32 @@ pub fn paint_world_geom_with_opacity(
                         width_px = camera.scale(w).max(px(0.5));
                     }
                     if let Some(c) = p.color {
-                        color = c.alpha(c.a * opacity_scale);
+                        color = color_u32(stroke, c.a * opacity_scale);
                     }
                 }
                 let mut builder = PathBuilder::stroke(width_px);
                 builder.move_to(camera.world_to_screen(*first, canvas_origin));
                 for p in pass.points.iter().skip(1) {
                     builder.line_to(camera.world_to_screen(*p, canvas_origin));
+                }
+                // Overlapping translucent runs must composite separately, including the undercoat.
+                if style.brush == Some(crate::scene::Brush::DryBrush) {
+                    let margin = (f64::from(width_px) + 2.) / camera.zoom;
+                    let mut covered = WBounds::from_points(&pass.points).inflate(margin, margin);
+                    while let Some(next) = passes.peek() {
+                        if next.paint.unwrap().width != pass.paint.unwrap().width
+                            || next.paint.unwrap().color != pass.paint.unwrap().color {
+                            break;
+                        }
+                        let b = WBounds::from_points(&next.points).inflate(margin, margin);
+                        if covered.intersects(&b) { break; }
+                        covered = covered.union(&b);
+                        builder.move_to(camera.world_to_screen(next.points[0], canvas_origin));
+                        for p in &next.points[1..] {
+                            builder.line_to(camera.world_to_screen(*p, canvas_origin));
+                        }
+                        passes.next();
+                    }
                 }
                 if let Ok(path) = builder.build() {
                     out.push(ReadyPath {

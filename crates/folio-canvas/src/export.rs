@@ -218,12 +218,18 @@ pub fn svg_to_pdf(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>
 
 fn write_vector_svg(body: &mut String, el: &Element, stroke: u32) {
     let geom = world_geometry(el);
+    let _ = writeln!(body, r#"<g transform="translate({} {})">"#, el.bounds.x, el.bounds.y);
+    write_local_geometry(body, el, stroke, &geom);
+    body.push_str("</g>\n");
+}
+
+fn write_local_geometry(body: &mut String, el: &Element, stroke: u32, geom: &WorldGeom) {
     let style = &el.style;
     let opacity = style.opacity.clamp(0.0, 1.0);
     let stroke_hex = hex_color(stroke);
     let stroke_visible = !style.stroke_none;
 
-    match &geom {
+    match geom {
         WorldGeom::Empty => {}
         WorldGeom::Rough(sets) => {
             for set in sets {

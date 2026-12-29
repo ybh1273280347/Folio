@@ -1,9 +1,8 @@
 //! Pointer interaction, keyboard/IME text editing (`EntityInputHandler`), arrow snap-binding,
 //! and right-drag panning for `CanvasPane`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use folio_canvas::ink::InkCollector;
@@ -696,24 +695,7 @@ impl CanvasPane {
                     orig_b.x + orig_b.w * (1.0 - fx),
                     orig_b.y + orig_b.h * (1.0 - fy),
                 );
-                let mut resized = HashMap::with_capacity(originals.len());
-                for el in self.scene.elements_mut() {
-                    if let Some(orig) = originals.get(&el.id) {
-                        let mut updated = orig.clone();
-                        updated.rescale(sx, sy, pivot);
-                        resized.insert(updated.id, updated.bounds);
-                        *el = Arc::new(updated);
-                    }
-                }
-                // Re-center bound labels on resized containers.
-                for label in self.scene.elements_mut() {
-                    if let Some(&cb) = label.container_id().and_then(|id| resized.get(&id))
-                    {
-                        let align = label.text_align();
-                        place_label(&mut Arc::make_mut(label).bounds, cb, align);
-                    }
-                }
-                self.scene.sync_bindings(&resized);
+                self.scene.resize_selection(originals, sx, sy, pivot, place_label);
                 cx.notify();
             }
             DragState::EditingPoint {

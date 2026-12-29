@@ -65,7 +65,7 @@ fn main() {
         return;
     }
     if stage.is_empty() || stage == "b" {
-        let mut e = (*scene.elements()[0]).clone();
+        let mut e = Arc::new((*scene.elements()[0]).clone());
         let cache = RenderCache::new();
         let mut camera = Camera::default();
         let mut last = cache.geometry(&e);
@@ -73,15 +73,15 @@ fn main() {
             let mut hits = 0;
             measure(mode, 100, |_| {
                 match mode {
-                    "move" => e.translate(1., 0.),
+                    "move" => Arc::make_mut(&mut e).translate(1., 0.),
                     "zoom" => camera.zoom += 0.001,
-                    "width" => e.style.stroke_width += 0.01,
+                    "width" => Arc::make_mut(&mut e).style.stroke_width += 0.01,
                     _ => (),
                 }
-                let geom = cache.geometry(&e);
+                let (geom, paths) = cache.paths(&e, &camera, point(px(0.), px(0.)), 1., e.style.stroke);
                 hits += Arc::ptr_eq(&last, &geom) as usize;
                 last = geom;
-                rough::paint_world_geom(&last, &e, &camera, point(px(0.), px(0.)))
+                paths
             });
             println!("geometry hits {hits}/100");
         }

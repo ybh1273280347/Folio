@@ -7,6 +7,7 @@ pub use element::*;
 
 use crate::camera::Camera;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -19,6 +20,29 @@ pub struct Scene {
     /// History shares unchanged elements. Only acquire mutable access after matching a write.
     pub(crate) elements: Vec<Arc<Element>>,
     grid: std::cell::RefCell<spatial::Grid>,
+    index_by_id: OnceCell<HashMap<ElementId, usize>>,
+    bindings: OnceCell<Bindings>,
+}
+
+#[derive(Debug, Default)]
+struct Bindings {
+    labels: HashMap<ElementId, Vec<usize>>,
+    lines: HashMap<ElementId, Vec<usize>>,
+}
+
+impl Bindings {
+    fn insert(&mut self, i: usize, e: &Element) {
+        if let Some(id) = e.container_id() {
+            self.labels.entry(id).or_default().push(i);
+        }
+        if let ElementKind::Line { start_binding, end_binding, .. }
+            | ElementKind::Arrow { start_binding, end_binding, .. } = &e.kind
+        {
+            for b in [start_binding, end_binding].into_iter().flatten() {
+                self.lines.entry(b.element_id).or_default().push(i);
+            }
+        }
+    }
 }
 
 impl Clone for Scene {
@@ -43,6 +67,23 @@ impl Scene {
 
     pub(crate) fn drop_indexes(&mut self) {
         *self.grid.get_mut() = Default::default();
+        self.index_by_id.take();
+        self.bindings.take();
+    }
+
+    fn index(&self, id: ElementId) -> Option<usize> {
+        self.index_by_id.get_or_init(|| self.elements.iter().enumerate()
+            .map(|(i, el)| (el.id, i)).collect()).get(&id).copied()
+    }
+
+    fn bindings(&self) -> &Bindings {
+        self.bindings.get_or_init(|| {
+            let mut bindings = Bindings::default();
+            for (i, el) in self.elements.iter().enumerate() {
+                bindings.insert(i, el);
+            }
+            bindings
+        })
     }
 
     pub fn new() -> Self {
@@ -51,22 +92,30 @@ impl Scene {
 
     pub fn add(&mut self, element: Element) -> ElementId {
         let id = element.id;
+        if let Some(map) = self.index_by_id.get_mut() {
+            map.insert(id, self.elements.len());
+        }
+        if let Some(bindings) = self.bindings.get_mut() {
+            bindings.insert(self.elements.len(), &element);
+        }
         self.elements.push(Arc::new(element));
         id
     }
 
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
-        let idx = self.elements.iter().position(|e| e.id == id)?;
-        *self.grid.get_mut() = Default::default();
-        Some(Arc::unwrap_or_clone(self.elements.remove(idx)))
+        let idx = self.index(id)?;
+        let removed = self.elements.remove(idx);
+        self.remove_selection(&HashSet::from([id]));
+        Some(Arc::unwrap_or_clone(removed))
     }
 
     pub fn get(&self, id: ElementId) -> Option<&Element> {
-        self.elements.iter().find(|e| e.id == id).map(Arc::as_ref)
+        Some(&self.elements[self.index(id)?])
     }
 
     pub fn get_mut(&mut self, id: ElementId) -> Option<&mut Element> {
-        let i = self.elements.iter().position(|e| e.id == id)?;
+        let i = self.index(id)?;
+        self.bindings.take();
         self.grid.get_mut().mark(i);
         Some(Arc::make_mut(&mut self.elements[i]))
     }
@@ -144,19 +193,55 @@ impl Scene {
 
     /// Find bound label element belonging to `container_id`, if any.
     pub fn bound_label_of(&self, container_id: ElementId) -> Option<ElementId> {
-        self.elements
-            .iter()
-            .find(|e| e.container_id() == Some(container_id))
-            .map(|e| e.id)
+        let i = *self.bindings().labels.get(&container_id)?.first()?;
+        Some(self.elements[i].id)
+    }
+
+    pub fn resize_selection(&mut self, originals: &HashMap<ElementId, Element>, sx: f64, sy: f64,
+        pivot: WPoint, place_label: impl Fn(&mut WBounds, WBounds, TextAlign)) {
+        let mut resized = HashMap::with_capacity(originals.len());
+        self.bindings();
+        for (&id, orig) in originals {
+            let Some(i) = self.index(id) else { continue };
+            let mut updated = orig.clone();
+            updated.rescale(sx, sy, pivot);
+            resized.insert(id, updated.bounds);
+            self.grid.get_mut().mark(i);
+            self.elements[i] = Arc::new(updated);
+        }
+        for (&id, &bounds) in &resized {
+            if let Some(labels) = self.bindings.get().unwrap().labels.get(&id) {
+                for &i in labels {
+                    self.grid.get_mut().mark(i);
+                    let label = Arc::make_mut(&mut self.elements[i]);
+                    let align = label.text_align();
+                    place_label(&mut label.bounds, bounds, align);
+                }
+            }
+        }
+        self.sync_bindings(&resized);
     }
 
     pub fn translate_selection(&mut self, ids: &[ElementId], dx: f64, dy: f64) {
-        let selected: HashSet<_> = ids.iter().copied().collect();
+        let mut indices = Vec::with_capacity(ids.len());
+        let labels = &self.bindings().labels;
+        for &id in ids {
+            if let Some(i) = self.index(id) && self.elements[i].container_id().is_none() {
+                indices.push(i);
+            }
+            if let Some(bound) = labels.get(&id) {
+                indices.extend_from_slice(bound);
+            }
+        }
+        indices.sort_unstable();
+        indices.dedup();
         let mut bounds = HashMap::with_capacity(ids.len());
-        for (i, el) in self.elements.iter_mut().enumerate() {
-            if selected.contains(&el.container_id().unwrap_or(el.id)) {
-                self.grid.get_mut().mark(i);
-                Arc::make_mut(el).translate(dx, dy);
+        for i in indices {
+            self.grid.get_mut().mark(i);
+            let el = Arc::make_mut(&mut self.elements[i]);
+            el.translate(dx, dy);
+            if self.bindings.get().unwrap().lines.contains_key(&el.id)
+                || matches!(el.kind, ElementKind::Line { .. } | ElementKind::Arrow { .. }) {
                 bounds.insert(el.id, el.bounds);
             }
         }
@@ -209,7 +294,20 @@ impl Scene {
         if target_bounds.is_empty() {
             return;
         }
-        for (i, el) in self.elements.iter_mut().enumerate() {
+        let mut affected = Vec::new();
+        let lines = &self.bindings().lines;
+        for &id in target_bounds.keys() {
+            if let Some(bound) = lines.get(&id) {
+                affected.extend_from_slice(bound);
+            }
+            if let Some(i) = self.index(id) {
+                affected.push(i);
+            }
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        for i in affected {
+            let el = &mut self.elements[i];
             let (start_b, end_b, count) = match &el.kind {
                 ElementKind::Line {
                     points,
@@ -228,7 +326,9 @@ impl Scene {
                 continue;
             }
             self.grid.get_mut().mark(i);
-            if target_bounds.contains_key(&el.id) {
+            if target_bounds.contains_key(&el.id) && [start_b, end_b].into_iter().flatten()
+                .any(|b| !target_bounds.contains_key(&b.element_id)) {
+                self.bindings.take();
                 Arc::make_mut(el).detach_bindings(|id| !target_bounds.contains_key(&id));
             }
             if let Some(sb) = start_b
@@ -246,7 +346,7 @@ impl Scene {
     }
 
     pub fn remove_selection(&mut self, deleted_ids: &HashSet<ElementId>) {
-        *self.grid.get_mut() = Default::default();
+        self.drop_indexes();
         self.elements.retain(|el| {
             !deleted_ids.contains(&el.id)
                 && !el
@@ -309,7 +409,7 @@ impl Scene {
             .enumerate()
             .map(|(i, id)| (id, i))
             .collect();
-        *self.grid.get_mut() = Default::default();
+        self.drop_indexes();
         self.elements.sort_by_cached_key(|e| {
             let parent = e.container_id();
             (
@@ -446,6 +546,24 @@ impl SceneFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_ends_move_once_and_deleted_target_stays_detached() {
+        let mut scene = Scene::new();
+        let a = scene.add(Element::new(ElementKind::Rectangle, WBounds::new(0.,0.,10.,10.), ElementStyle::default()));
+        let b = scene.add(Element::new(ElementKind::Rectangle, WBounds::new(50.,0.,10.,10.), ElementStyle::default()));
+        let line = scene.add(Element::from_absolute_points(|points| ElementKind::Line {
+            points,
+            start_binding: Some(EndpointBinding { element_id: a, rel_x: 1., rel_y: 0.5 }),
+            end_binding: Some(EndpointBinding { element_id: b, rel_x: 0., rel_y: 0.5 }),
+        }, vec![WPoint::new(10.,5.), WPoint::new(50.,5.)], ElementStyle::default()));
+        scene.translate_selection(&[a,b,line], 1., 2.);
+        assert_eq!(scene.get(line).unwrap().absolute_points(), [WPoint::new(11.,7.),WPoint::new(51.,7.)]);
+        let removed = scene.remove(a).unwrap();
+        scene.add(removed);
+        scene.translate_selection(&[a,b], 0., 5.);
+        assert_eq!(scene.get(line).unwrap().absolute_points(), [WPoint::new(11.,7.),WPoint::new(51.,12.)]);
+    }
 
     #[test]
     fn spatial_queries_follow_layers_edits_and_history() {

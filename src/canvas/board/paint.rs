@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use folio_canvas::render::rough::{
-    ReadyPath, color_u32, ops_for_element, paint_world_geom_with_opacity,
+    ReadyPath, color_u32, paint_colored, world_geometry,
 };
 use folio_canvas::render::{ShapedTextLine, dot_grid, handle_rects, point_handle_rects};
 use folio_canvas::{
@@ -274,22 +274,9 @@ impl CanvasPane {
                     }
                 }
                 _ => {
-                    let mut themed_el;
-                    let paint_el = if self.effective_stroke_u32(el, is_dark) != el.style.stroke {
-                        themed_el = (**el).clone();
-                        themed_el.style.stroke = self.effective_stroke_u32(el, is_dark);
-                        &themed_el
-                    } else {
-                        el
-                    };
-                    let geom = self.render_cache.geometry(paint_el);
-                    items.push(BoardItem::Paths(paint_world_geom_with_opacity(
-                        &geom,
-                        paint_el,
-                        &self.camera,
-                        origin,
-                        opacity_scale,
-                    )));
+                    let stroke = self.effective_stroke_u32(el, is_dark);
+                    let (_, paths) = self.render_cache.paths(el, &self.camera, origin, opacity_scale, stroke);
+                    items.push(BoardItem::Paths(paths));
                 }
             }
             if let Some(link) = &el.link {
@@ -299,15 +286,8 @@ impl CanvasPane {
 
         // Live draft while drawing shapes, lines, arrows, or freedraw strokes.
         if let Some(draft) = &self.draft {
-            let mut themed;
-            let paint_el = if self.effective_stroke_u32(draft, is_dark) != draft.style.stroke {
-                themed = draft.clone();
-                themed.style.stroke = self.effective_stroke_u32(draft, is_dark);
-                &themed
-            } else {
-                draft
-            };
-            items.push(BoardItem::Paths(ops_for_element(paint_el, &self.camera, origin)));
+            items.push(BoardItem::Paths(paint_colored(&world_geometry(draft), draft,
+                &self.camera, origin, 1., self.effective_stroke_u32(draft, is_dark))));
         }
 
         // Eraser trail + cursor dot (Excalidraw-style visual preview while sweeping).

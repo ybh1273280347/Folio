@@ -454,6 +454,7 @@ impl CanvasPane {
                     self.drag = DragState::Idle;
                     self.draft = None;
                     self.scene = Scene::from_elements(file.elements);
+                    self.render_cache.retain_scene(&self.scene);
                 }
                 self.show_grid = file.show_grid;
                 self.canvas_background = file.background;
@@ -1177,6 +1178,7 @@ impl CanvasPane {
         if self.parse_error.is_some() {
             return;
         }
+        self.render_cache.retain_scene(&self.scene);
         let json = self.to_json_pretty();
         self.last_synced_json = json.clone();
         cx.emit(CanvasEvent::Change(json));
