@@ -24,6 +24,7 @@ impl Workspace {
         if let Err(error) = md_links::sync_markdown_links(&db_path, rel_path, text, &full) {
             self.report(error, cx);
         }
+        self.mark_database_backlinks_dirty(cx);
         self.mark_graph_dirty(cx);
     }
 
@@ -45,6 +46,7 @@ impl Workspace {
         if let Err(error) = md_links::sync_project_markdown_links(&db_path, &root, &md_paths) {
             self.report(error, cx);
         }
+        self.mark_database_backlinks_dirty(cx);
         self.refresh_active_markdown_backlinks(cx);
     }
 
@@ -61,6 +63,7 @@ impl Workspace {
         {
             self.report(error, cx);
         }
+        self.mark_database_backlinks_dirty(cx);
         self.mark_graph_dirty(cx);
     }
 

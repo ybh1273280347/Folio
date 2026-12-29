@@ -23,6 +23,7 @@ impl Workspace {
         }
         self.refresh_active_canvas_backlinks();
         self.push_canvas_backlinks_to_open_panes(cx);
+        self.mark_database_backlinks_dirty(cx);
         self.mark_graph_dirty(cx);
     }
 
@@ -50,6 +51,7 @@ impl Workspace {
         }
         self.refresh_active_canvas_backlinks();
         self.push_canvas_backlinks_to_open_panes(cx);
+        self.mark_database_backlinks_dirty(cx);
         self.mark_graph_dirty(cx);
     }
 
@@ -81,6 +83,7 @@ impl Workspace {
         self.documents.canvas_links_indexed = true;
         self.refresh_active_canvas_backlinks();
         self.push_canvas_backlinks_to_open_panes(cx);
+        self.mark_database_backlinks_dirty(cx);
         Ok(())
     }
 
@@ -96,6 +99,7 @@ impl Workspace {
         }
         self.refresh_active_canvas_backlinks();
         self.push_canvas_backlinks_to_open_panes(cx);
+        self.mark_database_backlinks_dirty(cx);
         self.mark_graph_dirty(cx);
     }
 

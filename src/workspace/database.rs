@@ -32,6 +32,7 @@ pub(super) struct DatabaseViews {
     rows_current: bool,
     full_rescan_needed: bool,
     dirty_paths: BTreeSet<String>,
+    backlinks_dirty: bool,
     refresh_pending: bool,
     scan_epoch: u64,
     scan_task: Option<Task<()>>,
@@ -42,21 +43,20 @@ pub(super) struct DatabaseViews {
 
 impl DatabaseViews {
     pub(super) fn invalidate_rows(&mut self) {
+        // Reject an older scan even during the debounce before its replacement starts.
+        self.scan_epoch = self.scan_epoch.wrapping_add(1);
         self.rows_current = false;
         self.full_rescan_needed = true;
         self.dirty_paths.clear();
+        self.backlinks_dirty = false;
     }
 
     pub(super) fn mark_file_dirty(&mut self, path: &str) {
-        if self.rows_current && !self.full_rescan_needed {
-            self.dirty_paths.insert(path.replace('\\', "/"));
-        } else {
-            self.dirty_paths.insert(path.replace('\\', "/"));
-        }
+        self.dirty_paths.insert(path.replace('\\', "/"));
     }
 
     fn needs_refresh(&self) -> bool {
-        !self.rows_current || self.full_rescan_needed || !self.dirty_paths.is_empty()
+        !self.rows_current || self.full_rescan_needed || !self.dirty_paths.is_empty() || self.backlinks_dirty
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -117,6 +117,11 @@ impl Workspace {
 
     pub(in crate::workspace) fn mark_database_file_dirty(&mut self, path: &str, cx: &mut Context<Self>) {
         self.database.mark_file_dirty(path);
+        self.schedule_database_refresh(cx);
+    }
+
+    pub(in crate::workspace) fn mark_database_backlinks_dirty(&mut self, cx: &mut Context<Self>) {
+        self.database.backlinks_dirty = true;
         self.schedule_database_refresh(cx);
     }
 
@@ -226,12 +231,9 @@ impl Workspace {
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
         self.ensure_project_property_schemas_loaded(cx);
         if self.database.rows_current && !self.database.full_rescan_needed {
-            let dirty = std::mem::take(&mut self.database.dirty_paths);
-            if !dirty.is_empty() {
-                if let Err(error) = self.apply_incremental_database_updates(&dirty) {
-                    self.report(error, cx);
-                    return;
-                }
+            if let Err(error) = self.apply_incremental_database_updates() {
+                self.report(error, cx);
+                return;
             }
             self.publish_all_database_panes(cx);
             return;
@@ -244,6 +246,9 @@ impl Workspace {
         };
         self.database.scan_epoch = self.database.scan_epoch.wrapping_add(1);
         let epoch = self.database.scan_epoch;
+        // The scan already includes these changes. Replay only edits made after capture.
+        self.database.dirty_paths.clear();
+        self.database.backlinks_dirty = false;
         let scan = cx.background_executor().spawn(async move {
             store::scan_workspace(&root, &db_path, &files, &live_drafts, &tags)
         });
@@ -258,11 +263,9 @@ impl Workspace {
                         app.database.rows = Arc::new(rows);
                         app.database.rows_current = true;
                         app.database.full_rescan_needed = false;
-                        let dirty = std::mem::take(&mut app.database.dirty_paths);
-                        if !dirty.is_empty()
-                            && let Err(error) = app.apply_incremental_database_updates(&dirty)
-                        {
+                        if let Err(error) = app.apply_incremental_database_updates() {
                             app.report(error, cx);
+                            return;
                         }
                         app.publish_all_database_panes(cx);
                         cx.notify();
@@ -319,7 +322,10 @@ impl Workspace {
         Some((PathBuf::new(), loose_db, loose_files, live_drafts, tags))
     }
 
-    fn apply_incremental_database_updates(&mut self, dirty_paths: &BTreeSet<String>) -> Result<(), String> {
+    fn apply_incremental_database_updates(&mut self) -> Result<(), String> {
+        if self.database.dirty_paths.is_empty() && !self.database.backlinks_dirty {
+            return Ok(());
+        }
         let (root, db_path) = match self.projects.directory() {
             Some(project) => {
                 let root = project.root_path();
@@ -333,7 +339,7 @@ impl Workspace {
         };
         let tags = self.tags.snapshot();
         let mut next_rows = (*self.database.rows).clone();
-        for rel in dirty_paths {
+        for rel in &self.database.dirty_paths {
             let existing_pos = next_rows
                 .iter()
                 .position(|r| r.path == *rel || r.path.replace('\\', "/") == *rel);
@@ -359,8 +365,8 @@ impl Workspace {
                 .documents
                 .open_key_for_row(rel)
                 .and_then(|key| self.documents.open_buffer(key))
-                .filter(|buf| !buf.is_deleted() && files::is_markdown(&file.path))
-                .map(|buf| buf.text());
+                .filter(|_| files::is_markdown(&file.path))
+                .and_then(|buf| buf.live_draft_text());
             let existing_backlinks = existing_pos.map(|idx| next_rows[idx].backlinks);
             let updated = store::scan_single_file(
                 &root,
@@ -376,7 +382,12 @@ impl Workspace {
                 next_rows.push(updated);
             }
         }
+        if self.database.backlinks_dirty {
+            store::refresh_backlink_counts(&db_path, &mut next_rows)?;
+        }
         self.database.rows = Arc::new(next_rows);
+        self.database.dirty_paths.clear();
+        self.database.backlinks_dirty = false;
         Ok(())
     }
 
@@ -589,12 +600,9 @@ impl Workspace {
         self.database.dismiss();
         self.database.scope_key.clear();
         self.database.instant = None;
-        self.database.scan_epoch = self.database.scan_epoch.wrapping_add(1);
+        self.database.invalidate_rows();
         self.database.scan_task = None;
         self.database.rows = Arc::default();
-        self.database.rows_current = false;
-        self.database.full_rescan_needed = true;
-        self.database.dirty_paths.clear();
         self.database.schemas.clear();
         self.database.schemas_loaded = false;
         if self.documents.has_base_panes() {

@@ -229,6 +229,16 @@ fn load_backlink_counts(conn: &Connection) -> HashMap<String, usize> {
     counts
 }
 
+/// Editing a source can change counts on both its former and its new targets.
+pub(crate) fn refresh_backlink_counts(db_path: &Path, rows: &mut [DocumentRow]) -> Result<(), String> {
+    let counts = with_db(db_path, true, |conn| Ok(load_backlink_counts(conn)))?
+        .expect("metadata database opened with create");
+    for row in rows {
+        row.backlinks = counts.get(&normalize_path_key(&row.path)).copied().unwrap_or(0);
+    }
+    Ok(())
+}
+
 /// Scan workspace files, reusing cached Frontmatter parses when mtime/size matches,
 /// reading live drafts for open Markdown editors, and merging non-Markdown custom properties.
 pub(crate) fn scan_workspace<S: AsRef<str>>(
@@ -908,6 +918,30 @@ mod tests {
         let rows = scan_workspace(root, &db, &restored, &BTreeMap::<String, &str>::new(), &tags).unwrap();
         assert_eq!(rows[0].properties.get("status"), Some(&replacement));
         assert_eq!(rows[1].properties.get("status"), None);
+    }
+
+    #[test]
+    fn retargeting_a_link_updates_both_untouched_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = project_metadata_path(root);
+        let source = root.join("source.md");
+        let files = [
+            ProjectFile { path: "before.md".into(), kind: FileKind::Markdown },
+            ProjectFile { path: "after.md".into(), kind: FileKind::Markdown },
+        ];
+        fs::write(root.join("before.md"), "before").unwrap();
+        fs::write(root.join("after.md"), "after").unwrap();
+        fs::write(&source, "[link](before.md)").unwrap();
+        crate::markdown::links::sync_markdown_links(&db, "source.md", "[link](before.md)", &source).unwrap();
+        let mut rows = scan_workspace(
+            root, &db, &files, &BTreeMap::<String, &str>::new(), &TagSnapshot::default(),
+        ).unwrap();
+        assert_eq!((rows[0].backlinks, rows[1].backlinks), (1, 0));
+        fs::write(&source, "[link](after.md)").unwrap();
+        crate::markdown::links::sync_markdown_links(&db, "source.md", "[link](after.md)", &source).unwrap();
+        refresh_backlink_counts(&db, &mut rows).unwrap();
+        assert_eq!((rows[0].backlinks, rows[1].backlinks), (0, 1));
     }
 
     #[test]

@@ -127,7 +127,7 @@ impl DocumentBuffer {
         self.content.frontmatter_yaml()
     }
 
-    pub(super) fn live_draft_text(&self) -> Option<&str> {
+    pub(in crate::workspace) fn live_draft_text(&self) -> Option<&str> {
         (self.is_dirty() && !self.is_deleted()).then(|| self.text())
     }
 
