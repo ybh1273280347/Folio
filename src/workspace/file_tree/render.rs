@@ -1073,7 +1073,7 @@ impl Workspace {
                         let delete_app = app.clone();
                         let rel_path = rename.clone();
                         let display_name = name.to_string();
-                        menu.min_w(px(216.))
+                        let menu = menu.min_w(px(216.))
                             .when(files::is_relevant(Path::new(&split.path)), |menu| {
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())
@@ -1095,8 +1095,10 @@ impl Workspace {
                                         app.open_local_externally(&open_ext_path, None, cx);
                                     });
                                 }),
-                            )
-                            .when(user_project && files::is_tex(Path::new(&main)), |menu| {
+                            );
+                        #[cfg(windows)]
+                        let menu = menu.item(super::open_with::submenu(app.clone(), reveal.clone()));
+                        menu.when(user_project && files::is_tex(Path::new(&main)), |menu| {
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_SET_MAIN_FILE.get())
                                         .icon(IconName::Sparkles)

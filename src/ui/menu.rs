@@ -4,7 +4,7 @@
 //! menu supporting Lucide icons, danger semantics, hairline dividers, section labels,
 //! keyboard navigation, action dispatch with focus restoration, and edge-snapped anchoring.
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
@@ -108,7 +108,7 @@ pub struct FolioMenuEntry {
     danger: bool,
     action: Option<Box<dyn Action>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    submenu: Option<FolioSubmenu>,
+    submenu: Option<LazyCell<FolioSubmenu, Box<dyn FnOnce() -> FolioSubmenu>>>,
 }
 
 impl FolioMenuItem {
@@ -130,9 +130,10 @@ impl FolioMenuItem {
 
     pub fn submenu(
         label: impl Into<SharedString>,
-        build: impl FnOnce(FolioSubmenu) -> FolioSubmenu,
+        build: impl FnOnce(FolioSubmenu) -> FolioSubmenu + 'static,
     ) -> Self {
-        let submenu = build(FolioSubmenu::new());
+        // Defer system lookups until the submenu is first shown.
+        let build: Box<dyn FnOnce() -> FolioSubmenu> = Box::new(move || build(FolioSubmenu::new()));
         Self::Action(FolioMenuEntry {
             label: label.into(),
             icon: None,
@@ -144,7 +145,7 @@ impl FolioMenuItem {
             danger: false,
             action: None,
             on_click: None,
-            submenu: Some(submenu),
+            submenu: Some(LazyCell::new(build)),
         })
     }
 
@@ -229,14 +230,14 @@ impl FolioMenuItem {
 
     fn submenu_ref(&self) -> Option<&FolioSubmenu> {
         match self {
-            Self::Action(entry) => entry.submenu.as_ref(),
+            Self::Action(entry) => entry.submenu.as_deref(),
             _ => None,
         }
     }
 
     fn submenu_mut(&mut self) -> Option<&mut FolioSubmenu> {
         match self {
-            Self::Action(entry) => entry.submenu.as_mut(),
+            Self::Action(entry) => entry.submenu.as_deref_mut(),
             _ => None,
         }
     }
