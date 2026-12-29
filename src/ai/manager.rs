@@ -500,11 +500,6 @@ impl AiPane {
                                 entry.pinned = pinned;
                             }
                         }
-                        "set_session_name" => {
-                            if let Some(client) = self.controls.get(&project) {
-                                let _ = client.send(json!({"type":"list_sessions"}));
-                            }
-                        }
                         _ => {}
                     }
                 }
@@ -514,12 +509,21 @@ impl AiPane {
                 }
                 RpcInbound::Event(event) => {
                     let kind = event["type"].as_str().unwrap_or("");
-                    if matches!(
-                        kind,
-                        "session_status" | "session_info_changed" | "agent_settled" | "title_error"
-                    ) {
-                        if let Some(client) = self.controls.get(&project) {
-                            let _ = client.send(json!({"type":"list_sessions"}));
+                    if let Some(entry) = self.histories.get_mut(&project)
+                        .and_then(|rows| rows.iter_mut().find(|row| event["sessionId"] == row.id))
+                    {
+                        if kind == "session_status" {
+                            entry.running = event["isStreaming"] == true;
+                            entry.waiting = event["waiting"] == true;
+                            entry.failed = event["failed"] == true;
+                            if let Some(modified) = event["modified"].as_str() {
+                                entry.modified = modified.to_owned();
+                            }
+                            if let Some(preview) = event["firstMessage"].as_str() {
+                                entry.preview = preview.to_owned();
+                            }
+                        } else if kind == "session_info_changed" {
+                            entry.name = event["name"].as_str().map(str::to_owned);
                         }
                     }
                     if kind == "agent_settled" {

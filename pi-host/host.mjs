@@ -5,9 +5,6 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { format } from 'node:util';
-import { createAgentSession, SessionManager, ModelRuntime, initTheme,
-  createCodemodeExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
-import { folioResources, folioMcp } from './sessions/resources.mjs';
 import { webTools } from './tools/web/tools.mjs';
 import { annotationTools } from './tools/workspace/annotation-tools.mjs';
 import { canvasTools } from './tools/workspace/canvas-tools.mjs';
@@ -17,8 +14,6 @@ import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
-import { pythonTool } from './tools/local/python.mjs';
-import { batchTools } from './tools/local/batch/index.mjs';
 import { deletesFiles } from './tools/local/command-policy.mjs';
 import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
@@ -27,10 +22,11 @@ import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterrupt
 
 // stdout is a protocol channel, including while third-party extensions initialize.
 console.log = (...args) => console.error(format(...args));
-// SDK exports initialization but not the live theme. The host pins Pi's version for this UI adapter.
-initTheme('dark', false);
-const { theme } = await import(new URL('./modes/interactive/theme/theme.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
-const { resolveToCwd } = await import(new URL('./core/tools/path-utils.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
+// History and prepared tabs need only the pinned SDK's storage modules.
+const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
+const { SessionManager } = await import(new URL('./core/session-manager.js', sdk));
+const { getAgentDir } = await import(new URL('./config.js', sdk));
+let runtime;
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 // Each channel binds the same bridge for registration, replies and session teardown.
 const workspaceToolChannels = new Map([
@@ -123,6 +119,7 @@ const sessions = new SessionRegistry(owner => {
   for (const { bridge } of workspaceToolChannels.values()) bridge.dispose(owner);
 });
 const listedSessionFiles = new Map();
+const historyDirectories = new Map();
 const key = (project, id) => sessions.identity(project, id);
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
 let exiting = false;
@@ -138,6 +135,10 @@ function saveMetadata(snapshot = metadata) {
 }
 
 function publish(record, event) {
+  if (event.type === 'session_status') {
+    event.modified = record.modified;
+    event.firstMessage = record.preview;
+  }
   send({ ...event, projectKey: record.project, sessionId: record.id, sequence: ++record.sequence });
 }
 
@@ -205,7 +206,7 @@ function uiContext(record) {
     setHiddenThinkingLabel: () => {}, setFooter: () => {}, setHeader: () => {},
     setEditorComponent: () => {}, addAutocompleteProvider: () => {},
     getEditorComponent: () => undefined,
-    theme, getAllThemes: () => [], getTheme: () => undefined,
+    theme: record.theme, getAllThemes: () => [], getTheme: () => undefined,
     setTheme: () => ({ success: false, error: 'Theme switching is managed by Folio' }),
     getToolsExpanded: () => false, setToolsExpanded: () => {},
     custom: async () => { throw new Error('Terminal components are unavailable in Folio'); },
@@ -236,7 +237,17 @@ async function createRecord(cwd, manager, replacement) {
   if (projectKey(manager.getCwd()) !== project) throw new Error('会话不属于当前项目');
   const id = manager.getSessionId();
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
-  const record = { project, id, cwd, manager, sequence: 0, running: false, failed: false,
+  runtime ??= Promise.all([
+    import(sdk), import('./sessions/resources.mjs'), import('./tools/local/python.mjs'),
+    import('./tools/local/batch/index.mjs'), import(new URL('./core/tools/path-utils.js', sdk)),
+    import(new URL('./modes/interactive/theme/theme.js', sdk)).then(module => {
+      module.initTheme('dark', false);
+      return module.theme;
+    }),
+  ]);
+  const [{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
+    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }, theme] = await runtime;
+  const record = { project, id, cwd, manager, theme, sequence: 0, running: false, failed: false,
     pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create(),
     partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
   restoreInterruptedPartial(manager);
@@ -350,6 +361,7 @@ async function createRecord(cwd, manager, replacement) {
     if (event.type === 'agent_start') record.running = true;
     if (event.type === 'agent_settled') {
       record.running = false;
+      record.modified = new Date().toISOString();
       record.failed = session.messages.at(-1)?.stopReason === 'error';
       record.partialLog.close();
     }
@@ -377,10 +389,40 @@ async function createRecord(cwd, manager, replacement) {
 
 async function list(cwd) {
   const project = projectKey(cwd);
-  const entries = (await SessionManager.listAll()).filter(entry => entry.cwd && fs.existsSync(entry.cwd) && projectKey(entry.cwd) === project);
-  listedSessionFiles.set(project, new Map(entries.map(entry => [entry.id, entry.path])));
+  // Pi can store the same canonical workspace under several directory names.
+  // Keep SDK parsing for changed directories, never retain allMessagesText.
+  const root = path.join(getAgentDir(), 'sessions');
+  const dirs = fs.existsSync(root) ? (await fs.promises.readdir(root, { withFileTypes: true }))
+    .filter(dir => dir.isDirectory() || dir.isSymbolicLink()).map(dir => path.join(root, dir.name)) : [];
+  for (const dir of historyDirectories.keys()) {
+    if (!dirs.includes(dir)) historyDirectories.delete(dir);
+  }
+  const entries = [];
+  for (let i = 0; i < dirs.length; i += 4) {
+    const groups = await Promise.all(dirs.slice(i, i + 4).map(async dir => {
+      const files = (await fs.promises.readdir(dir)).filter(file => file.endsWith('.jsonl'));
+      const stamp = JSON.stringify(files.map(file => {
+        const stat = fs.statSync(path.join(dir, file), { throwIfNoEntry: false });
+        return [file, stat?.size, stat?.mtimeMs, stat?.ctimeMs];
+      }));
+      let cached = historyDirectories.get(dir);
+      if (cached?.stamp !== stamp) {
+        cached = { stamp, entries: SessionManager.listAll(dir).then(rows =>
+          rows.map(({ allMessagesText, ...summary }) => summary)) };
+        historyDirectories.set(dir, cached);
+      }
+      return cached.entries;
+    }));
+    entries.push(...groups.flat());
+  }
+  const roots = new Map();
+  const matching = entries.filter(entry => {
+    if (!roots.has(entry.cwd)) roots.set(entry.cwd, entry.cwd && fs.existsSync(entry.cwd) && projectKey(entry.cwd));
+    return roots.get(entry.cwd) === project;
+  });
+  listedSessionFiles.set(project, new Map(matching.map(entry => [entry.id, entry.path])));
   // SessionInfo also contains allMessagesText; never send full transcripts in a history listing.
-  const result = new Map(entries.map(entry => [entry.id, { id: entry.id, path: entry.path,
+  const result = new Map(matching.map(entry => [entry.id, { id: entry.id, path: entry.path,
     name: entry.name, firstMessage: entry.firstMessage, messageCount: entry.messageCount,
     modified: entry.modified, projectKey: project, pinned: Boolean(metadata[key(project, entry.id)]?.pinned) }]));
   for (const [identity, entry] of sessions.preparedFor(project)) {
@@ -390,11 +432,11 @@ async function list(cwd) {
       pinned: Boolean(metadata[identity]?.pinned), isStreaming: false });
   }
   for (const record of sessions.records()) {
-    if (record.project !== project) continue;
+    if (record.project !== project || sessions.isIdle(record)) continue;
     result.set(record.id, { ...result.get(record.id), id: record.id, path: record.session.sessionFile,
       name: record.session.sessionName, firstMessage: result.get(record.id)?.firstMessage ?? record.preview ?? '',
       messageCount: record.session.messages.filter(message => message.customType !== 'folio_runtime_context').length,
-      modified: result.get(record.id)?.modified ?? new Date().toISOString(),
+      modified: record.modified ?? result.get(record.id)?.modified ?? new Date().toISOString(),
       pinned: Boolean(metadata[key(project, record.id)]?.pinned), ...state(record) });
   }
   return [...result.values()].sort((a, b) => Number(b.pinned) - Number(a.pinned) || new Date(b.modified) - new Date(a.modified));
@@ -405,9 +447,16 @@ async function target(command) {
   if (command.projectKey !== project) throw new Error('项目标识不匹配');
   // A startup extension can ask for UI before binding completes; its response must not wait on itself.
   return sessions.open(project, command.sessionId, async descriptor => {
-    const entry = descriptor ? undefined : (await list(command.cwd)).find(entry => entry.id === command.sessionId);
-    if (!descriptor && !entry) throw new Error('找不到当前项目的会话');
-    return createRecord(command.cwd, descriptor?.manager ?? SessionManager.open(entry.path));
+    if (descriptor) return createRecord(command.cwd, descriptor.manager);
+    let file = listedSessionFiles.get(project)?.get(command.sessionId);
+    if (!file || !fs.existsSync(file)) {
+      await list(command.cwd);
+      file = listedSessionFiles.get(project)?.get(command.sessionId);
+    }
+    if (!file) throw new Error('找不到当前项目的会话');
+    const manager = SessionManager.open(file);
+    if (manager.getSessionId() !== command.sessionId) throw new Error('会话文件已被替换');
+    return createRecord(command.cwd, manager);
   });
 }
 
@@ -563,7 +612,8 @@ async function dispatch(command) {
       record.failed = false;
       record.editorText = command.message;
       const first = !session.messages.some(m => m.role === 'user');
-      record.preview = command.titleText ?? command.message.slice(0, 48);
+      if (first) record.preview = command.titleText ?? command.message.slice(0, 48);
+      record.modified = new Date().toISOString();
       if (command.type === 'edit_prompt') {
         const snapshot = transcript(record);
         // The editor can close as soon as the replacement is committed. The persisted user

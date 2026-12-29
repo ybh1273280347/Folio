@@ -225,7 +225,7 @@ impl Host {
                             && match &route.session {
                                 Some(session) => value["sessionId"].as_str() == Some(session.as_str()),
                                 None => matches!(kind, "session_status" | "session_info_changed"
-                                    | "agent_settled" | "title_error" | "workspace_tool_request"
+                                    | "agent_settled" | "workspace_tool_request"
                                     | "workspace_tool_cancel"),
                             }
                     };

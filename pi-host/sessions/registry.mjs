@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+
 /** Own session identity, initialization deduplication, and prepared tabs for the Pi host. */
 export class SessionRegistry {
   #records = new Map();
   #opening = new Map();
   #prepared = new Map();
+  #idle = new Map();
   #disposeWorkspaceTools;
 
   constructor(disposeWorkspaceTools) {
@@ -21,6 +24,10 @@ export class SessionRegistry {
     return this.#records.values();
   }
 
+  isIdle(record) {
+    return this.#idle.has(record);
+  }
+
   register(record) {
     this.#records.set(this.identity(record.project, record.id), record);
   }
@@ -35,16 +42,22 @@ export class SessionRegistry {
     const record = this.#records.get(identity) ?? await this.#opening.get(identity);
     if (!record) return;
     record.retained = false;
-    if (!record.running && !record.task && !record.titleController && !record.rewind) {
-      await this.dispose(record);
-    }
+    if (record.running || record.task || record.titleController || record.rewind || record.disposal) return;
+    const file = record.manager.getSessionFile();
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat || record.pending.size) return this.dispose(record);
+    this.#idle.delete(record);
+    this.#idle.set(record, stat);
+    if (this.#idle.size > 3) await this.dispose(this.#idle.keys().next().value);
   }
 
   retain(record) {
+    this.#idle.delete(record);
     record.retained = true;
   }
 
   dispose(record, targetSessionFile) {
+    this.#idle.delete(record);
     // Closing, a settling turn and host EOF can all release the same SDK session.
     return record.disposal ??= Promise.resolve().then(async () => {
       record.titleController?.abort();
@@ -77,6 +90,14 @@ export class SessionRegistry {
     if (record?.disposal && !record.rewind) {
       await record.disposal;
       return this.open(project, sessionId, initialize);
+    }
+    if (this.#idle.has(record)) {
+      const saved = this.#idle.get(record);
+      const current = fs.statSync(record.manager.getSessionFile(), { throwIfNoEntry: false });
+      if (!current || saved.mtimeMs !== current.mtimeMs || saved.ctimeMs !== current.ctimeMs || saved.size !== current.size) {
+        await this.dispose(record);
+        return this.open(project, sessionId, initialize);
+      }
     }
     if (record) return record;
 
