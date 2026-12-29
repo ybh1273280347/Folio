@@ -76,6 +76,10 @@ impl TagPanel {
         !self.filter.is_empty()
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub(super) fn matches(&self, path: &str) -> bool {
         self.snapshot.has_all(path, &self.filter)
     }

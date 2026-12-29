@@ -1187,30 +1187,107 @@ impl Workspace {
                         )
                     })
             };
-        let mut tree_rows = Vec::new();
+        let tree_scroll_y = f32::from(-self.tree.file_scroll.offset().y).max(0.0);
+        let tree_viewport_h = f32::from(self.tree.file_scroll.bounds().size.height).max(600.0);
+        // Overscan above covers the optional tag filter / tag panel sitting above
+        // `#file-tree-scroll` inside `#sidebar-content-scroll`.
+        let tree_overscan_top = if self.tags.is_open() || self.tags.is_filtered() {
+            420.0
+        } else {
+            8.0 * PROJECT_ROW_HEIGHT
+        };
+        let tree_overscan_bottom = 8.0 * PROJECT_ROW_HEIGHT;
+        let tree_viewport_top = (tree_scroll_y - tree_overscan_top).max(0.0);
+        let tree_viewport_bottom = tree_scroll_y + tree_viewport_h + tree_overscan_bottom;
+
+        let mut tree_rows: Vec<AnyElement> = Vec::new();
+        let mut layout_y = 0.0_f32;
+        let mut skipped_height = 0.0_f32;
+        let flush_spacer = |rows_out: &mut Vec<AnyElement>, skipped: &mut f32| {
+            if *skipped > 0.0 {
+                rows_out.push(div().h(px(*skipped)).flex_shrink_0().into_any_element());
+                *skipped = 0.0;
+            }
+        };
         while let Some(entry) = rows.next() {
-            tree_rows.push(build_row(entry, true).into_any_element());
+            let row_top = layout_y;
+            layout_y += PROJECT_ROW_HEIGHT;
+            if layout_y <= tree_viewport_top || row_top >= tree_viewport_bottom {
+                skipped_height += PROJECT_ROW_HEIGHT;
+            } else {
+                flush_spacer(&mut tree_rows, &mut skipped_height);
+                tree_rows.push(build_row(entry, true).into_any_element());
+            }
             if let Some(&(progress, opening)) = folds.get(&entry.path) {
-                let mut children = Vec::new();
-                while let Some(child) = rows.next_if(|child| Path::new(&child.path).starts_with(&entry.path)) {
-                    children.push(build_row(child, opening));
+                let mut child_entries = Vec::new();
+                while let Some(child) =
+                    rows.next_if(|child| Path::new(&child.path).starts_with(&entry.path))
+                {
+                    child_entries.push(child);
                 }
-                if !children.is_empty() {
+                if !child_entries.is_empty() {
                     // The rows keep their normal size behind the clip. Its height moves the
                     // following siblings and defines which part of each child can be hit.
-                    let height = children.len() as f32 * PROJECT_ROW_HEIGHT * progress;
-                    let drawer = div().relative().flex().flex_col().flex_shrink_0()
-                        .h(px(height)).overflow_hidden()
-                        .children(children.into_iter().enumerate().map(|(i, row)| {
+                    let drawer_top = layout_y;
+                    let height = child_entries.len() as f32 * PROJECT_ROW_HEIGHT * progress;
+                    layout_y += height;
+                    if layout_y <= tree_viewport_top || drawer_top >= tree_viewport_bottom {
+                        skipped_height += height;
+                    } else {
+                        flush_spacer(&mut tree_rows, &mut skipped_height);
+                        let local_top = (tree_viewport_top - drawer_top).max(0.0);
+                        let local_bottom = (tree_viewport_bottom - drawer_top).min(height);
+                        let start_idx =
+                            (local_top / PROJECT_ROW_HEIGHT).floor().max(0.0) as usize;
+                        let end_idx = ((local_bottom / PROJECT_ROW_HEIGHT).ceil().max(0.0) as usize)
+                            .min(child_entries.len());
+                        let mut drawer_children: Vec<AnyElement> = Vec::new();
+                        if start_idx > 0 {
+                            drawer_children.push(
+                                div()
+                                    .h(px(start_idx as f32 * PROJECT_ROW_HEIGHT))
+                                    .flex_shrink_0()
+                                    .into_any_element(),
+                            );
+                        }
+                        for (i, child) in child_entries[start_idx..end_idx]
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, child)| (start_idx + offset, *child))
+                        {
                             let reveal = (height / PROJECT_ROW_HEIGHT - i as f32).clamp(0., 1.);
-                            row.opacity(0.55 + 0.45 * reveal)
-                        }))
-                        // Closing rows remain visible for the transition after losing their hit targets.
-                        .when(!opening, |clip| clip.child(div().absolute().inset_0().block_mouse_except_scroll()));
-                    tree_rows.push(drawer.into_any_element());
+                            drawer_children.push(
+                                build_row(child, opening)
+                                    .opacity(0.55 + 0.45 * reveal)
+                                    .into_any_element(),
+                            );
+                        }
+                        if end_idx < child_entries.len() {
+                            drawer_children.push(
+                                div()
+                                    .h(px((child_entries.len() - end_idx) as f32 * PROJECT_ROW_HEIGHT))
+                                    .flex_shrink_0()
+                                    .into_any_element(),
+                            );
+                        }
+                        let drawer = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .h(px(height))
+                            .overflow_hidden()
+                            .children(drawer_children)
+                            // Closing rows remain visible for the transition after losing their hit targets.
+                            .when(!opening, |clip| {
+                                clip.child(div().absolute().inset_0().block_mouse_except_scroll())
+                            });
+                        tree_rows.push(drawer.into_any_element());
+                    }
                 }
             }
         }
+        flush_spacer(&mut tree_rows, &mut skipped_height);
         let palette = self.settings.theme.palette;
         let trash_open = self.trash.is_open();
         let active_space = if let Some(SidebarTarget::Space(kind)) = self.tree.pending_selection.as_deref() {
@@ -1814,6 +1891,26 @@ impl Workspace {
                 .child(
                 div().id("sidebar-content-scroll").flex().flex_col().size_full().overflow_y_scroll().pr(px(16.))
                 .track_scroll(&self.tree.file_scroll)
+                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                .child({
+                    let scroll = self.tree.file_scroll.clone();
+                    let entity = cx.entity().downgrade();
+                    canvas(
+                        move |_, window, _| {
+                            let current_y = f32::from(-scroll.offset().y).max(0.0);
+                            if (current_y - tree_scroll_y).abs() > 1.0 {
+                                let entity = entity.clone();
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = entity.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .h_0()
+                    .w_0()
+                    .flex_shrink_0()
+                })
             .children(self.render_tag_filter(cx))
             .when(!self.tags.is_editing(), |sidebar| sidebar.children(self.render_tag_panel(window, cx)))
             .child(
