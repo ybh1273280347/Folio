@@ -1,6 +1,6 @@
-//! Element-level geometry and text shaping caches keyed by 64-bit FNV-1a fingerprints.
+//! Element-level geometry and text shaping caches keyed by in-process fingerprints.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, hash::{DefaultHasher, Hasher}, sync::Arc};
 
 use gpui::Pixels;
 use uuid::Uuid;
@@ -9,25 +9,16 @@ use crate::camera::Camera;
 use crate::render::rough::{WorldGeom, ReadyPath, paint_colored};
 use crate::scene::{Element, ElementId, ElementKind, LineType, TextAlign, WPoint};
 
-struct Fnv(u64);
+#[derive(Default)]
+struct Fingerprint(DefaultHasher);
 
-impl Fnv {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    fn new() -> Self {
-        Fnv(Self::OFFSET)
-    }
-
+impl Fingerprint {
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(Self::PRIME);
-        }
+        self.0.write(bytes);
     }
 
     fn write_u64(&mut self, v: u64) {
-        self.write(&v.to_le_bytes());
+        self.0.write_u64(v);
     }
 
     fn write_f64(&mut self, v: f64) {
@@ -64,7 +55,7 @@ impl Fnv {
     }
 }
 
-fn hash_points(h: &mut Fnv, points: &[WPoint]) {
+fn hash_points(h: &mut Fingerprint, points: &[WPoint]) {
     h.write_u64(points.len() as u64);
     for p in points {
         h.write_f64(p.x);
@@ -72,7 +63,7 @@ fn hash_points(h: &mut Fnv, points: &[WPoint]) {
     }
 }
 
-fn fingerprint_into(h: &mut Fnv, el: &Element) {
+fn fingerprint_into(h: &mut Fingerprint, el: &Element) {
     h.write(el.id.as_bytes());
     h.write_u64(el.seed);
     for v in [el.bounds.w, el.bounds.h] {
@@ -219,9 +210,9 @@ fn fingerprint_into(h: &mut Fnv, el: &Element) {
 }
 
 pub fn fingerprint(el: &Element) -> u64 {
-    let mut h = Fnv::new();
+    let mut h = Fingerprint::default();
     fingerprint_into(&mut h, el);
-    h.0
+    h.0.finish()
 }
 
 fn text_fingerprint(
@@ -233,20 +224,20 @@ fn text_fingerprint(
     color: gpui::Hsla,
     camera: &Camera,
 ) -> (u64, u64) {
-    let mut h = Fnv::new();
+    let mut h = Fingerprint::default();
     h.write_str(text);
     h.write_f64(font_size_world);
     h.write_str(font_family);
     h.write_str(&font_cfg.ui_font);
     h.write_str(&font_cfg.cjk_fallback);
     h.write_opt_f64(wrap_width_world);
-    let layout = h.0;
+    let layout = h.0.finish();
     h.write_f64(f64::from(color.h));
     h.write_f64(f64::from(color.s));
     h.write_f64(f64::from(color.l));
     h.write_f64(f64::from(color.a));
     h.write_f64(camera.zoom);
-    (layout, h.0)
+    (layout, h.0.finish())
 }
 
 const MAX_ENTRIES: usize = 8192;
