@@ -109,14 +109,7 @@ impl Render for GraphPane {
                 let label_margin_y_w = 60.0 * inv_zoom;
 
                 let node_radius_w = |ni: usize| -> f32 {
-                    let deg = visible.visible_in_degree[ni] + visible.visible_out_degree[ni];
-                    let base = match snapshot.nodes[ni].kind {
-                        GraphNodeKind::Canvas => 8.5,
-                        GraphNodeKind::Unresolved => 6.0,
-                        GraphNodeKind::Attachment => 5.5,
-                        GraphNodeKind::Markdown => 6.8,
-                    };
-                    (base + (deg as f32).sqrt() * 2.6).min(20.0)
+                    visible.node_radius(ni, snapshot.nodes[ni].kind)
                 };
 
                 let node_color = |node: &GraphNode| -> Rgba {
@@ -127,21 +120,15 @@ impl Render for GraphPane {
                 let mut hovered_edge_badge: Option<(Point<Pixels>, String, Rgba)> = None;
 
                 // 2. Viewport-culled curved Bezier edges (batch uniform background edges into single paths).
-                let default_stroke_w = if focus_node.is_some() {
-                    1.0 * camera.zoom.clamp(0.6, 1.0)
-                } else if has_search_query {
-                    1.0
-                } else {
-                    1.15 * camera.zoom.clamp(0.65, 1.15)
-                };
+                let default_stroke_w = camera.zoom.clamp(0.8, 1.0);
                 let default_alpha = if focus_node.is_some() {
-                    0.09
+                    0.06
                 } else if has_search_query {
                     0.10
                 } else if local_mode {
-                    0.36
+                    0.22
                 } else {
-                    (0.18 + (camera.zoom - 0.5).clamp(0.0, 0.5) * 0.24).clamp(0.14, 0.34)
+                    (0.15 + camera.zoom * 0.04).min(0.22)
                 };
                 let alpha_scale = if matched_empty { 0.4 } else { 1.0 };
                 let batch_md_color = with_alpha(gpui_kit::rgb(palette.muted), default_alpha * alpha_scale);
@@ -153,14 +140,10 @@ impl Render for GraphPane {
                 let batch_canvas_color = with_alpha(batch_canvas_base, default_alpha * alpha_scale);
                 let mut batch_md = PathBuilder::stroke(px(default_stroke_w));
                 let mut batch_md_count = 0usize;
-                let mut batch_md_arrows = PathBuilder::fill();
-                let mut batch_md_arrow_count = 0usize;
                 let dash_px = px((5.0 * camera.zoom).clamp(2.5, 8.0));
                 let gap_px = px((3.5 * camera.zoom).clamp(2.0, 6.0));
                 let mut batch_canvas = PathBuilder::stroke(px(default_stroke_w)).dash_array(&[dash_px, gap_px]);
                 let mut batch_canvas_count = 0usize;
-                let mut batch_canvas_arrows = PathBuilder::fill();
-                let mut batch_canvas_arrow_count = 0usize;
                 let mut special_edges: Vec<(usize, EdgeScreenCurve, Rgba, f32, bool, GraphEdgeKind)> = Vec::new();
 
                 let push_arrow = |builder: &mut PathBuilder, curve: &EdgeScreenCurve, target_r: f32| {
@@ -224,25 +207,14 @@ impl Render for GraphPane {
 
                     let is_default_edge = !is_hovered_edge && !touches_focus && !touches_match;
                     if is_default_edge {
-                        let show_arrow = focus_node.is_none()
-                            && !has_search_query
-                            && (local_mode || camera.zoom >= 1.15);
                         if e.kind == GraphEdgeKind::CanvasAnchor {
                             batch_canvas.move_to(curve.p0);
                             batch_canvas.curve_to(curve.p1, curve.ctrl);
                             batch_canvas_count += 1;
-                            if show_arrow {
-                                push_arrow(&mut batch_canvas_arrows, &curve, node_radius_w(e.target) * camera.zoom);
-                                batch_canvas_arrow_count += 1;
-                            }
                         } else {
                             batch_md.move_to(curve.p0);
                             batch_md.curve_to(curve.p1, curve.ctrl);
                             batch_md_count += 1;
-                            if show_arrow {
-                                push_arrow(&mut batch_md_arrows, &curve, node_radius_w(e.target) * camera.zoom);
-                                batch_md_arrow_count += 1;
-                            }
                         }
                         if active_badge_edge == Some(ei) {
                             let badge = if e.kind == GraphEdgeKind::CanvasAnchor {
@@ -279,9 +251,9 @@ impl Render for GraphPane {
                         } else {
                             outbound_color
                         };
-                        (with_alpha(base, 0.88), 1.75 * camera.zoom.clamp(0.75, 1.3), true)
+                        (with_alpha(base, 0.82), (1.75 * camera.zoom).clamp(1.5, 2.0), true)
                     } else {
-                        (with_alpha(gpui_kit::rgb(palette.accent), 0.55), 1.4, camera.zoom > 0.9)
+                        (with_alpha(gpui_kit::rgb(palette.accent), 0.55), 1.4, false)
                     };
                     if matched_empty && !is_hovered_edge {
                         color.a *= 0.4;
@@ -302,13 +274,7 @@ impl Render for GraphPane {
                 if batch_md_count > 0 && let Ok(path) = batch_md.build() {
                     window.paint_path(path, batch_md_color);
                 }
-                if batch_md_arrow_count > 0 && let Ok(path) = batch_md_arrows.build() {
-                    window.paint_path(path, batch_md_color);
-                }
                 if batch_canvas_count > 0 && let Ok(path) = batch_canvas.build() {
-                    window.paint_path(path, batch_canvas_color);
-                }
-                if batch_canvas_arrow_count > 0 && let Ok(path) = batch_canvas_arrows.build() {
                     window.paint_path(path, batch_canvas_color);
                 }
                 for (dst_idx, curve, color, stroke_w, show_arrow, kind) in special_edges {

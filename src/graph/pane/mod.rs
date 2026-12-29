@@ -710,14 +710,7 @@ impl GraphPane {
     }
 
     fn node_radius_world(&self, node_idx: usize) -> f32 {
-        let deg = self.visible.visible_in_degree[node_idx] + self.visible.visible_out_degree[node_idx];
-        let base = match self.snapshot.nodes[node_idx].kind {
-            GraphNodeKind::Canvas => 8.5,
-            GraphNodeKind::Unresolved => 6.0,
-            GraphNodeKind::Attachment => 5.5,
-            GraphNodeKind::Markdown => 6.8,
-        };
-        (base + (deg as f32).sqrt() * 2.6).min(20.0)
+        self.visible.node_radius(node_idx, self.snapshot.nodes[node_idx].kind)
     }
 
     fn hit_test_node(&self, screen: Point<Pixels>) -> Option<usize> {
@@ -730,7 +723,7 @@ impl GraphPane {
             let Some(&(nx, ny)) = self.sim.positions.get(ni) else {
                 continue;
             };
-            let r = self.node_radius_world(ni) + hit_pad;
+            let r = self.node_radius_world(ni) * 1.5 + hit_pad;
             let dx = wx - nx;
             if dx.abs() > r {
                 continue;

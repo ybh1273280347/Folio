@@ -132,9 +132,9 @@ pub(super) fn compute_edge_screen_curve(
     let nx = -dy / dist;
     let ny = dx / dist;
     let curve_mag = if bidirectional {
-        (dist * 0.14).clamp(8.0, 32.0)
+        (dist * 0.10).clamp(8.0, 22.0)
     } else {
-        (dist * 0.06).clamp(3.0, 14.0)
+        0.0
     };
     let ctrl_x = (f32::from(p0.x) + f32::from(p1.x)) * 0.5 + nx * curve_mag;
     let ctrl_y = (f32::from(p0.y) + f32::from(p1.y)) * 0.5 + ny * curve_mag;

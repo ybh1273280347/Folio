@@ -104,6 +104,19 @@ pub struct VisibleGraph {
     pub directed_pairs: HashSet<(usize, usize)>,
 }
 
+impl VisibleGraph {
+    pub fn node_radius(&self, index: usize, kind: GraphNodeKind) -> f32 {
+        let base = match kind {
+            GraphNodeKind::Canvas => 5.7,
+            GraphNodeKind::Unresolved => 4.0,
+            GraphNodeKind::Attachment => 3.7,
+            GraphNodeKind::Markdown => 4.5,
+        };
+        let degree = self.visible_in_degree[index] + self.visible_out_degree[index];
+        (base + (degree as f32).sqrt() * 1.8).min(13.0)
+    }
+}
+
 pub fn normalize_rel_path(raw: &str) -> String {
     let trimmed = raw.trim().replace('\\', "/");
     trimmed.trim_start_matches("./").to_owned()
