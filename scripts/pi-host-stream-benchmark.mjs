@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import readline from 'node:readline';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-pi-stream-bench-'));
 const agentDir = path.join(root, 'agent');
@@ -17,9 +17,39 @@ const rounds = Number(process.env.FOLIO_BENCH_ROUNDS ?? 5);
 const chunkCount = Number(process.env.FOLIO_BENCH_CHUNKS ?? 64);
 const chunkBytes = Number(process.env.FOLIO_BENCH_CHUNK_BYTES ?? 256);
 const content = 'x'.repeat(chunkBytes);
+const audit = process.argv.includes('--audit');
+const host = process.env.FOLIO_BENCH_HOST ?? fileURLToPath(new URL('../pi-host/host.mjs', import.meta.url));
+const metrics = {};
+let toolStream = false;
+const payload = 'a'.repeat(60_000);
+if (audit) {
+  for (let i = 0; i < 20; i++) {
+    const dir = path.join(agentDir, 'sessions', 'project-' + i);
+    fs.mkdirSync(dir, { recursive: true });
+    for (let j = 0; j < 5; j++) {
+      const header = { type: 'session', version: 3, id: `s-${i}-${j}`, timestamp: new Date().toISOString(),
+        cwd: i ? root : cwd };
+      const entry = { type: 'message', id: 'abc12345', parentId: null, timestamp: header.timestamp,
+        message: { role: 'user', content: 'benchmark', timestamp: Date.now() } };
+      fs.writeFileSync(path.join(dir, j + '.jsonl'), [header, entry, { type: 'custom', id: 'def12345',
+        parentId: entry.id, customType: 'fixture', data: 'x'.repeat(160000) }].map(v => JSON.stringify(v)).join('\n') + '\n');
+    }
+  }
+}
 const server = http.createServer(async (request, response) => {
   for await (const _chunk of request) {}
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  if (toolStream) {
+    toolStream = false;
+    const args = JSON.stringify({ path: 'result.txt', content: payload });
+    for (let i = 0; i < args.length; i += 60) {
+      const call = { index: 0, ...(!i && { id: 'bench-write', type: 'function' }),
+        function: { ...(!i && { name: 'write' }), arguments: args.slice(i, i + 60) } };
+      response.write(`data: ${JSON.stringify({ id: 'tool', choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: null }] })}\n\n`);
+    }
+    response.end('data: {"id":"tool","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+    return;
+  }
   for (let index = 0; index < chunkCount; index += 1) {
     response.write(`data: ${JSON.stringify({ id: 'benchmark', choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`);
   }
@@ -35,7 +65,8 @@ fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers:
 } } }));
 fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'benchmark-model' }));
 
-const child = spawn(process.execPath, [fileURLToPath(new URL('../pi-host/host.mjs', import.meta.url))], {
+const started = performance.now();
+const child = spawn(process.execPath, [host], {
   env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, FOLIO_USER_DATA: root,
     FOLIO_AI_SETTINGS: JSON.stringify({ baseUrl, titleModelId: '' }) },
   windowsHide: true,
@@ -47,6 +78,10 @@ let diagnostic = '';
 child.stderr.on('data', data => { diagnostic += data; });
 readline.createInterface({ input: child.stdout }).on('line', line => {
   const event = JSON.parse(line);
+  if (audit && event.assistantMessageEvent?.type.startsWith('toolcall_')) {
+    metrics.toolBytes = (metrics.toolBytes ?? 0) + Buffer.byteLength(line) + 1;
+    metrics.toolEvents = (metrics.toolEvents ?? 0) + 1;
+  }
   const response = pending.get(event.requestId);
   if (event.type === 'response' && response) {
     pending.delete(event.requestId);
@@ -84,6 +119,43 @@ function command(fields) {
 
 try {
   const measurements = [];
+  if (audit) {
+    const ready = await command({ type: 'create_session' });
+    metrics.readyMs = performance.now() - started;
+    if (!ready.success) throw new Error(ready.error);
+    metrics.listMs = [];
+    for (let i = 0; i < 6; i++) {
+      const t = performance.now();
+      const result = await command({ type: 'list_sessions' });
+      metrics.listMs.push(performance.now() - t);
+      if (result.data?.sessions.length !== 6) throw new Error(JSON.stringify(result));
+    }
+    metrics.switchMs = [];
+    for (const sessionId of ['s-0-0', 's-0-1', 's-0-0', 's-0-1', 's-0-0', 's-0-1']) {
+      const t = performance.now();
+      const snapshot = await command({ type: 'snapshot', sessionId });
+      metrics.switchMs.push(performance.now() - t);
+      if (!snapshot.success || snapshot.data.messages[0]?.content !== 'benchmark') throw new Error(snapshot.error ?? 'missing message');
+      await command({ type: 'release', sessionId });
+    }
+    toolStream = true;
+    const run = await command({ type: 'prompt', sessionId: ready.data.sessionId, message: 'write' });
+    if (!run.success || fs.readFileSync(path.join(cwd, 'result.txt'), 'utf8') !== payload) throw new Error(run.error ?? 'write mismatch');
+    const { executeBatchSearch } = await import(new URL('./tools/local/batch/search.mjs', pathToFileURL(host)));
+    for (let i = 0; i < 40; i++) {
+      const dir = path.join(cwd, 'folder-' + i);
+      fs.mkdirSync(dir);
+      for (let j = 0; j < 50; j++) fs.writeFileSync(path.join(dir, j + '.md'), 'abc');
+    }
+    metrics.searchMs = [];
+    const queries = Array.from({ length: 6 }, (_, i) => ({ type: 'glob', pattern: `**/*${i}.md`, sortBy: 'mtime' }));
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      const result = await executeBatchSearch(cwd, { queries });
+      metrics.searchMs.push(performance.now() - t);
+      if (result.isError || !result.text.includes('.md')) throw new Error(result.text);
+    }
+  }
   for (let round = 0; round < rounds; round += 1) {
     const created = await command({ type: 'create_session' });
     if (!created.success) throw new Error(created.error ?? diagnostic);
@@ -100,7 +172,7 @@ try {
       textEvents: measure.textEvents, firstTextMs: measure.firstTextMs, settledMs: measure.settledMs });
     sessions.delete(sessionId);
   }
-  process.stdout.write(`${JSON.stringify({ rounds, chunkCount, chunkBytes, measurements })}\n`);
+  process.stdout.write(`${JSON.stringify({ ...metrics, rounds, chunkCount, chunkBytes, measurements })}\n`);
 } finally {
   const exited = once(child, 'exit');
   child.stdin.end();
