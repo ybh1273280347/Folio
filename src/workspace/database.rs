@@ -805,10 +805,12 @@ impl Workspace {
         };
         let root = project.root_path();
         let file = files::create_unique_base_in(&root, folder, suggested_name, json)?;
-        self.tree.reload_files(&root)?;
+        self.tree.insert_file(file.clone());
+        self.documents.record_local_tree_path(&root.join(&file.path));
         self.expand_ancestors(&file.path);
         self.database.dismiss();
         self.mark_database_dirty(cx);
+        self.schedule_rag_sync();
         self.open_file(&file, window, cx)
     }
 
@@ -997,10 +999,20 @@ impl Workspace {
             let content = build_new_markdown_with_frontmatter(&display_title, properties);
             fs::write(files::project_path(&root, &file.path)?, content)?;
         }
-        self.tree.reload_files(&root)?;
+        let full = root.join(&file.path);
+        self.tree.insert_file(file.clone());
+        if let Some(dir) = normalized_folder.as_deref() {
+            self.documents.record_local_folder(&root, dir);
+        }
+        self.documents.record_local_tree_path(&full);
+        self.documents.record_local_write(&full);
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
+        if files::is_tex(Path::new(&file.path)) {
+            self.build.invalidate_compile_target();
+        }
+        self.schedule_rag_sync();
         if clean_ext != "md" && !properties.is_empty() {
             let changes: Vec<_> = properties.iter()
                 .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))

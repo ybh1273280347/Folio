@@ -18,11 +18,11 @@ use super::model::{
 use crate::{
     files::{self, FileKind, ProjectFile},
     markdown::frontmatter::extract_properties,
-    storage::{metadata_has_table, open_metadata_index, project_metadata_path},
+    storage::{meta_schema, metadata_has_table, project_metadata_path, with_metadata_db},
     tags::Snapshot as TagSnapshot,
 };
 
-fn ensure_tables(conn: &Connection) -> Result<(), String> {
+fn ensure_tables(conn: &mut Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS document_properties_cache (
              path TEXT PRIMARY KEY,
@@ -50,6 +50,14 @@ fn ensure_tables(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| e.to_string())
+}
+
+fn with_db<T>(
+    db_path: &Path,
+    create: bool,
+    op: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    with_metadata_db(db_path, create, meta_schema::DATABASE, ensure_tables, op)
 }
 
 fn now_ms() -> i64 {
@@ -230,66 +238,64 @@ pub(crate) fn scan_workspace<S: AsRef<str>>(
     live_drafts: &BTreeMap<String, S>,
     tags: &TagSnapshot,
 ) -> Result<Vec<DocumentRow>, String> {
-    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
-    ensure_tables(&conn)?;
-
     let tag_names_by_id: HashMap<&str, &str> = tags
         .tags
         .iter()
         .map(|t| (t.id.as_str(), t.name.as_str()))
         .collect();
-    let backlink_counts = load_backlink_counts(&conn);
 
-    // Load cached Markdown Frontmatter properties.
-    let mut cached_md = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT path, mtime_ms, file_size, props_json FROM document_properties_cache")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for item in rows {
-            let (path, mtime_ms, file_size, props_json) = item.map_err(|e| e.to_string())?;
-            cached_md.insert(path, (mtime_ms, file_size, props_json));
-        }
-    }
-
-    // Load custom properties for non-Markdown files.
-    let mut custom_props: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT path, prop_key, value_json FROM document_custom_properties WHERE path NOT LIKE ':trash/%'")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for item in rows {
-            let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
-            // Older editors could serialize a non-finite number as JSON null.
-            if value_json == r#"{"type":"number","value":null}"# {
-                continue;
-            }
-            let val: CellValue = serde_json::from_str(&value_json)
-                .map_err(|e| format!("{path} / {prop_key}: {e}"))?;
-            if !val.is_empty() {
-                custom_props.entry(path).or_default().insert(prop_key, val);
+    // Load cached rows & backlinks under pooled lock, then release before filesystem walk.
+    let (backlink_counts, mut cached_md, mut custom_props) = with_db(db_path, true, |conn| {
+        let backlink_counts = load_backlink_counts(conn);
+        let mut cached_md = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare_cached("SELECT path, mtime_ms, file_size, props_json FROM document_properties_cache")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for item in rows {
+                let (path, mtime_ms, file_size, props_json) = item.map_err(|e| e.to_string())?;
+                cached_md.insert(path, (mtime_ms, file_size, props_json));
             }
         }
-    }
+        let mut custom_props: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare_cached("SELECT path, prop_key, value_json FROM document_custom_properties WHERE path NOT LIKE ':trash/%'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for item in rows {
+                let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
+                if value_json == r#"{"type":"number","value":null}"# {
+                    continue;
+                }
+                let val: CellValue = serde_json::from_str(&value_json)
+                    .map_err(|e| format!("{path} / {prop_key}: {e}"))?;
+                if !val.is_empty() {
+                    custom_props.entry(path).or_default().insert(prop_key, val);
+                }
+            }
+        }
+        Ok((backlink_counts, cached_md, custom_props))
+    })?
+    .expect("create opens metadata database");
 
     let mut cache_updates: Vec<(String, i64, i64, String)> = Vec::new();
     let mut rows = Vec::with_capacity(files.len());
@@ -356,31 +362,33 @@ pub(crate) fn scan_workspace<S: AsRef<str>>(
     }
 
     if !cache_updates.is_empty() || !cached_md.is_empty() {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        for path in cached_md.into_keys() {
-            tx.execute(
-                "DELETE FROM document_properties_cache WHERE path = ?1",
-                params![path],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        // The legacy column name is retained. Old millisecond stamps miss once on the
-        // first scan, then use the file system's full modification-time precision.
-        for (path, mtime_ns, file_size, props_json) in cache_updates {
-            tx.execute(
-                "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(path) DO UPDATE SET
-                   mtime_ms = excluded.mtime_ms,
-                   file_size = excluded.file_size,
-                   props_json = excluded.props_json",
-                params![path, mtime_ns, file_size, props_json],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
+        with_db(db_path, true, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            for path in cached_md.into_keys() {
+                tx.execute(
+                    "DELETE FROM document_properties_cache WHERE path = ?1",
+                    params![path],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            // The legacy column name is retained. Old millisecond stamps miss once on the
+            // first scan, then use the file system's full modification-time precision.
+            for (path, mtime_ns, file_size, props_json) in cache_updates {
+                tx.execute(
+                    "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(path) DO UPDATE SET
+                       mtime_ms = excluded.mtime_ms,
+                       file_size = excluded.file_size,
+                       props_json = excluded.props_json",
+                    params![path, mtime_ns, file_size, props_json],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })?;
     }
 
     Ok(rows)
@@ -403,72 +411,84 @@ pub(crate) fn scan_single_file(
         let props = properties_from_markdown_text(draft);
         let backlinks = match existing_backlinks {
             Some(b) => b,
-            None => open_metadata_index(db_path, false)?
-                .map_or(0, |conn| load_single_backlink_count(&conn, &rel)),
+            None => with_metadata_db::<usize, String>(
+                db_path,
+                false,
+                meta_schema::NONE,
+                |_| Ok(()),
+                |conn| Ok(load_single_backlink_count(conn, &rel)),
+            )?
+            .unwrap_or(0),
         };
         (props, backlinks)
     } else {
-        let conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
-        ensure_tables(&conn)?;
-        let props = if file.kind == FileKind::Markdown {
-            let cached: Option<(i64, i64, String)> = conn
-                .query_row(
-                    "SELECT mtime_ms, file_size, props_json FROM document_properties_cache WHERE path = ?1",
-                    params![&rel],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            if let Some((c_mtime, c_size, json)) = cached
-                && (c_mtime, c_size) == (mtime_ns, file_size)
-                && let Ok(parsed) = serde_json::from_str(&json)
-            {
-                parsed
-            } else if let Ok(prefix) = read_markdown_frontmatter_prefix(&full) {
-                let parsed = prefix
-                    .as_deref()
-                    .map(properties_from_markdown_text)
-                    .unwrap_or_default();
-                let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
-                conn.execute(
-                    "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(path) DO UPDATE SET
-                       mtime_ms = excluded.mtime_ms,
-                       file_size = excluded.file_size,
-                       props_json = excluded.props_json",
-                    params![&rel, mtime_ns, file_size, json],
-                )
-                .map_err(|e| e.to_string())?;
-                parsed
+        with_db(db_path, true, |conn| {
+            let props = if file.kind == FileKind::Markdown {
+                let cached: Option<(i64, i64, String)> = conn
+                    .prepare_cached(
+                        "SELECT mtime_ms, file_size, props_json FROM document_properties_cache WHERE path = ?1",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.query_row(params![&rel], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })
+                        .optional()
+                    })
+                    .map_err(|e| e.to_string())?;
+                if let Some((c_mtime, c_size, json)) = cached
+                    && (c_mtime, c_size) == (mtime_ns, file_size)
+                    && let Ok(parsed) = serde_json::from_str(&json)
+                {
+                    parsed
+                } else if let Ok(prefix) = read_markdown_frontmatter_prefix(&full) {
+                    let parsed = prefix
+                        .as_deref()
+                        .map(properties_from_markdown_text)
+                        .unwrap_or_default();
+                    let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                    conn.prepare_cached(
+                        "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(path) DO UPDATE SET
+                           mtime_ms = excluded.mtime_ms,
+                           file_size = excluded.file_size,
+                           props_json = excluded.props_json",
+                    )
+                    .and_then(|mut stmt| stmt.execute(params![&rel, mtime_ns, file_size, json]))
+                    .map_err(|e| e.to_string())?;
+                    parsed
+                } else {
+                    BTreeMap::new()
+                }
             } else {
-                BTreeMap::new()
-            }
-        } else {
-            let mut stmt = conn
-                .prepare("SELECT prop_key, value_json FROM document_custom_properties WHERE path = ?1")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![&rel], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|e| e.to_string())?;
-            let mut map = BTreeMap::new();
-            for item in rows {
-                let (prop_key, value_json) = item.map_err(|e| e.to_string())?;
-                if value_json == r#"{"type":"number","value":null}"# {
-                    continue;
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT prop_key, value_json FROM document_custom_properties WHERE path = ?1",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![&rel], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                let mut map = BTreeMap::new();
+                for item in rows {
+                    let (prop_key, value_json) = item.map_err(|e| e.to_string())?;
+                    if value_json == r#"{"type":"number","value":null}"# {
+                        continue;
+                    }
+                    let val: CellValue = serde_json::from_str(&value_json)
+                        .map_err(|e| format!("{rel} / {prop_key}: {e}"))?;
+                    if !val.is_empty() {
+                        map.insert(prop_key, val);
+                    }
                 }
-                let val: CellValue = serde_json::from_str(&value_json)
-                    .map_err(|e| format!("{rel} / {prop_key}: {e}"))?;
-                if !val.is_empty() {
-                    map.insert(prop_key, val);
-                }
-            }
-            map
-        };
-        let backlinks = existing_backlinks.unwrap_or_else(|| load_single_backlink_count(&conn, &rel));
-        (props, backlinks)
+                map
+            };
+            let backlinks = existing_backlinks.unwrap_or_else(|| load_single_backlink_count(conn, &rel));
+            Ok((props, backlinks))
+        })?
+        .expect("create opens metadata database")
     };
 
     let row_tags: Vec<String> = tags
@@ -505,32 +525,34 @@ pub(crate) fn set_non_md_properties(
     path: &str,
     changes: &[(&str, CellValue)],
 ) -> Result<(), String> {
-    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
-    ensure_tables(&conn)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let now = now_ms();
-    for (key, value) in changes {
-        if value.is_empty() {
-            tx.execute(
-                "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
-                params![path, key],
-            )
+    with_db(db_path, true, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        } else {
-            let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT INTO document_custom_properties (path, prop_key, value_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(path, prop_key) DO UPDATE SET
-                   value_json = excluded.value_json,
-                   updated_at = excluded.updated_at",
-                params![path, key, json, now],
-            )
-            .map_err(|e| e.to_string())?;
+        let now = now_ms();
+        for (key, value) in changes {
+            if value.is_empty() {
+                tx.execute(
+                    "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
+                    params![path, key],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO document_custom_properties (path, prop_key, value_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(path, prop_key) DO UPDATE SET
+                       value_json = excluded.value_json,
+                       updated_at = excluded.updated_at",
+                    params![path, key, json, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
-    tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 /// Relocate cached and durable custom properties when files or folders move/rename.
@@ -542,72 +564,71 @@ pub(crate) fn relocate_paths(
     if moves.is_empty() {
         return Ok(());
     }
-    let Some(mut conn) = open_metadata_index(db_path, false)? else {
-        return Ok(());
-    };
-    ensure_tables(&conn)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
+    with_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
 
-    let exact_paths = || moves.iter().map(|(old, _)| old.replace('\\', "/")).collect::<Vec<_>>();
-    let cache_paths: Vec<String> = if is_folder {
-        let mut stmt = tx
-            .prepare("SELECT path FROM document_properties_cache")
-            .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        mapped
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?
-    } else {
-        exact_paths()
-    };
-    for old_path in cache_paths {
-        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
-            && new_path != old_path
-        {
-            tx.execute(
-                "UPDATE OR REPLACE document_properties_cache SET path = ?1 WHERE path = ?2",
-                params![new_path, old_path],
-            )
-            .map_err(|e| e.to_string())?;
+        let exact_paths = || moves.iter().map(|(old, _)| old.replace('\\', "/")).collect::<Vec<_>>();
+        let cache_paths: Vec<String> = if is_folder {
+            let mut stmt = tx
+                .prepare("SELECT path FROM document_properties_cache")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            exact_paths()
+        };
+        for old_path in cache_paths {
+            if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
+                && new_path != old_path
+            {
+                tx.execute(
+                    "UPDATE OR REPLACE document_properties_cache SET path = ?1 WHERE path = ?2",
+                    params![new_path, old_path],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
 
-    let custom_paths: Vec<String> = if is_folder {
-        let mut stmt = tx
-            .prepare("SELECT DISTINCT path FROM document_custom_properties")
-            .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        mapped
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?
-    } else {
-        exact_paths()
-    };
-    for old_path in custom_paths {
-        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
-            && new_path != old_path
-        {
-            tx.execute(
-                "DELETE FROM document_custom_properties WHERE path = ?1
-                 AND EXISTS (SELECT 1 FROM document_custom_properties WHERE path = ?2)",
-                params![new_path, old_path],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute(
-                "UPDATE document_custom_properties SET path = ?1 WHERE path = ?2",
-                params![new_path, old_path],
-            )
-            .map_err(|e| e.to_string())?;
+        let custom_paths: Vec<String> = if is_folder {
+            let mut stmt = tx
+                .prepare("SELECT DISTINCT path FROM document_custom_properties")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            exact_paths()
+        };
+        for old_path in custom_paths {
+            if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
+                && new_path != old_path
+            {
+                tx.execute(
+                    "DELETE FROM document_custom_properties WHERE path = ?1
+                     AND EXISTS (SELECT 1 FROM document_custom_properties WHERE path = ?2)",
+                    params![new_path, old_path],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE document_custom_properties SET path = ?1 WHERE path = ?2",
+                    params![new_path, old_path],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
 
-    tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 /// A trash key cannot be a real project path. Keep each copy independently of later files
@@ -621,19 +642,18 @@ pub(crate) fn restore_trashed_properties(db: &Path, id: &str, path: &str) -> Res
 }
 
 pub(crate) fn purge_trashed_properties(db_path: &Path, id: &str) -> Result<(), String> {
-    let Some(mut conn) = open_metadata_index(db_path, false)? else {
-        return Ok(());
-    };
-    ensure_tables(&conn)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let path = format!(":trash/{id}");
-    tx.execute("DELETE FROM document_properties_cache WHERE path = ?1", [&path])
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM document_custom_properties WHERE path = ?1", [&path])
-        .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+    with_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let path = format!(":trash/{id}");
+        tx.execute("DELETE FROM document_properties_cache WHERE path = ?1", [&path])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM document_custom_properties WHERE path = ?1", [&path])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 pub fn load_instant_view(root: &Path, scope_key: &str) -> Result<Option<BaseDocument>, String> {
@@ -644,20 +664,15 @@ pub(crate) fn load_instant_view_with_db(
     db_path: &Path,
     scope_key: &str,
 ) -> Result<Option<BaseDocument>, String> {
-    let Some(conn) = open_metadata_index(db_path, false)? else {
-        return Ok(None);
-    };
-    if !metadata_has_table(&conn, "instant_base_views").map_err(|e| e.to_string())? {
-        return Ok(None);
-    }
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT doc_json FROM instant_base_views WHERE scope_key = ?1",
-            params![scope_key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
+    let raw = with_metadata_db(db_path, false, meta_schema::NONE, |_| Ok(()), |conn| {
+        if !metadata_has_table(conn, "instant_base_views").map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        conn.prepare_cached("SELECT doc_json FROM instant_base_views WHERE scope_key = ?1")
+            .and_then(|mut stmt| stmt.query_row(params![scope_key], |row| row.get::<_, String>(0)).optional())
+            .map_err(|e| e.to_string())
+    })?
+    .flatten();
     let Some(json) = raw else {
         return Ok(None);
     };
@@ -669,18 +684,18 @@ pub(crate) fn save_instant_view(
     scope_key: &str,
     json: &str,
 ) -> Result<(), String> {
-    let conn = open_metadata_index(&project_metadata_path(root), true)?
-        .expect("create opens the metadata database");
-    ensure_tables(&conn)?;
-    conn.execute(
-        "INSERT INTO instant_base_views (scope_key, doc_json, updated_at)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(scope_key) DO UPDATE SET
-           doc_json = excluded.doc_json,
-           updated_at = excluded.updated_at",
-        params![scope_key, json, now_ms()],
-    )
-    .map_err(|e| e.to_string())?;
+    with_db(&project_metadata_path(root), true, |conn| {
+        conn.prepare_cached(
+            "INSERT INTO instant_base_views (scope_key, doc_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(scope_key) DO UPDATE SET
+               doc_json = excluded.doc_json,
+               updated_at = excluded.updated_at",
+        )
+        .and_then(|mut stmt| stmt.execute(params![scope_key, json, now_ms()]))
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -689,24 +704,29 @@ pub fn load_project_schemas(root: &Path) -> Result<Vec<PropertySchema>, String> 
 }
 
 pub(crate) fn load_project_schemas_from_db(db_path: &Path) -> Result<Vec<PropertySchema>, String> {
-    let Some(conn) = open_metadata_index(db_path, false)? else {
-        return Ok(Vec::new());
-    };
-    if !metadata_has_table(&conn, "project_property_schemas").map_err(|e| e.to_string())? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn
-        .prepare("SELECT schema_json FROM project_property_schemas ORDER BY prop_key ASC")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
-    let mut schemas = Vec::new();
-    for raw in rows {
-        let raw = raw.map_err(|e| e.to_string())?;
-        schemas.push(serde_json::from_str(&raw).map_err(|e| e.to_string())?);
-    }
-    Ok(schemas)
+    let res = with_metadata_db::<Vec<PropertySchema>, String>(
+        db_path,
+        false,
+        meta_schema::NONE,
+        |_| Ok(()),
+        |conn| {
+        if !metadata_has_table(conn, "project_property_schemas").map_err(|e| e.to_string())? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare_cached("SELECT schema_json FROM project_property_schemas ORDER BY prop_key ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut schemas = Vec::new();
+        for raw in rows {
+            let raw = raw.map_err(|e| e.to_string())?;
+            schemas.push(serde_json::from_str(&raw).map_err(|e| e.to_string())?);
+        }
+        Ok(schemas)
+    })?;
+    Ok(res.unwrap_or_default())
 }
 
 pub fn upsert_project_schemas(root: &Path, schemas: &[PropertySchema]) -> Result<(), String> {
@@ -720,29 +740,30 @@ pub(crate) fn upsert_project_schemas_with_db(
     if schemas.is_empty() {
         return Ok(());
     }
-    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
-    ensure_tables(&conn)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let ts = now_ms();
-    for schema in schemas {
-        let key = schema.key.trim();
-        if key.is_empty() || key.starts_with('$') || key.eq_ignore_ascii_case("tags") {
-            continue;
+    with_db(db_path, true, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let ts = now_ms();
+        for schema in schemas {
+            let key = schema.key.trim();
+            if key.is_empty() || key.starts_with('$') || key.eq_ignore_ascii_case("tags") {
+                continue;
+            }
+            let json = serde_json::to_string(schema).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO project_property_schemas (prop_key, schema_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(prop_key) DO UPDATE SET
+                   schema_json = excluded.schema_json,
+                   updated_at = excluded.updated_at",
+                params![key, json, ts],
+            )
+            .map_err(|e| e.to_string())?;
         }
-        let json = serde_json::to_string(schema).map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO project_property_schemas (prop_key, schema_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(prop_key) DO UPDATE SET
-               schema_json = excluded.schema_json,
-               updated_at = excluded.updated_at",
-            params![key, json, ts],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

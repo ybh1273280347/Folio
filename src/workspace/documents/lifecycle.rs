@@ -121,8 +121,10 @@ impl Workspace {
         let batch = batch.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
         match crate::trash::put_unused(&project.id, &project.root_path(), path, batch, stamp) {
             Ok(Some(entry)) => {
+                let removed_full = project.root_path().join(path);
                 self.trash.record_deleted(entry);
                 self.tree.forget_recycled_file(path);
+                self.documents.record_local_tree_path(&removed_full);
                 self.mark_graph_dirty(cx);
                 self.mark_database_dirty(cx);
                 true
@@ -181,9 +183,14 @@ impl Workspace {
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);
         let relocated = [(key.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, false, window, cx);
-        if let Some(workspace) = self.projects.directory() {
-            let root = workspace.root_path();
-            self.tree.reload_files(&root)?;
+        if self.projects.directory().is_some() {
+            self.tree.apply_file_rename(key, &renamed, new_kind);
+            self.documents.record_local_tree_path(&old);
+            self.documents.record_local_tree_path(&full);
+            self.mark_graph_dirty(cx);
+            if files::is_tex(Path::new(key)) || files::is_tex(Path::new(&renamed)) {
+                self.build.invalidate_compile_target();
+            }
             self.projects.save()?;
         }
         self.remember_session()?;
@@ -223,12 +230,26 @@ impl Workspace {
             relocated.push((item.old_key, item.new_key));
             annotation_result
         });
-        let listing = files::list_project(root).map(|(files, folders)| {
-            self.tree.replace_listing(files, folders);
-        });
-        // Even a failed listing must not discard the identities already moved on disk.
+        if !folder.is_empty() {
+            self.tree.insert_folder(folder);
+            self.documents.record_local_folder(root, folder);
+        }
+        self.tree.apply_file_moves(&relocated);
+        for (old_key, new_key) in &relocated {
+            self.documents.record_local_tree_path(&root.join(old_key));
+            self.documents.record_local_tree_path(&root.join(new_key));
+        }
+        // Even a late error must not discard the identities already moved on disk.
         self.relocate_document_references(&relocated, false, window, cx);
-        listing?;
+        if !relocated.is_empty() {
+            self.mark_graph_dirty(cx);
+            if relocated
+                .iter()
+                .any(|(old, new)| files::is_tex(Path::new(old)) || files::is_tex(Path::new(new)))
+            {
+                self.build.invalidate_compile_target();
+            }
+        }
         self.projects.save()?;
         self.remember_session()?;
         cx.notify();
@@ -262,7 +283,9 @@ impl Workspace {
         for (key, target) in keys {
             self.relocate_file_state(&key, &target, window, cx);
         }
-        self.invalidate_document_tree();
+        self.documents
+            .document_watch
+            .invalidate_stale_paths_on_folder_move();
     }
 
     fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {

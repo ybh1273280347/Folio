@@ -7,8 +7,7 @@ use crate::{
     tags::Snapshot as TagSnapshot,
 };
 use folio_graph::{GraphBuilder, GraphEdgeKind, GraphNodeKind, GraphSnapshot, normalize_rel_path};
-use rusqlite::{Connection, OpenFlags};
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, path::Path};
 
 fn node_label_for(rel_path: &str, kind: GraphNodeKind) -> String {
     let p = Path::new(rel_path);
@@ -98,65 +97,67 @@ pub(crate) fn project_graph(
     // Only listed files can originate edges. Targets added from the index can be missing.
     let source_count = graph.node_count();
 
-    if let Some(db) = db_path
-        && db.exists()
-    {
-        let mut conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        conn.busy_timeout(Duration::from_millis(250))
-            .map_err(|e| e.to_string())?;
-
-        // Both link tables must come from the same SQLite read snapshot.
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let mut add_link = |source: String, target: String, kind, label, line, node| {
-            let source = normalize_rel_path(&source);
-            let target = normalize_rel_path(&target);
-            if source.is_empty() || target.is_empty() {
-                return;
-            }
-            let Some(source_index) = graph.node_index(&source).filter(|&i| i < source_count) else {
-                return;
-            };
-            let target_index = graph.ensure_node(&target, |norm| {
-                let target_kind = match kind {
-                    GraphEdgeKind::MarkdownLink | GraphEdgeKind::CanvasAnchor => {
-                        GraphNodeKind::Unresolved
+    if let Some(db) = db_path {
+        crate::storage::with_metadata_db(
+            db,
+            false,
+            crate::storage::meta_schema::NONE,
+            |_| Ok(()),
+            |conn| -> Result<(), String> {
+                // Both link tables must come from the same SQLite read snapshot.
+                let tx = conn.transaction().map_err(|e| e.to_string())?;
+                let mut add_link = |source: String, target: String, kind, label, line, node| {
+                    let source = normalize_rel_path(&source);
+                    let target = normalize_rel_path(&target);
+                    if source.is_empty() || target.is_empty() {
+                        return;
                     }
-                    _ if classify_node_path(&target) != GraphNodeKind::Attachment => {
-                        GraphNodeKind::Unresolved
-                    }
-                    _ => GraphNodeKind::Attachment,
+                    let Some(source_index) = graph.node_index(&source).filter(|&i| i < source_count) else {
+                        return;
+                    };
+                    let target_index = graph.ensure_node(&target, |norm| {
+                        let target_kind = match kind {
+                            GraphEdgeKind::MarkdownLink | GraphEdgeKind::CanvasAnchor => {
+                                GraphNodeKind::Unresolved
+                            }
+                            _ if classify_node_path(&target) != GraphNodeKind::Attachment => {
+                                GraphNodeKind::Unresolved
+                            }
+                            _ => GraphNodeKind::Attachment,
+                        };
+                        (
+                            target_kind,
+                            node_label_for(norm, target_kind),
+                            collect_tags_for_path(&target, tag_snapshot, &tag_map),
+                        )
+                    });
+                    graph.add_edge(source_index, target_index, kind, label, line, node);
                 };
-                (
-                    target_kind,
-                    node_label_for(norm, target_kind),
-                    collect_tags_for_path(&target, tag_snapshot, &tag_map),
-                )
-            });
-            graph.add_edge(source_index, target_index, kind, label, line, node);
-        };
-        markdown_links::visit_active_links(&tx, |source, target, label, line, kind| {
-            let edge_kind = match kind {
-                MarkdownLinkKind::Link => GraphEdgeKind::MarkdownLink,
-                MarkdownLinkKind::Image => GraphEdgeKind::MarkdownImage,
-                MarkdownLinkKind::Definition => GraphEdgeKind::MarkdownDef,
-            };
-            add_link(source, target, edge_kind, label, Some(line), None);
-        })
-        .map_err(|e| e.to_string())?;
-        canvas_index::visit_active_links(&tx, |source, target, node, label| {
-            let node = (!node.is_empty()).then_some(node);
-            add_link(
-                source,
-                target,
-                GraphEdgeKind::CanvasAnchor,
-                label,
-                None,
-                node,
-            );
-        })
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+                markdown_links::visit_active_links(&tx, |source, target, label, line, kind| {
+                    let edge_kind = match kind {
+                        MarkdownLinkKind::Link => GraphEdgeKind::MarkdownLink,
+                        MarkdownLinkKind::Image => GraphEdgeKind::MarkdownImage,
+                        MarkdownLinkKind::Definition => GraphEdgeKind::MarkdownDef,
+                    };
+                    add_link(source, target, edge_kind, label, Some(line), None);
+                })
+                .map_err(|e| e.to_string())?;
+                canvas_index::visit_active_links(&tx, |source, target, node, label| {
+                    let node = (!node.is_empty()).then_some(node);
+                    add_link(
+                        source,
+                        target,
+                        GraphEdgeKind::CanvasAnchor,
+                        label,
+                        None,
+                        node,
+                    );
+                })
+                .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(())
+            },
+        )?;
     }
 
     Ok(graph.finish())

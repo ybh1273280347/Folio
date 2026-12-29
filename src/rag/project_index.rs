@@ -224,45 +224,57 @@ pub(crate) fn search_library(
     cache.search(&store, query, drafts).map_err(store_error)
 }
 
-// Keep user choices in project metadata so replacing the derived RAG index preserves them.
-fn open_pdf_ocr_ignores(root: &Path, create: bool) -> Result<Option<Connection>, String> {
-    let db = crate::storage::project_metadata_path(root);
-    let Some(conn) = crate::storage::open_metadata_index(&db, create)? else {
-        return Ok(None);
-    };
-    if create {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pdf_ocr_ignores (content_hash TEXT NOT NULL PRIMARY KEY);",
-        )
-        .map_err(|e| e.to_string())?;
-    } else if !crate::storage::metadata_has_table(&conn, "pdf_ocr_ignores")
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(None);
-    }
-    Ok(Some(conn))
+fn ensure_pdf_ocr_ignores_schema(conn: &mut Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pdf_ocr_ignores (content_hash TEXT NOT NULL PRIMARY KEY);",
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Content fingerprints survive renames. Replacing a PDF with new content gets a fresh reminder.
 pub(crate) fn load_pdf_ocr_ignores(root: &Path) -> Result<HashSet<String>, String> {
-    let Some(conn) = open_pdf_ocr_ignores(root, false)? else {
-        return Ok(HashSet::new());
-    };
-    let mut stmt = conn
-        .prepare("SELECT content_hash FROM pdf_ocr_ignores")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
-    rows.collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())
+    let db = crate::storage::project_metadata_path(root);
+    let res = crate::storage::with_metadata_db(
+        &db,
+        false,
+        crate::storage::meta_schema::NONE,
+        |_| Ok(()),
+        |conn| {
+            if !crate::storage::metadata_has_table(conn, "pdf_ocr_ignores")
+                .map_err(|e| e.to_string())?
+            {
+                return Ok(HashSet::new());
+            }
+            let mut stmt = conn
+                .prepare_cached("SELECT content_hash FROM pdf_ocr_ignores")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
+            rows.collect::<Result<HashSet<_>, _>>()
+                .map_err(|e| e.to_string())
+        },
+    )?;
+    Ok(res.unwrap_or_default())
 }
 
 pub(crate) fn set_pdf_ocr_ignored(root: &Path, hash: &str, ignored: bool) -> Result<(), String> {
-    let conn = open_pdf_ocr_ignores(root, true)?.expect("create opens the metadata database");
-    let sql = if ignored {
-        "INSERT INTO pdf_ocr_ignores (content_hash) VALUES (?1) ON CONFLICT DO NOTHING"
-    } else {
-        "DELETE FROM pdf_ocr_ignores WHERE content_hash = ?1"
-    };
-    conn.execute(sql, [hash]).map_err(|e| e.to_string())?;
+    let db = crate::storage::project_metadata_path(root);
+    crate::storage::with_metadata_db(
+        &db,
+        true,
+        crate::storage::meta_schema::PDF_OCR_IGNORES,
+        ensure_pdf_ocr_ignores_schema,
+        |conn| {
+            let sql = if ignored {
+                "INSERT INTO pdf_ocr_ignores (content_hash) VALUES (?1) ON CONFLICT DO NOTHING"
+            } else {
+                "DELETE FROM pdf_ocr_ignores WHERE content_hash = ?1"
+            };
+            conn.prepare_cached(sql)
+                .and_then(|mut stmt| stmt.execute([hash]))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

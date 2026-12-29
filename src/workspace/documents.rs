@@ -9,6 +9,7 @@ mod links;
 #[cfg(test)]
 mod relocation_tests;
 mod save_batch;
+mod self_echo;
 mod view;
 mod lifecycle;
 mod mount;
@@ -780,6 +781,20 @@ impl Documents {
         self.source_version
     }
 
+    pub(super) fn record_local_write(&mut self, path: &Path) {
+        self.document_watch.self_echoes.record_write(path);
+    }
+
+    pub(super) fn record_local_tree_path(&mut self, path: &Path) {
+        self.document_watch.self_echoes.record_tree_path(path);
+    }
+
+    pub(super) fn record_local_folder(&mut self, root: &Path, rel_folder: &str) {
+        self.document_watch
+            .self_echoes
+            .record_folder_and_ancestors(root, rel_folder);
+    }
+
     fn source_changed(&mut self, path: &str) {
         if files::is_canvas(path) {
             self.canvas_changed.insert(path.to_owned());
@@ -798,6 +813,7 @@ pub(super) struct DocumentWatch {
     changed_at: Option<Instant>,
     paths: BTreeSet<PathBuf>,
     tree: bool,
+    self_echoes: self_echo::SelfEchoTracker,
 }
 
 impl DocumentWatch {
@@ -815,6 +831,12 @@ impl DocumentWatch {
     fn invalidate_tree(&mut self) {
         self.paths.clear();
         self.tree = true;
+    }
+
+    fn invalidate_stale_paths_on_folder_move(&mut self) {
+        if !self.paths.is_empty() {
+            self.invalidate_tree();
+        }
     }
 }
 
@@ -929,6 +951,7 @@ impl Workspace {
         let key = self.documents.open_buffer_at(path).map(|(key, _)| key.to_owned());
         let buffer = key.as_ref().map(|key| &mut self.documents.open.get_mut(key).expect("opened .base document").buffer);
         overwrite_base_at(path, text, buffer)?;
+        self.documents.record_local_write(path);
         if let Some(key) = key {
             self.documents.source_changed(&key);
             self.documents.base_changed.remove(&key);
@@ -1001,9 +1024,11 @@ impl Workspace {
         };
         match result {
             Ok(saved) => {
+                let saved_full_path = document.path.clone();
                 let draft = document.buffer.canvas().cloned();
                 let saved_text = if draft.is_some() { String::new() } else { saved.text.clone() };
                 document.buffer.apply_save(SaveOutcome::Saved(saved));
+                self.documents.record_local_write(&saved_full_path);
                 if let Some(draft) = draft {
                     self.sync_saved_canvas(path, &draft, cx);
                 } else {
@@ -1042,16 +1067,25 @@ impl Workspace {
     }
 
     pub(super) fn save_workspace_document(
-        &self,
+        &mut self,
         path: &str,
         text: &str,
         expected_revision: &str,
     ) -> io::Result<Result<files::DiskDocument, files::DiskDocument>> {
-        if let Some(root) = self.projects.directory().map(Project::root_path) {
-            files::save_document(&root, path, text, expected_revision)
+        let (full, result) = if let Some(root) = self.projects.directory().map(Project::root_path) {
+            let full = files::project_path(&root, path)?;
+            let res = files::save_document_at(&full, text, expected_revision)?;
+            (full, res)
         } else {
-            files::save_document_at(Path::new(path), text, expected_revision)
+            let full = PathBuf::from(path);
+            let res = files::save_document_at(&full, text, expected_revision)?;
+            (full, res)
+        };
+        if result.is_ok() {
+            self.documents.record_local_write(&full);
+            self.schedule_rag_sync();
         }
+        Ok(result)
     }
 
     pub(super) fn save_open_buffers(
@@ -1119,6 +1153,9 @@ impl Workspace {
             Err(disk) => SaveOutcome::Conflict(disk),
         };
         let saved = matches!(&outcome, SaveOutcome::Saved(_));
+        if saved {
+            self.documents.record_local_write(path);
+        }
         if let Some(key) = open_key {
             let document = self.documents.open.get_mut(key).expect("opened document");
             if !document.buffer.apply_save(outcome) {
@@ -1582,8 +1619,24 @@ impl Workspace {
     }
     pub(super) fn refresh_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let root = self.projects.directory().map(Project::root_path);
-        let previous: BTreeSet<_> = self.tree.files().iter().map(|file| file.path.clone()).collect();
-        let refresh_tree = self.documents.document_watch.paths.is_empty() || self.documents.document_watch.tree;
+        let had_watch_paths = !self.documents.document_watch.paths.is_empty();
+        let watch_tree = self.documents.document_watch.tree;
+        if had_watch_paths
+            && self
+                .documents
+                .document_watch
+                .self_echoes
+                .filter_confirmed_echoes(&mut self.documents.document_watch.paths)
+        {
+            self.documents.document_watch.tree = false;
+            return Ok(());
+        }
+        let refresh_tree = self.documents.document_watch.paths.is_empty() || watch_tree;
+        let previous: BTreeSet<String> = if refresh_tree {
+            self.tree.files().iter().map(|file| file.path.clone()).collect()
+        } else {
+            BTreeSet::new()
+        };
         if let Some(root) = &root {
             if refresh_tree {
                 self.tree.reload_watched_listing(root)?;
@@ -1672,10 +1725,20 @@ impl Workspace {
         }
         if refresh_tree {
             self.reconcile_rag_on_tree_change(&previous);
-        }
-        if refresh_tree || !changed.is_empty() {
             self.schedule_rag_sync();
             self.mark_database_dirty(cx);
+        } else if !changed.is_empty() {
+            self.schedule_rag_sync();
+            for path in &changed {
+                let key = if let Some(root) = &root {
+                    path.strip_prefix(root)
+                        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+                } else {
+                    path.to_string_lossy().into_owned()
+                };
+                self.mark_database_file_dirty(&key, cx);
+            }
         }
         self.documents.document_watch.tree = false;
         let mut updated_sources = Vec::new();

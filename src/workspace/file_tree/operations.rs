@@ -443,9 +443,13 @@ impl Workspace {
         self.tree.focused_folder = Some(renamed.clone());
         self.expand_ancestors(&renamed);
         // Folder-local .folio stores move with the directory.
-        self.tree.reload_watched_listing(&root)?;
+        self.tree.apply_folder_relocate(source, &renamed);
+        self.documents.record_local_tree_path(&root.join(source));
+        self.documents.record_local_folder(&root, &renamed);
         let relocated = [(source.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, true, window, cx);
+        self.mark_graph_dirty(cx);
+        self.build.invalidate_compile_target();
         self.projects.save()?;
         self.remember_session()?;
         if !cx.reduce_motion() {
@@ -662,8 +666,11 @@ impl Workspace {
         let (file, handle) = files::create_markdown_in(&root, None)?;
         let stamp = self.settings.recycle_unused_documents.then(|| files::NewFileStamp::read(&handle)).transpose()?;
         drop(handle);
-        self.tree.reload_files(&root)?;
+        self.tree.insert_file(file.clone());
+        self.documents.record_local_tree_path(&root.join(&file.path));
         self.mark_graph_dirty(cx);
+        self.mark_database_dirty(cx);
+        self.schedule_rag_sync();
         self.expand_ancestors(&file.path);
         self.open_reading_pane_with_width(&file, initial_width, window, cx);
         self.documents.register_new_file(&file.path, stamp);
@@ -741,9 +748,15 @@ impl Workspace {
                 crate::i18n::workspace::untitled_ext(ext, n)
             })?,
         };
-        self.tree.reload_files(&root)?;
+        self.tree.insert_file(file.clone());
+        self.documents.record_local_tree_path(&root.join(&file.path));
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
+        self.mark_database_dirty(cx);
+        if files::is_tex(Path::new(&file.path)) {
+            self.build.invalidate_compile_target();
+        }
+        self.schedule_rag_sync();
         self.open_file(&file, window, cx)?;
         self.documents.register_new_file(&file.path, stamp);
         Ok(())
@@ -1007,11 +1020,12 @@ impl Workspace {
             NameAction::CreateFolder => {
                 let root = self.projects.directory().expect("folder creation has a directory").root_path();
                 files::create_folder(&root, &name)?;
-                self.tree.reload_watched_listing(&root)?;
                 let created = name
                     .trim()
                     .trim_matches(['/', '\\'])
                     .replace('\\', "/");
+                self.tree.insert_folder(&created);
+                self.documents.record_local_folder(&root, &created);
                 self.expand_ancestors(&created);
             }
             NameAction::RenameFile(path) => {
@@ -1022,9 +1036,13 @@ impl Workspace {
                 let renamed = files::rename_folder(&root, &folder_path, &name)?;
                 if renamed != folder_path {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
-                    self.tree.reload_watched_listing(&root)?;
+                    self.tree.apply_folder_relocate(&folder_path, &renamed);
+                    self.documents.record_local_tree_path(&root.join(&folder_path));
+                    self.documents.record_local_folder(&root, &renamed);
                     let relocated = [(folder_path, renamed)];
                     self.relocate_document_references(&relocated, true, window, cx);
+                    self.mark_graph_dirty(cx);
+                    self.build.invalidate_compile_target();
                     self.projects.save()?;
                 }
             }

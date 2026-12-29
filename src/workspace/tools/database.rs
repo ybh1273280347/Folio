@@ -446,9 +446,14 @@ impl Workspace {
                 })?;
             file.write_all(json.as_bytes()).map_err(write_error)?;
         }
-        self.tree.reload_files(root).map_err(|e| Failure::new("refresh_failed", e.to_string()))?;
+        self.tree.insert_file(crate::files::ProjectFile {
+            kind: crate::files::FileKind::Base,
+            path: rel.clone(),
+        });
+        self.documents.record_local_tree_path(&full);
         self.expand_ancestors(&rel);
         self.mark_database_dirty(cx);
+        self.schedule_rag_sync();
         cx.notify();
 
         Ok(json!({

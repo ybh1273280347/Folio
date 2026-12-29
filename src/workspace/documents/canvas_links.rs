@@ -428,7 +428,10 @@ impl Workspace {
                 return;
             }
         };
-        let _ = self.tree.reload_files(&root);
+        self.tree.insert_file(created.clone());
+        self.documents.record_local_tree_path(&root.join(&created.path));
+        self.mark_graph_dirty(cx);
+        self.mark_database_dirty(cx);
         let Some(pending) = self.documents.pending_canvas_insert.take() else {
             return;
         };

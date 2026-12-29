@@ -455,10 +455,6 @@ impl Workspace {
         self.mark_database_dirty(cx);
     }
 
-    pub(in crate::workspace) fn invalidate_document_tree(&mut self) {
-        self.documents.document_watch.invalidate_tree();
-    }
-
     pub(in crate::workspace) fn refresh_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         // Manual refresh reconciles all drafts, regardless of watcher event filtering.
         self.documents.document_watch.invalidate_tree();

@@ -386,16 +386,45 @@ impl FileTree {
         self.prune_clipboard_path(path);
     }
 
-    pub(super) fn reload_files(&mut self, root: &Path) -> io::Result<()> {
-        self.files = files::list_files(root)?;
-        self.listing_revision += 1;
-        Ok(())
-    }
-
     pub(super) fn reload_watched_listing(&mut self, root: &Path) -> io::Result<()> {
         let (files, folders) = files::list_project(root)?;
         self.replace_listing(files, folders);
         Ok(())
+    }
+
+    pub(super) fn insert_file(&mut self, file: ProjectFile) {
+        insert_project_file(&mut self.files, &mut self.folders, file);
+        self.listing_revision += 1;
+    }
+
+    pub(super) fn insert_folder(&mut self, rel_folder: &str) {
+        if insert_folder_with_ancestors(&mut self.folders, rel_folder) {
+            self.listing_revision += 1;
+        }
+    }
+
+    pub(super) fn apply_file_rename(&mut self, old: &str, new: &str, new_kind: files::FileKind) {
+        apply_project_file_rename(&mut self.files, &mut self.folders, old, new, new_kind);
+        self.listing_revision += 1;
+    }
+
+    pub(super) fn apply_file_moves(&mut self, moves: &[(String, String)]) {
+        if moves.is_empty() {
+            return;
+        }
+        for (old, new) in moves {
+            let kind = files::FileKind::for_open_path(Path::new(new));
+            apply_project_file_rename(&mut self.files, &mut self.folders, old, new, kind);
+        }
+        self.listing_revision += 1;
+    }
+
+    pub(super) fn apply_folder_relocate(&mut self, old: &str, renamed: &str) {
+        apply_project_folder_relocate(&mut self.files, &mut self.folders, old, renamed);
+        self.listing_revision += 1;
+        if self.focused_folder.as_ref().is_some_and(|folder| !self.folders.contains(folder)) {
+            self.focused_folder = None;
+        }
     }
 
     pub(super) fn reset_selection(&mut self) {
@@ -446,5 +475,164 @@ impl FileTree {
                 }
             }
         }
+    }
+}
+
+fn cmp_ci_path(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut a_chars = a.chars().flat_map(char::to_lowercase);
+    let mut b_chars = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a_chars.next(), b_chars.next()) {
+            (Some(ac), Some(bc)) => match ac.cmp(&bc) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return a.cmp(b),
+        }
+    }
+}
+
+fn insert_folder_with_ancestors(folders: &mut Vec<String>, rel_folder: &str) -> bool {
+    let clean = rel_folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
+    if clean.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = clean.split('/').filter(|p| !p.is_empty()).collect();
+    if parts
+        .iter()
+        .any(|part| files::EXCLUDED_DIRECTORIES.contains(part))
+    {
+        return false;
+    }
+    let mut changed = false;
+    let mut prefix = String::new();
+    for part in parts {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        if let Err(idx) = folders.binary_search_by(|existing| cmp_ci_path(existing, &prefix)) {
+            folders.insert(idx, prefix.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn insert_project_file(files_list: &mut Vec<ProjectFile>, folders: &mut Vec<String>, file: ProjectFile) {
+    if let Some((parent, _)) = file.path.rsplit_once('/') {
+        insert_folder_with_ancestors(folders, parent);
+    }
+    match files_list.binary_search_by(|existing| cmp_ci_path(&existing.path, &file.path)) {
+        Ok(idx) => files_list[idx] = file,
+        Err(idx) => files_list.insert(idx, file),
+    }
+}
+
+fn apply_project_file_rename(
+    files_list: &mut Vec<ProjectFile>,
+    folders: &mut Vec<String>,
+    old: &str,
+    new: &str,
+    new_kind: files::FileKind,
+) {
+    if let Ok(idx) = files_list.binary_search_by(|existing| cmp_ci_path(&existing.path, old)) {
+        files_list.remove(idx);
+    } else {
+        files_list.retain(|existing| existing.path != old);
+    }
+    insert_project_file(
+        files_list,
+        folders,
+        ProjectFile {
+            path: new.to_owned(),
+            kind: new_kind,
+        },
+    );
+}
+
+fn apply_project_folder_relocate(
+    files_list: &mut Vec<ProjectFile>,
+    folders: &mut Vec<String>,
+    old: &str,
+    renamed: &str,
+) {
+    for folder in folders.iter_mut() {
+        if let Some(mapped) =
+            files::remap_project_path_by(folder, std::iter::once((old, renamed)), true, str::eq)
+        {
+            *folder = mapped;
+        }
+    }
+    insert_folder_with_ancestors(folders, renamed);
+    folders.sort_by(|a, b| cmp_ci_path(a, b));
+    folders.dedup();
+
+    for file in files_list.iter_mut() {
+        if let Some(mapped) =
+            files::remap_project_path_by(&file.path, std::iter::once((old, renamed)), true, str::eq)
+        {
+            file.path = mapped;
+        }
+    }
+    files_list.sort_by(|a, b| cmp_ci_path(&a.path, &b.path));
+    files_list.dedup_by(|a, b| a.path == b.path);
+}
+
+#[cfg(test)]
+mod incremental_tree_tests {
+    use super::*;
+    use crate::files::FileKind;
+
+    #[::core::prelude::v1::test]
+    fn incremental_mutations_preserve_sorted_order_and_folder_ancestors() {
+        let mut files = vec![
+            ProjectFile { path: "alpha.md".into(), kind: FileKind::Markdown },
+            ProjectFile { path: "notes/b.md".into(), kind: FileKind::Markdown },
+            ProjectFile { path: "notes/sub/c.md".into(), kind: FileKind::Markdown },
+        ];
+        let mut folders = vec!["notes".into(), "notes/sub".into()];
+
+        // Insert file in new nested folder inserts ancestors in sorted order.
+        insert_project_file(
+            &mut files,
+            &mut folders,
+            ProjectFile { path: "Drafts/2026/idea.md".into(), kind: FileKind::Markdown },
+        );
+        assert_eq!(folders, vec!["Drafts", "Drafts/2026", "notes", "notes/sub"]);
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            vec!["alpha.md", "Drafts/2026/idea.md", "notes/b.md", "notes/sub/c.md"]
+        );
+
+        // Rename file moves it to exact sorted position and updates FileKind.
+        apply_project_file_rename(&mut files, &mut folders, "alpha.md", "notes/alpha.tex", FileKind::Text);
+        assert_eq!(
+            files.iter().map(|f| (f.path.as_str(), f.kind)).collect::<Vec<_>>(),
+            vec![
+                ("Drafts/2026/idea.md", FileKind::Markdown),
+                ("notes/alpha.tex", FileKind::Text),
+                ("notes/b.md", FileKind::Markdown),
+                ("notes/sub/c.md", FileKind::Markdown),
+            ]
+        );
+
+        // Relocate folder updates folder, child folders, and all descendant files.
+        apply_project_folder_relocate(&mut files, &mut folders, "notes", "Archive/notes");
+        assert_eq!(
+            folders,
+            vec!["Archive", "Archive/notes", "Archive/notes/sub", "Drafts", "Drafts/2026"]
+        );
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            vec![
+                "Archive/notes/alpha.tex",
+                "Archive/notes/b.md",
+                "Archive/notes/sub/c.md",
+                "Drafts/2026/idea.md",
+            ]
+        );
     }
 }

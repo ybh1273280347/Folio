@@ -45,6 +45,8 @@ mod database;
 mod graph;
 #[path = "../src/graph/pane/geometry.rs"]
 mod graph_geometry;
+#[path = "../src/workspace/documents/self_echo.rs"]
+mod self_echo;
 
 use database::{
     model::{
@@ -681,8 +683,9 @@ fn run_stage_d() {
         for i in 0..30 {
             let mut s = session.clone();
             s.active = format!("notes/tab_{:02}.md", i % 20);
-            storage::save_workspace_session("proj-bench", Some(&s)).expect("save session");
+            storage::queue_workspace_session("proj-bench", Some(s));
         }
+        storage::flush_pending_workspace_sessions().expect("flush coalesced sessions");
         30usize
     });
 
@@ -696,12 +699,20 @@ fn run_stage_d() {
             kind: FileKind::Markdown,
         })
         .collect();
+    let mut echo_tracker = self_echo::SelfEchoTracker::default();
+    echo_tracker.record_write(&big_md_path);
     measure("5d_self_echo_10k_paths", 20, |_| {
-        // Baseline mirrors refresh_files: unconditional 10k BTreeSet clone + full disk read & SHA-256.
+        // Phase 5D: SelfEchoTracker verifies exact (mtime_ns, size) and short-circuits
+        // before cloning 10k tree paths or running SHA-256 read_document_at.
+        let mut batch = BTreeSet::from([big_md_path.clone()]);
+        if echo_tracker.filter_confirmed_echoes(&mut batch) {
+            return 1usize;
+        }
         let prev: BTreeSet<String> = tree_files.iter().map(|f| f.path.clone()).collect();
         let disk = files::read_document_at(&big_md_path).expect("read doc");
         prev.len() + disk.revision.len()
     });
+    storage::close_metadata_db(&db_path);
 }
 
 // ============================================================================

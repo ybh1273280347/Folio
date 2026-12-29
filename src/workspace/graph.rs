@@ -267,16 +267,21 @@ impl Workspace {
                         return;
                     }
                 }
-                if let Ok((files, folders)) = files::list_project(&root) {
-                    self.tree.replace_listing(files, folders);
+                let file = ProjectFile {
+                    kind: FileKind::for_open_path(&full),
+                    path: target_rel.clone(),
+                };
+                self.tree.insert_file(file.clone());
+                if let Some((parent, _)) = target_rel.rsplit_once('/') {
+                    self.documents.record_local_folder(&root, parent);
                 }
+                self.documents.record_local_tree_path(&full);
+                self.documents.record_local_write(&full);
                 self.expand_ancestors(&target_rel);
                 self.sync_project_markdown_links(cx);
                 self.mark_graph_dirty(cx);
-                let file = ProjectFile {
-                    kind: FileKind::for_open_path(&full),
-                    path: target_rel,
-                };
+                self.mark_database_dirty(cx);
+                self.schedule_rag_sync();
                 if let Err(error) = self.open_file(&file, window, cx) {
                     self.report(error, cx);
                 }
@@ -373,7 +378,9 @@ impl Workspace {
         let next_text = append_entry(&disk.text);
         match files::save_document(&root, source_rel, &next_text, &disk.revision) {
             Ok(Ok(saved)) => {
+                self.documents.record_local_write(&root.join(source_rel));
                 self.sync_markdown_links_from_text(source_rel, &saved.text, cx);
+                self.schedule_rag_sync();
                 self.report(
                     crate::i18n::graph::appended_link_notice(&source_name, target_title, true),
                     cx,
