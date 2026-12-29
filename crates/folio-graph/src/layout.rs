@@ -4,7 +4,7 @@ use crate::{GraphColorMode, GraphNodeKind, GraphSnapshot, VisibleGraph};
 use std::collections::HashMap;
 
 pub const DEFAULT_WARMUP_STEPS: usize = 48;
-/// Graphs up to this visible node count warm up synchronously (< 1 ms); larger graphs
+/// Graphs up to this visible node count warm up synchronously. Larger graphs
 /// run warmup asynchronously or progressively so opening the graph never blocks the UI thread.
 pub const SYNC_WARMUP_MAX_NODES: usize = 160;
 const BARNES_HUT_THETA_SQ: f32 = 0.75 * 0.75;
@@ -184,6 +184,8 @@ pub struct GraphSimulation {
     quad_nodes: Vec<QuadNode>,
     bh_stack: Vec<u32>,
     cluster_sums: HashMap<u64, (f32, f32, usize)>,
+    collision_heads: HashMap<(i32, i32), usize>,
+    collision_next: Vec<Option<usize>>,
 }
 
 impl GraphSimulation {
@@ -210,6 +212,8 @@ impl GraphSimulation {
             quad_nodes: Vec::new(),
             bh_stack: Vec::with_capacity(64),
             cluster_sums: HashMap::new(),
+            collision_heads: HashMap::new(),
+            collision_next: Vec::new(),
         };
         if visible.visible_nodes.len() <= SYNC_WARMUP_MAX_NODES {
             sim.warmup_steps(snapshot, visible, color_mode, DEFAULT_WARMUP_STEPS);
@@ -326,55 +330,45 @@ impl GraphSimulation {
             .collect();
         ring1.sort_by(|&a, &b| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id));
 
-        let r1 = (96.0 + (ring1.len() as f32) * 7.0).clamp(96.0, 152.0);
-        let mut ring1_angle: HashMap<usize, f32> = HashMap::with_capacity(ring1.len());
-        let count1 = ring1.len().max(1);
-        for (k, &ni) in ring1.iter().enumerate() {
-            let angle =
-                -std::f32::consts::FRAC_PI_2 + (k as f32 / count1 as f32) * std::f32::consts::TAU;
-            self.positions[ni] = (r1 * angle.cos(), r1 * angle.sin());
-            ring1_angle.insert(ni, angle);
-        }
-
-        let mut ring2: Vec<usize> = visible
-            .visible_nodes
-            .iter()
-            .copied()
-            .filter(|&i| parent[i].is_some_and(|p| p != center_idx))
-            .collect();
-        ring2.sort_by(|&a, &b| {
-            let pa = parent[a]
-                .and_then(|p| ring1_angle.get(&p))
-                .copied()
-                .unwrap_or(0.0);
-            let pb = parent[b]
-                .and_then(|p| ring1_angle.get(&p))
-                .copied()
-                .unwrap_or(0.0);
-            pa.total_cmp(&pb)
-                .then_with(|| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id))
-        });
-
-        let r2 = r1 + 92.0;
         let mut by_parent: HashMap<usize, Vec<usize>> = HashMap::new();
-        for ni in ring2 {
-            let p = parent[ni].unwrap_or(center_idx);
-            by_parent.entry(p).or_default().push(ni);
-        }
-        let sector_span = (std::f32::consts::TAU / count1 as f32).min(1.05);
-        for (p, children) in by_parent {
-            let base = ring1_angle.get(&p).copied().unwrap_or(0.0);
-            let m = children.len();
-            for (idx, child) in children.into_iter().enumerate() {
-                let offset = if m == 1 {
-                    0.0
-                } else {
-                    let frac = (idx as f32 / (m - 1) as f32) - 0.5;
-                    frac * sector_span * 0.82
-                };
-                let angle = base + offset;
-                self.positions[child] = (r2 * angle.cos(), r2 * angle.sin());
+        for &i in &visible.visible_nodes {
+            if let Some(p) = parent[i] && p != center_idx {
+                by_parent.entry(p).or_default().push(i);
             }
+        }
+        for children in by_parent.values_mut() {
+            children.sort_by(|&a, &b| snapshot.nodes[a].id.cmp(&snapshot.nodes[b].id));
+        }
+
+        // Reserve an arc for the parent and for each second-ring title.
+        let pitch = |i: usize| {
+            let title = snapshot.nodes[i].label.chars().count().min(17) as f32;
+            60. + visible.node_radius(i, snapshot.nodes[i].kind) * 2. + title * 3.
+        };
+        let sectors: Vec<_> = ring1.iter().map(|&i| {
+            let children = by_parent.get(&i).map(Vec::as_slice).unwrap_or_default();
+            let span = pitch(i).max(children.iter().map(|&c| pitch(c)).sum::<f32>() * 0.6);
+            (i, children, span)
+        }).collect();
+        let total: f32 = sectors.iter().map(|s| s.2).sum();
+        let r1 = (total / std::f32::consts::TAU).max(152.);
+        let r2 = (r1 + 148.).max(r1 / 0.6);
+        let mut start = -std::f32::consts::FRAC_PI_2;
+        for (k, (i, children, span)) in sectors.into_iter().enumerate() {
+            let sector = std::f32::consts::TAU * span / total;
+            if k == 0 {
+                start -= sector * 0.5;
+            }
+            let angle = start + sector * 0.5;
+            self.positions[i] = (r1 * angle.cos(), r1 * angle.sin());
+            let count = children.len() as f32;
+            let arc = sector.min(count * 136. / r2);
+            for (j, &child) in children.iter().enumerate() {
+                let offset = ((j as f32 + 0.5) / count - 0.5) * arc;
+                let theta = angle + offset;
+                self.positions[child] = (r2 * theta.cos(), r2 * theta.sin());
+            }
+            start += sector;
         }
 
         self.temperature = 0.0;
@@ -421,7 +415,7 @@ impl GraphSimulation {
         self.forces.resize(n, (0.0f32, 0.0f32));
         self.forces.fill((0.0f32, 0.0f32));
         let active = &visible.visible_nodes;
-        let repulsion_k = 5200.0;
+        let repulsion_k = 9000.0;
 
         // Exact pairwise repulsion for <= 160 visible nodes; Barnes-Hut quadtree beyond that.
         if active.len() <= SYNC_WARMUP_MAX_NODES {
@@ -512,8 +506,8 @@ impl GraphSimulation {
                 + visible.visible_out_degree[a]
                 + visible.visible_in_degree[b]
                 + visible.visible_out_degree[b];
-            let rest_len = 86.0 + (deg_sum as f32).sqrt() * 14.0;
-            let stiffness = 0.085 * (1.0 + ((edge.weight.min(4) - 1) as f32) * 0.15);
+            let rest_len = 130.0 + (deg_sum as f32).sqrt() * 18.0;
+            let stiffness = 0.055 * (1.0 + ((edge.weight.min(4) - 1) as f32) * 0.15);
             let pull = (dist - rest_len) * stiffness;
             let inv_dist = 1.0 / dist;
             let fx = dx * inv_dist * pull;
@@ -546,7 +540,7 @@ impl GraphSimulation {
         for &ni in active {
             let (x, y) = self.positions[ni];
             let deg = visible.visible_in_degree[ni] + visible.visible_out_degree[ni];
-            let center_pull = if deg == 0 { 0.036 } else { 0.018 };
+            let center_pull = if deg == 0 { 0.006 } else { 0.008 };
             self.forces[ni].0 -= x * center_pull;
             self.forces[ni].1 -= y * center_pull;
 
@@ -557,13 +551,12 @@ impl GraphSimulation {
             {
                 let cx = sx / cnt as f32;
                 let cy = sy / cnt as f32;
-                self.forces[ni].0 += (cx - x) * 0.022;
-                self.forces[ni].1 += (cy - y) * 0.022;
+                self.forces[ni].0 += (cx - x) * 0.008;
+                self.forces[ni].1 += (cy - y) * 0.008;
             }
         }
 
         let step_scale = (dt * 28.0).clamp(0.4, 1.4);
-        let mut max_move = 0.0f32;
         for &ni in active {
             if self.pinned[ni] {
                 self.velocities[ni] = (0.0, 0.0);
@@ -582,12 +575,54 @@ impl GraphSimulation {
             };
             let dx = vx * step_scale;
             let dy = vy * step_scale;
-            self.velocities[ni] = (vx, vy);
+            // Reuse the force buffer for the pre-projection positions.
+            self.forces[ni] = self.positions[ni];
             self.positions[ni].0 += dx;
             self.positions[ni].1 += dy;
-            max_move = max_move.max((dx * dx + dy * dy).sqrt());
         }
 
+        // One cell covers the largest pair of radii plus the 32-unit gap.
+        self.collision_heads.clear();
+        self.collision_next.resize(n, None);
+        let radius = |i: usize| visible.node_radius(i, snapshot.nodes[i].kind);
+        for &a in active {
+            let (x, y) = self.positions[a];
+            let col = (x / 64.).floor() as i32;
+            let row = (y / 64.).floor() as i32;
+            for cx in col - 1..=col + 1 {
+                for cy in row - 1..=row + 1 {
+                    let mut next = self.collision_heads.get(&(cx, cy)).copied();
+                    while let Some(b) = next {
+                        next = self.collision_next[b];
+                        let dx = self.positions[a].0 - self.positions[b].0;
+                        let dy = self.positions[a].1 - self.positions[b].1;
+                        let gap = radius(a) + radius(b) + 32.;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 >= gap * gap { continue; }
+                        let d = d2.sqrt();
+                        let (ux, uy) = if d == 0. { (1., 0.) } else { (dx / d, dy / d) };
+                        let push = (gap - d) * if self.pinned[a] || self.pinned[b] { 1. } else { 0.5 };
+                        if !self.pinned[a] {
+                            self.positions[a].0 += ux * push;
+                            self.positions[a].1 += uy * push;
+                        }
+                        if !self.pinned[b] {
+                            self.positions[b].0 -= ux * push;
+                            self.positions[b].1 -= uy * push;
+                        }
+                    }
+                }
+            }
+            self.collision_next[a] = self.collision_heads.insert((col, row), a);
+        }
+        let mut max_move = 0.0f32;
+        for &i in active {
+            if self.pinned[i] { continue; }
+            let dx = self.positions[i].0 - self.forces[i].0;
+            let dy = self.positions[i].1 - self.forces[i].1;
+            self.velocities[i] = (dx / step_scale, dy / step_scale);
+            max_move = max_move.max((dx * dx + dy * dy).sqrt());
+        }
         self.temperature *= 0.985;
         if max_move < 0.07 && self.temperature < 0.03 {
             self.settled = true;
@@ -611,7 +646,7 @@ impl GraphSimulation {
         if !min_x.is_finite() {
             return None;
         }
-        Some((min_x - 70.0, min_y - 50.0, max_x + 70.0, max_y + 50.0))
+        Some((min_x, min_y, max_x, max_y))
     }
 }
 

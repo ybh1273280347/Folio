@@ -64,8 +64,9 @@ impl Render for GraphPane {
         });
 
         let pane_entity = cx.entity();
-        let needs_fit = self.needs_initial_fit;
         let local_mode = self.local_mode;
+        let needs_fit = self.needs_initial_fit;
+        let auto_fit_local = local_mode && !self.user_camera_touched;
         let matched_empty = has_search_query && visible.matched_nodes.is_empty();
         let inbound_color = gpui_kit::rgb(if palette.is_dark() { 0x56b2ca } else { 0x2c8299 });
         let outbound_color = gpui_kit::rgb(palette.accent);
@@ -77,8 +78,9 @@ impl Render for GraphPane {
 
         let graph_canvas = canvas(
             move |bounds, _, cx| {
-                bounds_cell.set(bounds);
-                if needs_fit && f32::from(bounds.size.width) > 20.0 && f32::from(bounds.size.height) > 20.0 {
+                let previous = bounds_cell.replace(bounds);
+                if (needs_fit || (auto_fit_local && previous.size != bounds.size))
+                    && f32::from(bounds.size.width) > 20.0 && f32::from(bounds.size.height) > 20.0 {
                     pane_entity.update(cx, |pane, cx| pane.fit_view(cx));
                 }
             },
@@ -105,18 +107,10 @@ impl Render for GraphPane {
                 let world_max_y = (vh - camera.pan_y) * inv_zoom;
                 let edge_margin_w = 48.0 * inv_zoom;
                 let node_margin_w = 50.0 * inv_zoom;
-                let label_margin_x_w = 200.0 * inv_zoom;
-                let label_margin_y_w = 60.0 * inv_zoom;
+                let mut grid = labels::LabelGrid::new(bounds);
 
                 let node_radius_w = |ni: usize| -> f32 {
-                    let deg = visible.visible_in_degree[ni] + visible.visible_out_degree[ni];
-                    let base = match snapshot.nodes[ni].kind {
-                        GraphNodeKind::Canvas => 8.5,
-                        GraphNodeKind::Unresolved => 6.0,
-                        GraphNodeKind::Attachment => 5.5,
-                        GraphNodeKind::Markdown => 6.8,
-                    };
-                    (base + (deg as f32).sqrt() * 2.6).min(20.0)
+                    visible.node_radius(ni, snapshot.nodes[ni].kind)
                 };
 
                 let node_color = |node: &GraphNode| -> Rgba {
@@ -127,21 +121,15 @@ impl Render for GraphPane {
                 let mut hovered_edge_badge: Option<(Point<Pixels>, String, Rgba)> = None;
 
                 // 2. Viewport-culled curved Bezier edges (batch uniform background edges into single paths).
-                let default_stroke_w = if focus_node.is_some() {
-                    1.0 * camera.zoom.clamp(0.6, 1.0)
-                } else if has_search_query {
-                    1.0
-                } else {
-                    1.15 * camera.zoom.clamp(0.65, 1.15)
-                };
+                let default_stroke_w = camera.zoom.clamp(0.8, 1.0);
                 let default_alpha = if focus_node.is_some() {
-                    0.09
+                    0.06
                 } else if has_search_query {
                     0.10
                 } else if local_mode {
-                    0.36
+                    0.22
                 } else {
-                    (0.18 + (camera.zoom - 0.5).clamp(0.0, 0.5) * 0.24).clamp(0.14, 0.34)
+                    (0.15 + camera.zoom * 0.04).min(0.22)
                 };
                 let alpha_scale = if matched_empty { 0.4 } else { 1.0 };
                 let batch_md_color = with_alpha(gpui_kit::rgb(palette.muted), default_alpha * alpha_scale);
@@ -153,14 +141,10 @@ impl Render for GraphPane {
                 let batch_canvas_color = with_alpha(batch_canvas_base, default_alpha * alpha_scale);
                 let mut batch_md = PathBuilder::stroke(px(default_stroke_w));
                 let mut batch_md_count = 0usize;
-                let mut batch_md_arrows = PathBuilder::fill();
-                let mut batch_md_arrow_count = 0usize;
                 let dash_px = px((5.0 * camera.zoom).clamp(2.5, 8.0));
                 let gap_px = px((3.5 * camera.zoom).clamp(2.0, 6.0));
                 let mut batch_canvas = PathBuilder::stroke(px(default_stroke_w)).dash_array(&[dash_px, gap_px]);
                 let mut batch_canvas_count = 0usize;
-                let mut batch_canvas_arrows = PathBuilder::fill();
-                let mut batch_canvas_arrow_count = 0usize;
                 let mut special_edges: Vec<(usize, EdgeScreenCurve, Rgba, f32, bool, GraphEdgeKind)> = Vec::new();
 
                 let push_arrow = |builder: &mut PathBuilder, curve: &EdgeScreenCurve, target_r: f32| {
@@ -223,26 +207,18 @@ impl Render for GraphPane {
                             || visible.matched_nodes.contains(&e.target));
 
                     let is_default_edge = !is_hovered_edge && !touches_focus && !touches_match;
+                    if !is_default_edge || visible.visible_edges.len() <= 512 {
+                        grid.trace_edge(&curve, !is_default_edge);
+                    }
                     if is_default_edge {
-                        let show_arrow = focus_node.is_none()
-                            && !has_search_query
-                            && (local_mode || camera.zoom >= 1.15);
                         if e.kind == GraphEdgeKind::CanvasAnchor {
                             batch_canvas.move_to(curve.p0);
                             batch_canvas.curve_to(curve.p1, curve.ctrl);
                             batch_canvas_count += 1;
-                            if show_arrow {
-                                push_arrow(&mut batch_canvas_arrows, &curve, node_radius_w(e.target) * camera.zoom);
-                                batch_canvas_arrow_count += 1;
-                            }
                         } else {
                             batch_md.move_to(curve.p0);
                             batch_md.curve_to(curve.p1, curve.ctrl);
                             batch_md_count += 1;
-                            if show_arrow {
-                                push_arrow(&mut batch_md_arrows, &curve, node_radius_w(e.target) * camera.zoom);
-                                batch_md_arrow_count += 1;
-                            }
                         }
                         if active_badge_edge == Some(ei) {
                             let badge = if e.kind == GraphEdgeKind::CanvasAnchor {
@@ -279,9 +255,9 @@ impl Render for GraphPane {
                         } else {
                             outbound_color
                         };
-                        (with_alpha(base, 0.88), 1.75 * camera.zoom.clamp(0.75, 1.3), true)
+                        (with_alpha(base, 0.82), (1.75 * camera.zoom).clamp(1.5, 2.0), true)
                     } else {
-                        (with_alpha(gpui_kit::rgb(palette.accent), 0.55), 1.4, camera.zoom > 0.9)
+                        (with_alpha(gpui_kit::rgb(palette.accent), 0.55), 1.4, false)
                     };
                     if matched_empty && !is_hovered_edge {
                         color.a *= 0.4;
@@ -302,13 +278,7 @@ impl Render for GraphPane {
                 if batch_md_count > 0 && let Ok(path) = batch_md.build() {
                     window.paint_path(path, batch_md_color);
                 }
-                if batch_md_arrow_count > 0 && let Ok(path) = batch_md_arrows.build() {
-                    window.paint_path(path, batch_md_color);
-                }
                 if batch_canvas_count > 0 && let Ok(path) = batch_canvas.build() {
-                    window.paint_path(path, batch_canvas_color);
-                }
-                if batch_canvas_arrow_count > 0 && let Ok(path) = batch_canvas_arrows.build() {
                     window.paint_path(path, batch_canvas_color);
                 }
                 for (dst_idx, curve, color, stroke_w, show_arrow, kind) in special_edges {
@@ -345,7 +315,6 @@ impl Render for GraphPane {
 
                 // 3. Draw viewport-culled nodes (only onscreen nodes are sorted and painted).
                 let mut onscreen_nodes: Vec<usize> = Vec::new();
-                let mut label_candidates: Vec<usize> = Vec::new();
                 for &ni in &visible.visible_nodes {
                     let Some(&(wx, wy)) = positions.get(ni) else {
                         continue;
@@ -356,13 +325,6 @@ impl Render for GraphPane {
                         && wy <= world_max_y + node_margin_w
                     {
                         onscreen_nodes.push(ni);
-                    }
-                    if wx >= world_min_x - label_margin_x_w
-                        && wx <= world_max_x + label_margin_x_w
-                        && wy >= world_min_y - label_margin_y_w
-                        && wy <= world_max_y + label_margin_y_w
-                    {
-                        label_candidates.push(ni);
                     }
                 }
 
@@ -387,6 +349,7 @@ impl Render for GraphPane {
                     let (wx, wy) = positions[ni];
                     let center = to_screen(wx, wy);
                     let r_px = (node_radius_w(ni) * camera.zoom).clamp(3.0, 34.0);
+                    grid.reserve_node(center, r_px);
                     let color = node_color(node);
                     let is_active_doc = active_node == Some(ni);
                     let is_matched = has_search_query && visible.matched_nodes.contains(&ni);
@@ -542,159 +505,12 @@ impl Render for GraphPane {
                     }
                 }
 
-                // 4. Smart LOD + viewport-culled 2D grid label collision avoidance.
-                label_candidates.sort_by(|&a, &b| {
-                    let prio = |ni: usize| -> u8 {
-                        if Some(ni) == hovered_node || Some(ni) == linking_from {
-                            5
-                        } else if Some(ni) == selected_node {
-                            4
-                        } else if active_node == Some(ni) {
-                            3
-                        } else if focus_neighbors.contains(&ni)
-                            || (has_search_query && visible.matched_nodes.contains(&ni))
-                        {
-                            2
-                        } else {
-                            1
-                        }
-                    };
-                    let deg_a = visible.visible_in_degree[a] + visible.visible_out_degree[a];
-                    let deg_b = visible.visible_in_degree[b] + visible.visible_out_degree[b];
-                    prio(b).cmp(&prio(a)).then_with(|| deg_b.cmp(&deg_a))
-                });
-
-                const LABEL_CELL_W: f32 = 84.0;
-                const LABEL_CELL_H: f32 = 24.0;
-                let grid_cols = ((vw / LABEL_CELL_W).ceil() as usize).max(1) + 2;
-                let grid_rows = ((vh / LABEL_CELL_H).ceil() as usize).max(1) + 2;
-                let mut label_grid: Vec<Vec<usize>> = vec![Vec::new(); grid_cols * grid_rows];
-                let mut placed_labels: Vec<Bounds<Pixels>> = Vec::new();
-                let ox = f32::from(bounds.origin.x);
-                let oy = f32::from(bounds.origin.y);
-                let cell_span = |b: Bounds<Pixels>| -> (usize, usize, usize, usize) {
-                    let x0 = ((f32::from(b.left()) - ox) / LABEL_CELL_W).floor().clamp(0.0, (grid_cols - 1) as f32) as usize;
-                    let x1 = ((f32::from(b.right()) - ox) / LABEL_CELL_W).floor().clamp(0.0, (grid_cols - 1) as f32) as usize;
-                    let y0 = ((f32::from(b.top()) - oy) / LABEL_CELL_H).floor().clamp(0.0, (grid_rows - 1) as f32) as usize;
-                    let y1 = ((f32::from(b.bottom()) - oy) / LABEL_CELL_H).floor().clamp(0.0, (grid_rows - 1) as f32) as usize;
-                    (x0, x1, y0, y1)
-                };
-                let grid_collides = |grid: &[Vec<usize>], placed: &[Bounds<Pixels>], rect: Bounds<Pixels>| -> bool {
-                    let (x0, x1, y0, y1) = cell_span(rect);
-                    for cy in y0..=y1 {
-                        let row_base = cy * grid_cols;
-                        for cx in x0..=x1 {
-                            for &idx in &grid[row_base + cx] {
-                                if placed[idx].intersects(&rect) {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
-                };
-
                 let base_font = window.text_style().font();
-                let font_size_f = (11.5 * camera.zoom.clamp(0.85, 1.12)).clamp(10.0, 13.0);
-                let font_size = px(font_size_f);
-                let lh = px(font_size_f + 3.0);
-                let mut label_cache_guard = label_cache.borrow_mut();
-                label_cache_guard.prepare(Arc::as_ptr(&snapshot) as usize, font_size_f);
-                for &ni in &label_candidates {
-                    let node = &snapshot.nodes[ni];
-                    let degree = visible.visible_in_degree[ni] + visible.visible_out_degree[ni];
-                    let is_active_doc = active_node == Some(ni);
-                    let is_matched = has_search_query && visible.matched_nodes.contains(&ni);
-                    let is_hovered = Some(ni) == hovered_node;
-                    let is_selected = Some(ni) == selected_node;
-                    let is_neighbor = focus_neighbors.contains(&ni);
-                    let is_focus_member = focus_node.is_some_and(|fn_idx| ni == fn_idx || is_neighbor);
-
-                    if focus_node.is_some() {
-                        if !is_focus_member && Some(ni) != linking_from {
-                            continue;
-                        }
-                    } else if has_search_query {
-                        if !is_matched {
-                            continue;
-                        }
-                    } else if !local_mode && camera.zoom < 0.38 && degree < 3 && !is_active_doc {
-                        continue;
-                    } else if !local_mode && camera.zoom < 0.56 && degree == 0 && !is_active_doc {
-                        continue;
-                    }
-
-                    let (wx, wy) = positions[ni];
-                    let center = to_screen(wx, wy);
-                    let r_px = (node_radius_w(ni) * camera.zoom).clamp(3.0, 34.0);
-
-                    // Pre-shape occlusion probe: reject labels whose anchor core is already covered
-                    // by a higher-priority label before invoking OS text shaping.
-                    if !is_hovered && !is_selected {
-                        let probe = Bounds::new(
-                            point(center.x - px(14.0), center.y + px(r_px + 2.5)),
-                            gpui_kit::size(px(28.0), lh + px(2.0)),
-                        );
-                        if !probe.intersects(&bounds) || grid_collides(&label_grid, &placed_labels, probe) {
-                            continue;
-                        }
-                    }
-
-                    let text_alpha = if is_hovered || is_selected || is_focus_member || is_matched || local_mode {
-                        1.0
-                    } else {
-                        (0.55 + (camera.zoom - 0.45).clamp(0.0, 0.55)).clamp(0.55, 0.92)
-                    };
-                    let text_col = with_alpha(
-                        gpui_kit::rgb(if node.kind == GraphNodeKind::Unresolved && !is_hovered && !is_selected {
-                            palette.muted
-                        } else {
-                            palette.text
-                        }),
-                        text_alpha,
-                    );
-                    let shaped = label_cache_guard.get_or_shape(
-                        ni,
-                        text_col,
-                        is_hovered || is_selected,
-                        &node.label,
-                        &base_font,
-                        font_size,
-                        window,
-                    );
-                    let lw = shaped.width();
-                    let origin = point(center.x - lw * 0.5, center.y + px(r_px + 4.0));
-                    let label_bounds = Bounds::new(
-                        origin - point(px(4.0), px(1.5)),
-                        gpui_kit::size(lw + px(8.0), lh + px(2.0)),
-                    );
-
-                    if !label_bounds.intersects(&bounds) {
-                        continue;
-                    }
-                    if !is_hovered
-                        && !is_selected
-                        && grid_collides(&label_grid, &placed_labels, label_bounds)
-                    {
-                        continue;
-                    }
-                    let placed_idx = placed_labels.len();
-                    placed_labels.push(label_bounds);
-                    let (x0, x1, y0, y1) = cell_span(label_bounds);
-                    for cy in y0..=y1 {
-                        let row_base = cy * grid_cols;
-                        for cx in x0..=x1 {
-                            label_grid[row_base + cx].push(placed_idx);
-                        }
-                    }
-
-                    let halo_bg = with_alpha(
-                        gpui_kit::rgb(palette.background),
-                        if is_hovered || is_selected { 0.88 } else { 0.72 },
-                    );
-                    window.paint_quad(fill(label_bounds, halo_bg).corner_radii(px(4.0)));
-                    let _ = shaped.paint(origin, font_size, TextAlign::Left, None, window, cx);
-                }
+                label_cache.borrow_mut().paint(
+                    grid, onscreen_nodes, &snapshot, &visible, &positions, camera,
+                    local_mode, has_search_query, hovered_node, selected_node, linking_from,
+                    active_node, &focus_neighbors, &base_font, palette, window, cx,
+                );
 
                 // 5. Hovered edge reference line/anchor pill (500ms label intent + 140ms/60ms fade).
                 if badge_alpha > 0.001

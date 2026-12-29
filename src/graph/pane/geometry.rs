@@ -132,9 +132,9 @@ pub(super) fn compute_edge_screen_curve(
     let nx = -dy / dist;
     let ny = dx / dist;
     let curve_mag = if bidirectional {
-        (dist * 0.14).clamp(8.0, 32.0)
+        (dist * 0.10).clamp(8.0, 22.0)
     } else {
-        (dist * 0.06).clamp(3.0, 14.0)
+        0.0
     };
     let ctrl_x = (f32::from(p0.x) + f32::from(p1.x)) * 0.5 + nx * curve_mag;
     let ctrl_y = (f32::from(p0.y) + f32::from(p1.y)) * 0.5 + ny * curve_mag;
@@ -228,67 +228,6 @@ pub(super) fn point_to_cubic_bezier_dist(pt: Point<Pixels>, curve: EdgeScreenCur
         .unwrap_or(f32::INFINITY)
 }
 
-/// Bounded per-pane cache of shaped graph node labels, valid across pan/hover/physics frames
-/// while zoom bucket and snapshot remain unchanged.
-#[derive(Default)]
-pub(super) struct GraphLabelCache {
-    snapshot_ptr: usize,
-    font_size_key: u16,
-    entries: std::collections::HashMap<(usize, u32, bool), ShapedLine>,
-}
-
-impl GraphLabelCache {
-    pub(super) fn prepare(&mut self, snapshot_ptr: usize, font_size_f: f32) {
-        let key = (font_size_f * 10.0).round() as u16;
-        if self.snapshot_ptr != snapshot_ptr || self.font_size_key != key || self.entries.len() > 512 {
-            self.entries.clear();
-            self.snapshot_ptr = snapshot_ptr;
-            self.font_size_key = key;
-        }
-    }
-
-    pub(super) fn get_or_shape(
-        &mut self,
-        node_idx: usize,
-        color: Rgba,
-        full_text: bool,
-        raw_label: &str,
-        font: &Font,
-        font_size: Pixels,
-        window: &Window,
-    ) -> ShapedLine {
-        let color_key = ((color.r * 255.0) as u32)
-            | (((color.g * 255.0) as u32) << 8)
-            | (((color.b * 255.0) as u32) << 16)
-            | (((color.a * 255.0) as u32) << 24);
-        let key = (node_idx, color_key, full_text);
-        if let Some(existing) = self.entries.get(&key) {
-            return existing.clone();
-        }
-        let label_text: SharedString = if !full_text
-            && raw_label.len() > 26
-            && raw_label.chars().count() > 26
-        {
-            let truncated: String = raw_label.chars().take(25).collect();
-            format!("{truncated}…").into()
-        } else {
-            raw_label.to_owned().into()
-        };
-        let run = TextRun {
-            len: label_text.len(),
-            font: font.clone(),
-            color: color.into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped = window
-            .text_system()
-            .shape_line(label_text, font_size, &[run], None);
-        self.entries.insert(key, shaped.clone());
-        shaped
-    }
-}
 
 /// Row-batched dot-grid path cache for the graph canvas, rebuilt only when camera or viewport changes.
 #[derive(Default)]

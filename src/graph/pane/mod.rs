@@ -3,10 +3,12 @@
 
 mod controls;
 mod geometry;
+mod labels;
 mod render;
+use labels::GraphLabelCache;
 
 use geometry::{
-    Camera, EdgeScreenCurve, GraphDotGridCache, GraphLabelCache, compute_edge_screen_curve,
+    Camera, EdgeScreenCurve, GraphDotGridCache, compute_edge_screen_curve,
     edge_coarse_hit_possible, fnv_hash, mix_color, point_to_cubic_bezier_dist_sq,
     segment_intersects_rect, with_alpha,
 };
@@ -353,7 +355,7 @@ impl GraphPane {
         // An in-progress gesture holds indices from the previous snapshot.
         self.drag_mode = DragMode::None;
         self.last_click = None;
-        if reset_fit || prev.nodes.is_empty() {
+        if reset_fit || prev.nodes.is_empty() || (self.local_mode && !self.user_camera_touched) {
             self.needs_initial_fit = true;
             self.user_camera_touched = false;
         }
@@ -436,7 +438,9 @@ impl GraphPane {
         if self.local_mode {
             if let Some(center_idx) = self.visible.focus_center {
                 self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible);
-                if !self.needs_initial_fit {
+                if !self.user_camera_touched {
+                    self.needs_initial_fit = true;
+                } else if !self.needs_initial_fit {
                     // Pan center node to viewport center while preserving user's current zoom.
                     self.center_on_node(center_idx, None, cx);
                 }
@@ -617,9 +621,23 @@ impl GraphPane {
             let (min_x, min_y, max_x, max_y) = bounds;
             let cw = (max_x - min_x).max(140.0);
             let ch = (max_y - min_y).max(110.0);
-            let pad = if self.local_mode { 56.0 } else { 96.0 };
-            let zoom = ((vw - pad) / cw)
-                .min((vh - pad) / ch)
+            let mut radius = 0.0f32;
+            let mut outer_width = 0.0f32;
+            for &i in &self.visible.visible_nodes {
+                radius = radius.max(self.node_radius_world(i));
+                let (x, _) = self.sim.positions[i];
+                if (x - min_x).min(max_x - x) < 32. {
+                    let width = self.snapshot.nodes[i].label.chars()
+                        .map(|ch| if ch.is_ascii() { 7. } else { 12. })
+                        .sum::<f32>();
+                    outer_width = outer_width.max(width.min(204.));
+                }
+            }
+            // Reserve screen space for perimeter labels without shrinking narrow sidebars.
+            let pad_x = (outer_width + 24.).min(vw * if self.local_mode { 0.24 } else { 0.30 });
+            let pad_y = 96.0f32.min(vh * 0.30);
+            let zoom = ((vw - pad_x) / (cw + radius * 2.))
+                .min((vh - pad_y) / (ch + radius * 2.))
                 .clamp(GRAPH_MIN_ZOOM, 1.35);
             let cx_world = (min_x + max_x) * 0.5;
             let cy_world = (min_y + max_y) * 0.5;
@@ -710,14 +728,7 @@ impl GraphPane {
     }
 
     fn node_radius_world(&self, node_idx: usize) -> f32 {
-        let deg = self.visible.visible_in_degree[node_idx] + self.visible.visible_out_degree[node_idx];
-        let base = match self.snapshot.nodes[node_idx].kind {
-            GraphNodeKind::Canvas => 8.5,
-            GraphNodeKind::Unresolved => 6.0,
-            GraphNodeKind::Attachment => 5.5,
-            GraphNodeKind::Markdown => 6.8,
-        };
-        (base + (deg as f32).sqrt() * 2.6).min(20.0)
+        self.visible.node_radius(node_idx, self.snapshot.nodes[node_idx].kind)
     }
 
     fn hit_test_node(&self, screen: Point<Pixels>) -> Option<usize> {
@@ -730,7 +741,7 @@ impl GraphPane {
             let Some(&(nx, ny)) = self.sim.positions.get(ni) else {
                 continue;
             };
-            let r = self.node_radius_world(ni) + hit_pad;
+            let r = self.node_radius_world(ni) * 1.5 + hit_pad;
             let dx = wx - nx;
             if dx.abs() > r {
                 continue;
