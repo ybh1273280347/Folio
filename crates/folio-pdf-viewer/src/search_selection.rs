@@ -101,7 +101,11 @@ pub(super) fn paint_silhouette_contours(
 
 impl PdfView {
     pub fn set_highlights(&mut self, highlights: Vec<Highlight>, cx: &mut Context<Self>) {
-        self.highlights = highlights;
+        self.highlights.clear();
+        self.contours.clear();
+        for h in highlights {
+            self.highlights.entry(h.page).or_default().push(h);
+        }
         cx.notify();
     }
 
@@ -162,7 +166,7 @@ impl PdfView {
         if erase_rects.is_empty() {
             return false;
         }
-        let overlaps_existing = self.highlights.iter().any(|h| {
+        let overlaps_existing = self.highlights.get(&pg).into_iter().flatten().any(|h| {
             if h.page != pg || h.color.a <= 0.0 {
                 return false;
             }
@@ -312,11 +316,11 @@ impl PdfView {
         } else if page == 0 {
             0.0
         } else {
-            page_top_y(&self.dims, pw, page)
+            self.page_tops.0[page]
         };
         let rect = self
             .highlights
-            .iter()
+            .get(&page).into_iter().flatten()
             .find(|h| h.id == id && h.page == page)
             .and_then(|h| {
                 h.region.or_else(|| h.rects.first().copied()).or_else(|| {
@@ -436,7 +440,7 @@ impl PdfView {
                         let start = view.matches.start(origin);
                         let scroll = f32::from(-view.scroll.offset().y);
                         let pw = view.page_width();
-                        let top = page_top_y(&view.dims, pw, origin);
+                        let top = view.page_tops.0[origin];
                         let height = display_height(view.dims[origin], pw);
                         let next = view.matches.rects.get(&origin).and_then(|hits| {
                             hits.iter().position(|r| view.spread.is_some() || top + r[0].y * height >= scroll)
@@ -510,7 +514,7 @@ impl PdfView {
             }
             PAGE_PAD_Y
         } else {
-            page_top_y(&self.dims, self.page_width(), page)
+            self.page_tops.0[page]
         };
         let pw = self.page_width();
         let disp_h = display_height(self.dims[page], pw);
@@ -539,10 +543,9 @@ impl PdfView {
         }
         let probe_x = f32::from(pos.x) - f32::from(self.scroll.offset().x);
         let probe = f32::from(pos.y) - f32::from(self.scroll.offset().y);
-        let first = self.spread.unwrap_or(0);
-        let count = if self.spread.is_some() { 2 } else { self.dims.len() };
-        for i in 0..count {
-            let Some(cb) = self.scroll.bounds_for_item(i) else {
+        let spacer = usize::from(self.spread.is_none() && self.mounted.start > 0);
+        for (i, page) in self.mounted.clone().enumerate() {
+            let Some(cb) = self.scroll.bounds_for_item(i + spacer) else {
                 continue;
             };
             let top = f32::from(cb.origin.y);
@@ -554,7 +557,7 @@ impl PdfView {
                     continue;
                 }
                 return Some((
-                    first + i,
+                    page,
                     NormPoint {
                         x: ((probe_x - left) / w).clamp(0.0, 1.0),
                         y: ((probe - top) / h).clamp(0.0, 1.0),
@@ -572,7 +575,10 @@ impl PdfView {
         pos: gpui::Point<gpui::Pixels>,
         target_page: usize,
     ) -> Option<NormPoint> {
-        let slot = target_page.checked_sub(self.spread.unwrap_or(0))?;
+        if !self.mounted.contains(&target_page) {
+            return None;
+        }
+        let slot = target_page - self.mounted.start + usize::from(self.spread.is_none() && self.mounted.start > 0);
         let cb = self.scroll.bounds_for_item(slot)?;
         let h = f32::from(cb.size.height);
         if h <= 0.0 {

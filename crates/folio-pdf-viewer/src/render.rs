@@ -67,7 +67,7 @@ impl Render for PdfView {
         let paired = self.spread.is_some();
 
         // Page slots are *direct* children of the scroll container (assembled below), so
-        // `ScrollHandle::bounds_for_item(i)` yields page `i`'s real laid-out bounds —
+        // `bounds_for_item` after the leading spacer yields real laid-out bounds —
         // which `point_to_page` maps the cursor against, instead of re-summing
         // `display_height`. That sum drifts from gpui's pixel-snapped layout (~0.18px per
         // Letter page → ~2 text rows off by page 150 of a long PDF).
@@ -80,9 +80,15 @@ impl Render for PdfView {
         } else if paired {
             current..current + 2
         } else {
-            0..total
+            let (first, last) = self.raster_window();
+            first..last + 1
         };
-        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len());
+        self.mounted = visible.clone();
+        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len() + 2);
+        if !paired && visible.start > 0 {
+            let height = self.page_tops.0[visible.start] - PAGE_PAD_Y - PAGE_GAP;
+            slots.push(div().flex_shrink_0().h(px(height)).into_any_element());
+        }
         for i in visible {
             let disp_h = display_height(self.dims[i], page_width);
             let slot = div()
@@ -131,12 +137,12 @@ impl Render for PdfView {
 
                 // Collect single-contour silhouettes for all text highlights on this page
                 // and paint them in one GPU canvas pass underneath clickable hit targets.
-                let mut hl_silhouettes: Vec<(Vec<SilhouetteContour>, Hsla, Option<Hsla>)> =
+                let mut hl_silhouettes: Vec<(Arc<Vec<SilhouetteContour>>, Hsla, Option<Hsla>)> =
                     Vec::new();
                 let mut resolved_highlights: Vec<(&Highlight, Vec<NormRect>, bool, Hsla, Option<Hsla>)> =
                     Vec::new();
 
-                for h in self.highlights.iter().filter(|h| h.page == i) {
+                for h in self.highlights.get(&i).into_iter().flatten() {
                     let fill = Hsla {
                         a: h.color.a * if flashing { 0.6 } else { 0.35 },
                         ..h.color
@@ -177,18 +183,17 @@ impl Render for PdfView {
                         continue;
                     }
                     if !is_region {
-                        let obstacles = page_text_ready
-                            .map(|pt| pt.obstacles_around(&rects))
-                            .unwrap_or_default();
-                        let contours = build_highlight_silhouette(
-                            &rects,
-                            page_width,
-                            disp_h,
-                            page_line_em_px,
-                            &obstacles,
-                        );
+                        if page_text_ready.is_some() && self.contours.get(&h.id).is_some_and(|c| !c.0) {
+                            self.contours.remove(&h.id);
+                        }
+                        let (_, contours) = self.contours.entry(h.id).or_insert_with(|| {
+                            let obstacles = page_text_ready.map(|pt| pt.obstacles_around(&rects)).unwrap_or_default();
+                            (page_text_ready.is_some(), Arc::new(build_highlight_silhouette(
+                                &rects, page_width, disp_h, page_line_em_px, &obstacles,
+                            )))
+                        });
                         if !contours.is_empty() {
-                            hl_silhouettes.push((contours, paint_fill, paint_ring));
+                            hl_silhouettes.push((contours.clone(), paint_fill, paint_ring));
                         }
                     }
                     resolved_highlights.push((h, rects, is_region, paint_fill, paint_ring));
@@ -312,8 +317,7 @@ impl Render for PdfView {
                         }
                     }
                 }
-                for q in &self.questions {
-                    if q.page != i + 1 { continue; }
+                for q in self.questions.get(&(i + 1)).into_iter().flatten() {
                     let index = q.index;
                     for r in &q.rects {
                         slot = slot.child(div().absolute().left(px(r.x * page_width)).top(px(r.y * disp_h))
@@ -851,6 +855,10 @@ impl Render for PdfView {
                 slot
             };
             slots.push(slot.into_any_element());
+        }
+        if !paired && self.mounted.end < total {
+            let height = self.page_tops.0[total] - self.page_tops.0[self.mounted.end] - PAGE_GAP;
+            slots.push(div().flex_shrink_0().h(px(height)).into_any_element());
         }
         // Clip the moving strip to the spread, including on very wide screens.
         if slide_position.is_some() {

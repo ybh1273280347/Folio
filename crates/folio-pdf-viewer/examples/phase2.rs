@@ -78,10 +78,9 @@ fn main() {
     }
     println!("extract {:?}", t.elapsed());
     let t = Instant::now();
+    let tops = folio_pdf_viewer::PageTops::new(&p.dims, 612.);
     for i in 0..100000 {
-        black_box(folio_pdf_viewer::keep_window(
-            &p.dims,
-            612.,
+        black_box(tops.window(
             (i % 500) as f32 * 800.,
             900.,
         ));

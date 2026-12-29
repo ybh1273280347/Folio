@@ -62,9 +62,16 @@ pub fn render_markdown_comment(
     extensions: MarkdownExtensions,
     cx: &App,
 ) -> AnyElement {
+    render_prepared_comment(id, markdown_editor::normalize_math(comment).into(), extensions, annotation_markdown_style(cx))
+}
+
+pub(crate) fn render_prepared_comment(
+    id: impl Into<ElementId>,
+    normalized: gpui_kit::SharedString,
+    extensions: MarkdownExtensions,
+    style: TextViewStyle,
+) -> AnyElement {
     let palette = crate::theme::palette();
-    let normalized = markdown_editor::normalize_math(comment);
-    let style = annotation_markdown_style(cx);
     div()
         .w_full()
         .min_w_0()
