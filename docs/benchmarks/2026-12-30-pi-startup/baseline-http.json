@@ -1,0 +1,3783 @@
+{
+  "generatedAt": "2026-12-29T16:44:31.298Z",
+  "nodeVersion": "v24.15.0",
+  "platform": "win32",
+  "arch": "x64",
+  "options": {
+    "coldRuns": 3,
+    "warmRuns": 3,
+    "modelsModes": [
+      "http"
+    ],
+    "modelsDelayMs": 0,
+    "historyDirs": 20,
+    "historyFilesPerDir": 5,
+    "historyPayloadBytes": 160000
+  },
+  "results": {
+    "http": {
+      "cold": {
+        "cacheState": "empty_per_process",
+        "summary": {
+          "meta": {
+            "type": "meta",
+            "nodeVersion": "v24.15.0",
+            "piVersion": "1.5.2",
+            "compileCacheEnabled": true,
+            "tMs": 328.274
+          },
+          "runCount": 3,
+          "continuousDirectNew": {
+            "spawnToCreateSessionMs": 327.627,
+            "createSessionToSnapshotMs": 1376.185,
+            "spawnToFirstSnapshotMs": 1703.845,
+            "firstPromptTtftMs": 211.104,
+            "firstPromptSettledMs": 220.993,
+            "spawnToFirstTextMs": 1932.961,
+            "secondNewCreateMs": 1.314,
+            "secondNewSnapshotMs": 35.509,
+            "secondNewTotalMs": 37.22,
+            "hotReopenSnapshotMs": 2.761,
+            "httpModelsRequests": 2,
+            "resources": {
+              "peakRssMiB": 159.664,
+              "peakMaxRssMiB": 171.793,
+              "steadyRssMiB": 157.875,
+              "steadyHeapUsedMiB": 46.806,
+              "userCpuMs": 1687,
+              "systemCpuMs": 687,
+              "totalCpuMs": 2327
+            },
+            "breakdown": {
+              "hostStaticImportsMs": 190.7,
+              "hostImportSessionManagerMs": 73.858,
+              "hostImportConfigMs": 0.234,
+              "hostStorageImportsMs": 74.508,
+              "hostBootReadyMs": 269.758,
+              "runtimeImportsWallMs": 1257.724,
+              "runtimeImportsItemsMs": {
+                "path_utils": 8.204,
+                "theme": 52.211,
+                "sdk_index": 1234.471,
+                "batch_tools": 303.991,
+                "python_tool": 327.452,
+                "resources_module": 328.576
+              },
+              "firstCreateRecordTotalMs": 1374.211,
+              "firstCreateRecordSpansMs": {
+                "bind_extensions": 1.184,
+                "configure_models": 27.357,
+                "configure_models_http_fetch": 25.073,
+                "configure_models_read_json": 0.088,
+                "configure_models_register_provider": 2.283,
+                "create_agent_session": 10.371,
+                "model_runtime_create": 55.237,
+                "resources_default_loader_ctor": 0.888,
+                "resources_extend": 13.291,
+                "resources_import_auth_storage": 0.197,
+                "resources_import_extensions_loader": 0.987,
+                "resources_import_mcp_config": 0.24,
+                "resources_import_mcp_oauth": 22.419,
+                "resources_init": 0.182,
+                "resources_inline_ext_codemode": 0.877,
+                "resources_inline_ext_mcp": 1.314,
+                "resources_inline_ext_runtime_context": 0.092,
+                "resources_inline_ext_tool_call_guard": 0.071,
+                "resources_inline_ext_tool_search": 0.121,
+                "resources_load_user_extensions": 0.165,
+                "resources_project_context": 2.11,
+                "resources_reload": 19.674,
+                "resources_system_prompts": 0.14,
+                "restore_partial": 0.842
+              },
+              "secondCreateRecordTotalMs": 34.61,
+              "secondCreateRecordSpansMs": {
+                "bind_extensions": 0.192,
+                "configure_models": 5.272,
+                "configure_models_http_fetch": 4.066,
+                "configure_models_read_json": 0.068,
+                "configure_models_register_provider": 0.943,
+                "create_agent_session": 4.439,
+                "model_runtime_create": 12.787,
+                "resources_default_loader_ctor": 0.115,
+                "resources_extend": 5.96,
+                "resources_init": 0.028,
+                "resources_inline_ext_codemode": 0.145,
+                "resources_inline_ext_mcp": 0.227,
+                "resources_inline_ext_runtime_context": 0.052,
+                "resources_inline_ext_tool_call_guard": 0.065,
+                "resources_inline_ext_tool_search": 0.082,
+                "resources_load_user_extensions": 0.075,
+                "resources_project_context": 2.049,
+                "resources_reload": 9.325,
+                "resources_system_prompts": 0.091,
+                "restore_partial": 0.586
+              }
+            }
+          },
+          "continuousDirectHistory": {
+            "spawnToFirstHistorySnapshotMs": 1770.013,
+            "firstPromptTtftMs": 208.967,
+            "firstPromptSettledMs": 218.621,
+            "spawnToFirstTextMs": 1969.274,
+            "hotReopenSnapshotMs": 2.065,
+            "resources": {
+              "peakMaxRssMiB": 177.832,
+              "steadyRssMiB": 156.914,
+              "totalCpuMs": 2296
+            }
+          },
+          "auditGapFlow": {
+            "readyMs": 318.6,
+            "firstListMs": 38.533,
+            "repeatListMedianMs": 5.107,
+            "firstHistoryOpenMs": 1417.932,
+            "secondHistoryOpenMs": 27.076,
+            "readyPlusFirstOpenMs": 1750.7,
+            "hotReopenMedianMs": 1.176,
+            "resources": {
+              "peakMaxRssMiB": 152.305,
+              "steadyRssMiB": 152.305,
+              "totalCpuMs": 2124
+            }
+          }
+        },
+        "runs": [
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 411.367,
+                "createSessionToSnapshotMs": 1276.96,
+                "spawnToFirstSnapshotMs": 1688.388,
+                "firstPromptTtftMs": 201.589,
+                "firstPromptSettledMs": 218.697,
+                "spawnToFirstTextMs": 1889.996,
+                "secondNewCreateMs": 1.195,
+                "secondNewSnapshotMs": 30.241,
+                "secondNewTotalMs": 31.435,
+                "hotReopenSnapshotMs": 2.409,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 328.274
+                },
+                "hostStaticImportsMs": 235.886,
+                "hostImportSessionManagerMs": 89.882,
+                "hostImportConfigMs": 0.234,
+                "hostStorageImportsMs": 90.351,
+                "hostBootReadyMs": 330.437,
+                "runtimeImports": {
+                  "wallMs": 1174.644,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1200.341,
+                      "endMs": 1206.697,
+                      "ms": 6.356
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1200.472,
+                      "endMs": 1252.436,
+                      "ms": 51.965
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 339.131,
+                      "endMs": 1492.474,
+                      "ms": 1153.344
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1193.588,
+                      "endMs": 1492.96,
+                      "ms": 299.372
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1192.252,
+                      "endMs": 1513.721,
+                      "ms": 321.469
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1189.904,
+                      "endMs": 1513.742,
+                      "ms": 323.838
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1274.75,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.178,
+                    "resources_import_mcp_config": 0.217,
+                    "resources_import_mcp_oauth": 20.386,
+                    "resources_import_auth_storage": 0.241,
+                    "model_runtime_create": 39.51,
+                    "restore_partial": 0.842,
+                    "configure_models_read_json": 0.088,
+                    "configure_models_http_fetch": 25.073,
+                    "configure_models_register_provider": 1.924,
+                    "configure_models": 27.357,
+                    "resources_init": 0.16,
+                    "resources_default_loader_ctor": 0.962,
+                    "resources_extend": 13.291,
+                    "resources_project_context": 2.098,
+                    "resources_system_prompts": 0.134,
+                    "resources_load_user_extensions": 0.159,
+                    "resources_inline_ext_codemode": 0.817,
+                    "resources_inline_ext_tool_search": 0.11,
+                    "resources_inline_ext_mcp": 1.194,
+                    "resources_inline_ext_runtime_context": 0.082,
+                    "resources_inline_ext_tool_call_guard": 0.061,
+                    "resources_reload": 19.517,
+                    "create_agent_session": 10.3,
+                    "bind_extensions": 1.157
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 29.571,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 11.116,
+                    "restore_partial": 0.601,
+                    "configure_models_read_json": 0.057,
+                    "configure_models_http_fetch": 4.066,
+                    "configure_models_register_provider": 0.877,
+                    "configure_models": 5.272,
+                    "resources_init": 0.025,
+                    "resources_default_loader_ctor": 0.088,
+                    "resources_extend": 5.96,
+                    "resources_project_context": 2.049,
+                    "resources_system_prompts": 0.091,
+                    "resources_load_user_extensions": 0.09,
+                    "resources_inline_ext_codemode": 0.182,
+                    "resources_inline_ext_tool_search": 0.082,
+                    "resources_inline_ext_mcp": 0.249,
+                    "resources_inline_ext_runtime_context": 0.049,
+                    "resources_inline_ext_tool_call_guard": 0.059,
+                    "resources_reload": 9.325,
+                    "create_agent_session": 2.563,
+                    "bind_extensions": 0.159
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 63614976,
+                      "heapUsedBytes": 8958232,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62128,
+                      "userCpuMs": 218,
+                      "systemCpuMs": 109,
+                      "totalCpuMs": 327,
+                      "tMs": 236.716
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68132864,
+                      "heapUsedBytes": 11401608,
+                      "heapTotalBytes": 18808832,
+                      "externalBytes": 2459032,
+                      "arrayBuffersBytes": 28955,
+                      "maxRssKiB": 66536,
+                      "userCpuMs": 250,
+                      "systemCpuMs": 171,
+                      "totalCpuMs": 421,
+                      "tMs": 330.576
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 148684800,
+                      "heapUsedBytes": 45436088,
+                      "heapTotalBytes": 111960064,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 145200,
+                      "userCpuMs": 1312,
+                      "systemCpuMs": 609,
+                      "totalCpuMs": 1921,
+                      "ordinal": 1,
+                      "tMs": 1613.662
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 163807232,
+                      "heapUsedBytes": 71258872,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 175136,
+                      "userCpuMs": 1546,
+                      "systemCpuMs": 671,
+                      "totalCpuMs": 2217,
+                      "ordinal": 2,
+                      "tMs": 1867.751
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 165543936,
+                      "heapUsedBytes": 49079720,
+                      "heapTotalBytes": 114581504,
+                      "externalBytes": 4407301,
+                      "arrayBuffersBytes": 255462,
+                      "maxRssKiB": 175136,
+                      "userCpuMs": 1593,
+                      "systemCpuMs": 687,
+                      "totalCpuMs": 2280,
+                      "tMs": 1987.079
+                    }
+                  ],
+                  "peakRssMiB": 157.875,
+                  "peakMaxRssMiB": 171.031,
+                  "steadyRssMiB": 157.875,
+                  "steadyHeapUsedMiB": 46.806,
+                  "userCpuMs": 1593,
+                  "systemCpuMs": 687,
+                  "totalCpuMs": 2280
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1770.013,
+                "firstPromptTtftMs": 199.244,
+                "firstPromptSettledMs": 207.641,
+                "spawnToFirstTextMs": 1969.274,
+                "hotReopenSnapshotMs": 2.065,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 279.615
+                },
+                "hostStaticImportsMs": 185.853,
+                "hostImportSessionManagerMs": 90.766,
+                "hostImportConfigMs": 0.23,
+                "hostStorageImportsMs": 91.304,
+                "hostBootReadyMs": 281.556,
+                "runtimeImports": {
+                  "wallMs": 1336.503,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1331.123,
+                      "endMs": 1339.432,
+                      "ms": 8.309
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1331.269,
+                      "endMs": 1378.705,
+                      "ms": 47.436
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 306.092,
+                      "endMs": 1620.718,
+                      "ms": 1314.626
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1325.285,
+                      "endMs": 1621.089,
+                      "ms": 295.804
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1324.373,
+                      "endMs": 1642.548,
+                      "ms": 318.175
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1323.367,
+                      "endMs": 1642.566,
+                      "ms": 319.199
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1411.57,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.913,
+                    "resources_import_mcp_config": 0.165,
+                    "resources_import_mcp_oauth": 21.202,
+                    "resources_import_auth_storage": 0.16,
+                    "model_runtime_create": 24.477,
+                    "restore_partial": 0.498,
+                    "configure_models_read_json": 0.067,
+                    "configure_models_http_fetch": 16.947,
+                    "configure_models_register_provider": 2.109,
+                    "configure_models": 19.362,
+                    "resources_init": 0.176,
+                    "resources_default_loader_ctor": 0.833,
+                    "resources_extend": 12.046,
+                    "resources_project_context": 2.473,
+                    "resources_system_prompts": 0.203,
+                    "resources_load_user_extensions": 0.207,
+                    "resources_inline_ext_codemode": 0.956,
+                    "resources_inline_ext_tool_search": 0.123,
+                    "resources_inline_ext_mcp": 1.171,
+                    "resources_inline_ext_runtime_context": 0.085,
+                    "resources_inline_ext_tool_call_guard": 0.062,
+                    "resources_reload": 18.86,
+                    "create_agent_session": 9.532,
+                    "bind_extensions": 1.002
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 63905792,
+                      "heapUsedBytes": 8979008,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62412,
+                      "userCpuMs": 156,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 234,
+                      "tMs": 186.727
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 67969024,
+                      "heapUsedBytes": 11461472,
+                      "heapTotalBytes": 19070976,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 66376,
+                      "userCpuMs": 203,
+                      "systemCpuMs": 140,
+                      "totalCpuMs": 343,
+                      "tMs": 281.664
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 148336640,
+                      "heapUsedBytes": 60935408,
+                      "heapTotalBytes": 105668608,
+                      "externalBytes": 4377169,
+                      "arrayBuffersBytes": 250297,
+                      "maxRssKiB": 144860,
+                      "userCpuMs": 1234,
+                      "systemCpuMs": 734,
+                      "totalCpuMs": 1968,
+                      "ordinal": 1,
+                      "tMs": 1717.421
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 164536320,
+                      "heapUsedBytes": 55385632,
+                      "heapTotalBytes": 107765760,
+                      "externalBytes": 5021106,
+                      "arrayBuffersBytes": 894234,
+                      "maxRssKiB": 182100,
+                      "userCpuMs": 1437,
+                      "systemCpuMs": 796,
+                      "totalCpuMs": 2233,
+                      "tMs": 2042.814
+                    }
+                  ],
+                  "peakRssMiB": 156.914,
+                  "peakMaxRssMiB": 177.832,
+                  "steadyRssMiB": 156.914,
+                  "steadyHeapUsedMiB": 52.82,
+                  "userCpuMs": 1437,
+                  "systemCpuMs": 796,
+                  "totalCpuMs": 2233
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 318.6,
+                "firstListMs": 49.826,
+                "repeatListMedianMs": 4.926,
+                "firstHistoryOpenMs": 1238.61,
+                "secondHistoryOpenMs": 30.245,
+                "readyPlusFirstOpenMs": 1557.21,
+                "hotReopenMedianMs": 1.78,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 261.795
+                },
+                "hostStaticImportsMs": 185.894,
+                "hostImportSessionManagerMs": 73.867,
+                "hostImportConfigMs": 0.188,
+                "hostStorageImportsMs": 74.22,
+                "hostBootReadyMs": 263.443,
+                "runtimeImports": {
+                  "wallMs": 1129.665,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1165.63,
+                      "endMs": 1172.051,
+                      "ms": 6.421
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1165.797,
+                      "endMs": 1212.758,
+                      "ms": 46.961
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 346.126,
+                      "endMs": 1451.533,
+                      "ms": 1105.408
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1160.851,
+                      "endMs": 1451.995,
+                      "ms": 291.144
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1160.208,
+                      "endMs": 1475.744,
+                      "ms": 315.536
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1159.392,
+                      "endMs": 1475.763,
+                      "ms": 316.37
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1234.679,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.696,
+                    "resources_import_mcp_config": 0.234,
+                    "resources_import_mcp_oauth": 23.442,
+                    "resources_import_auth_storage": 0.195,
+                    "model_runtime_create": 42.764,
+                    "restore_partial": 0.618,
+                    "configure_models_read_json": 0.086,
+                    "configure_models_http_fetch": 21.731,
+                    "configure_models_register_provider": 2.055,
+                    "configure_models": 24.135,
+                    "resources_init": 0.151,
+                    "resources_default_loader_ctor": 1.055,
+                    "resources_extend": 16.176,
+                    "resources_project_context": 2.404,
+                    "resources_system_prompts": 0.295,
+                    "resources_load_user_extensions": 0.247,
+                    "resources_inline_ext_codemode": 0.998,
+                    "resources_inline_ext_tool_search": 0.127,
+                    "resources_inline_ext_mcp": 1.345,
+                    "resources_inline_ext_runtime_context": 0.097,
+                    "resources_inline_ext_tool_call_guard": 0.07,
+                    "resources_reload": 23.69,
+                    "create_agent_session": 11.192,
+                    "bind_extensions": 1.103
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 27.566,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 9.491,
+                    "restore_partial": 0.37,
+                    "configure_models_read_json": 0.044,
+                    "configure_models_http_fetch": 3.424,
+                    "configure_models_register_provider": 1.052,
+                    "configure_models": 4.787,
+                    "resources_init": 0.031,
+                    "resources_default_loader_ctor": 0.135,
+                    "resources_extend": 6.32,
+                    "resources_project_context": 1.688,
+                    "resources_system_prompts": 0.068,
+                    "resources_load_user_extensions": 0.077,
+                    "resources_inline_ext_codemode": 0.138,
+                    "resources_inline_ext_tool_search": 0.043,
+                    "resources_inline_ext_mcp": 0.168,
+                    "resources_inline_ext_runtime_context": 0.049,
+                    "resources_inline_ext_tool_call_guard": 0.051,
+                    "resources_reload": 9.066,
+                    "create_agent_session": 2.91,
+                    "bind_extensions": 0.264
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64241664,
+                      "heapUsedBytes": 9011824,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62740,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 109,
+                      "totalCpuMs": 280,
+                      "tMs": 186.522
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68321280,
+                      "heapUsedBytes": 11450400,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 66720,
+                      "userCpuMs": 265,
+                      "systemCpuMs": 109,
+                      "totalCpuMs": 374,
+                      "tMs": 263.532
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 157712384,
+                      "heapUsedBytes": 45875544,
+                      "heapTotalBytes": 112648192,
+                      "externalBytes": 4262053,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 154016,
+                      "userCpuMs": 1125,
+                      "systemCpuMs": 703,
+                      "totalCpuMs": 1828,
+                      "ordinal": 1,
+                      "tMs": 1580.473
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 159420416,
+                      "heapUsedBytes": 55198992,
+                      "heapTotalBytes": 113238016,
+                      "externalBytes": 5325205,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 155748,
+                      "userCpuMs": 1156,
+                      "systemCpuMs": 750,
+                      "totalCpuMs": 1906,
+                      "ordinal": 2,
+                      "tMs": 1620.827
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 159485952,
+                      "heapUsedBytes": 57972368,
+                      "heapTotalBytes": 113238016,
+                      "externalBytes": 5326962,
+                      "arrayBuffersBytes": 1174965,
+                      "maxRssKiB": 155748,
+                      "userCpuMs": 1171,
+                      "systemCpuMs": 750,
+                      "totalCpuMs": 1921,
+                      "tMs": 1749.822
+                    }
+                  ],
+                  "peakRssMiB": 152.098,
+                  "peakMaxRssMiB": 152.098,
+                  "steadyRssMiB": 152.098,
+                  "steadyHeapUsedMiB": 55.287,
+                  "userCpuMs": 1171,
+                  "systemCpuMs": 750,
+                  "totalCpuMs": 1921
+                }
+              },
+              "nonProfileStderr": null
+            }
+          },
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 327.627,
+                "createSessionToSnapshotMs": 1376.185,
+                "spawnToFirstSnapshotMs": 1703.845,
+                "firstPromptTtftMs": 229.098,
+                "firstPromptSettledMs": 239.643,
+                "spawnToFirstTextMs": 1932.961,
+                "secondNewCreateMs": 1.314,
+                "secondNewSnapshotMs": 35.907,
+                "secondNewTotalMs": 37.22,
+                "hotReopenSnapshotMs": 2.761,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 267.694
+                },
+                "hostStaticImportsMs": 190.7,
+                "hostImportSessionManagerMs": 73.858,
+                "hostImportConfigMs": 0.329,
+                "hostStorageImportsMs": 74.508,
+                "hostBootReadyMs": 269.758,
+                "runtimeImports": {
+                  "wallMs": 1257.724,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1212.339,
+                      "endMs": 1220.543,
+                      "ms": 8.204
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1212.473,
+                      "endMs": 1264.684,
+                      "ms": 52.211
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 276.318,
+                      "endMs": 1510.789,
+                      "ms": 1234.471
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1207.288,
+                      "endMs": 1511.278,
+                      "ms": 303.991
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1206.546,
+                      "endMs": 1533.998,
+                      "ms": 327.452
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1205.436,
+                      "endMs": 1534.012,
+                      "ms": 328.576
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1374.211,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.814,
+                    "resources_import_mcp_config": 0.24,
+                    "resources_import_mcp_oauth": 22.419,
+                    "resources_import_auth_storage": 0.183,
+                    "model_runtime_create": 55.237,
+                    "restore_partial": 0.634,
+                    "configure_models_read_json": 0.079,
+                    "configure_models_http_fetch": 24.394,
+                    "configure_models_register_provider": 2.599,
+                    "configure_models": 27.352,
+                    "resources_init": 0.182,
+                    "resources_default_loader_ctor": 0.879,
+                    "resources_extend": 13.248,
+                    "resources_project_context": 2.167,
+                    "resources_system_prompts": 0.144,
+                    "resources_load_user_extensions": 0.165,
+                    "resources_inline_ext_codemode": 0.877,
+                    "resources_inline_ext_tool_search": 0.127,
+                    "resources_inline_ext_mcp": 1.314,
+                    "resources_inline_ext_runtime_context": 0.102,
+                    "resources_inline_ext_tool_call_guard": 0.076,
+                    "resources_reload": 19.674,
+                    "create_agent_session": 11.026,
+                    "bind_extensions": 1.184
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 35.102,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 14.781,
+                    "restore_partial": 0.586,
+                    "configure_models_read_json": 0.068,
+                    "configure_models_http_fetch": 4.654,
+                    "configure_models_register_provider": 1.04,
+                    "configure_models": 6.104,
+                    "resources_init": 0.04,
+                    "resources_default_loader_ctor": 0.115,
+                    "resources_extend": 5.66,
+                    "resources_project_context": 1.693,
+                    "resources_system_prompts": 0.081,
+                    "resources_load_user_extensions": 0.05,
+                    "resources_inline_ext_codemode": 0.093,
+                    "resources_inline_ext_tool_search": 0.042,
+                    "resources_inline_ext_mcp": 0.134,
+                    "resources_inline_ext_runtime_context": 0.052,
+                    "resources_inline_ext_tool_call_guard": 0.065,
+                    "resources_reload": 8.339,
+                    "create_agent_session": 4.439,
+                    "bind_extensions": 0.192
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 63807488,
+                      "heapUsedBytes": 9004936,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62316,
+                      "userCpuMs": 187,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 265,
+                      "tMs": 191.453
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68055040,
+                      "heapUsedBytes": 11478672,
+                      "heapTotalBytes": 19070976,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 66460,
+                      "userCpuMs": 281,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 359,
+                      "tMs": 269.865
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 149229568,
+                      "heapUsedBytes": 45492584,
+                      "heapTotalBytes": 112222208,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 145732,
+                      "userCpuMs": 1468,
+                      "systemCpuMs": 500,
+                      "totalCpuMs": 1968,
+                      "ordinal": 1,
+                      "tMs": 1650.409
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 167419904,
+                      "heapUsedBytes": 71304560,
+                      "heapTotalBytes": 113795072,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 175916,
+                      "userCpuMs": 1671,
+                      "systemCpuMs": 640,
+                      "totalCpuMs": 2311,
+                      "ordinal": 2,
+                      "tMs": 1930.884
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 165502976,
+                      "heapUsedBytes": 48988688,
+                      "heapTotalBytes": 113795072,
+                      "externalBytes": 4407301,
+                      "arrayBuffersBytes": 255462,
+                      "maxRssKiB": 175916,
+                      "userCpuMs": 1687,
+                      "systemCpuMs": 640,
+                      "totalCpuMs": 2327,
+                      "tMs": 2051.627
+                    }
+                  ],
+                  "peakRssMiB": 159.664,
+                  "peakMaxRssMiB": 171.793,
+                  "steadyRssMiB": 157.836,
+                  "steadyHeapUsedMiB": 46.719,
+                  "userCpuMs": 1687,
+                  "systemCpuMs": 640,
+                  "totalCpuMs": 2327
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1654.295,
+                "firstPromptTtftMs": 208.967,
+                "firstPromptSettledMs": 218.621,
+                "spawnToFirstTextMs": 1863.289,
+                "hotReopenSnapshotMs": 1.853,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 283.55
+                },
+                "hostStaticImportsMs": 197.876,
+                "hostImportSessionManagerMs": 83.198,
+                "hostImportConfigMs": 0.272,
+                "hostStorageImportsMs": 83.703,
+                "hostBootReadyMs": 285.561,
+                "runtimeImports": {
+                  "wallMs": 1184.332,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1185.736,
+                      "endMs": 1194.702,
+                      "ms": 8.966
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1185.905,
+                      "endMs": 1229.686,
+                      "ms": 43.781
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 309.888,
+                      "endMs": 1471.279,
+                      "ms": 1161.391
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1180.682,
+                      "endMs": 1471.639,
+                      "ms": 290.957
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1179.945,
+                      "endMs": 1494.162,
+                      "ms": 314.218
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1178.879,
+                      "endMs": 1494.187,
+                      "ms": 315.308
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1277.701,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.854,
+                    "resources_import_mcp_config": 0.156,
+                    "resources_import_mcp_oauth": 22.125,
+                    "resources_import_auth_storage": 0.255,
+                    "model_runtime_create": 36.442,
+                    "restore_partial": 0.529,
+                    "configure_models_read_json": 0.069,
+                    "configure_models_http_fetch": 20.122,
+                    "configure_models_register_provider": 2.448,
+                    "configure_models": 22.935,
+                    "resources_init": 0.171,
+                    "resources_default_loader_ctor": 0.812,
+                    "resources_extend": 12.712,
+                    "resources_project_context": 2.64,
+                    "resources_system_prompts": 0.158,
+                    "resources_load_user_extensions": 0.203,
+                    "resources_inline_ext_codemode": 0.881,
+                    "resources_inline_ext_tool_search": 0.104,
+                    "resources_inline_ext_mcp": 1.572,
+                    "resources_inline_ext_runtime_context": 0.089,
+                    "resources_inline_ext_tool_call_guard": 0.069,
+                    "resources_reload": 19.874,
+                    "create_agent_session": 11.022,
+                    "bind_extensions": 1.107
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64237568,
+                      "heapUsedBytes": 9002504,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62736,
+                      "userCpuMs": 93,
+                      "systemCpuMs": 140,
+                      "totalCpuMs": 233,
+                      "tMs": 198.695
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68419584,
+                      "heapUsedBytes": 11474672,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 66816,
+                      "userCpuMs": 187,
+                      "systemCpuMs": 156,
+                      "totalCpuMs": 343,
+                      "tMs": 285.655
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 149176320,
+                      "heapUsedBytes": 44878440,
+                      "heapTotalBytes": 111697920,
+                      "externalBytes": 4236728,
+                      "arrayBuffersBytes": 109856,
+                      "maxRssKiB": 145680,
+                      "userCpuMs": 1343,
+                      "systemCpuMs": 625,
+                      "totalCpuMs": 1968,
+                      "ordinal": 1,
+                      "tMs": 1587.292
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 158855168,
+                      "heapUsedBytes": 65107304,
+                      "heapTotalBytes": 113795072,
+                      "externalBytes": 5786183,
+                      "arrayBuffersBytes": 1659311,
+                      "maxRssKiB": 176476,
+                      "userCpuMs": 1609,
+                      "systemCpuMs": 687,
+                      "totalCpuMs": 2296,
+                      "tMs": 1918.873
+                    }
+                  ],
+                  "peakRssMiB": 151.496,
+                  "peakMaxRssMiB": 172.34,
+                  "steadyRssMiB": 151.496,
+                  "steadyHeapUsedMiB": 62.091,
+                  "userCpuMs": 1609,
+                  "systemCpuMs": 687,
+                  "totalCpuMs": 2296
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 292.829,
+                "firstListMs": 33.392,
+                "repeatListMedianMs": 5.419,
+                "firstHistoryOpenMs": 1457.871,
+                "secondHistoryOpenMs": 26.235,
+                "readyPlusFirstOpenMs": 1750.7,
+                "hotReopenMedianMs": 0.751,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 241.375
+                },
+                "hostStaticImportsMs": 170.345,
+                "hostImportSessionManagerMs": 68.517,
+                "hostImportConfigMs": 0.202,
+                "hostStorageImportsMs": 68.901,
+                "hostBootReadyMs": 242.457,
+                "runtimeImports": {
+                  "wallMs": 1359.184,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1370.665,
+                      "endMs": 1375.702,
+                      "ms": 5.037
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1370.811,
+                      "endMs": 1417.916,
+                      "ms": 47.105
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 321.937,
+                      "endMs": 1659.752,
+                      "ms": 1337.815
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1364.589,
+                      "endMs": 1660.078,
+                      "ms": 295.489
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1363.849,
+                      "endMs": 1681.074,
+                      "ms": 317.225
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1362.685,
+                      "endMs": 1681.087,
+                      "ms": 318.403
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1442.383,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.947,
+                    "resources_import_mcp_config": 0.164,
+                    "resources_import_mcp_oauth": 20.75,
+                    "resources_import_auth_storage": 0.162,
+                    "model_runtime_create": 32.637,
+                    "restore_partial": 0.504,
+                    "configure_models_read_json": 0.061,
+                    "configure_models_http_fetch": 20.362,
+                    "configure_models_register_provider": 1.863,
+                    "configure_models": 22.54,
+                    "resources_init": 0.167,
+                    "resources_default_loader_ctor": 0.802,
+                    "resources_extend": 11.613,
+                    "resources_project_context": 1.713,
+                    "resources_system_prompts": 0.128,
+                    "resources_load_user_extensions": 0.15,
+                    "resources_inline_ext_codemode": 0.74,
+                    "resources_inline_ext_tool_search": 0.097,
+                    "resources_inline_ext_mcp": 1.134,
+                    "resources_inline_ext_runtime_context": 0.076,
+                    "resources_inline_ext_tool_call_guard": 0.059,
+                    "resources_reload": 17.027,
+                    "create_agent_session": 7.823,
+                    "bind_extensions": 1.105
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 23.497,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 7.826,
+                    "restore_partial": 0.357,
+                    "configure_models_read_json": 0.047,
+                    "configure_models_http_fetch": 3.473,
+                    "configure_models_register_provider": 0.76,
+                    "configure_models": 4.536,
+                    "resources_init": 0.024,
+                    "resources_default_loader_ctor": 0.178,
+                    "resources_extend": 5.261,
+                    "resources_project_context": 1.378,
+                    "resources_system_prompts": 0.053,
+                    "resources_load_user_extensions": 0.036,
+                    "resources_inline_ext_codemode": 0.074,
+                    "resources_inline_ext_tool_search": 0.038,
+                    "resources_inline_ext_mcp": 0.12,
+                    "resources_inline_ext_runtime_context": 0.038,
+                    "resources_inline_ext_tool_call_guard": 0.043,
+                    "resources_reload": 7.477,
+                    "create_agent_session": 2.365,
+                    "bind_extensions": 0.266
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64217088,
+                      "heapUsedBytes": 8958192,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62792,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 62,
+                      "totalCpuMs": 233,
+                      "tMs": 170.977
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68300800,
+                      "heapUsedBytes": 11336088,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2459032,
+                      "arrayBuffersBytes": 28955,
+                      "maxRssKiB": 66700,
+                      "userCpuMs": 234,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 312,
+                      "tMs": 242.535
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 158617600,
+                      "heapUsedBytes": 45846544,
+                      "heapTotalBytes": 112386048,
+                      "externalBytes": 4260005,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 154900,
+                      "userCpuMs": 1375,
+                      "systemCpuMs": 703,
+                      "totalCpuMs": 2078,
+                      "ordinal": 1,
+                      "tMs": 1763.943
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 160677888,
+                      "heapUsedBytes": 55270840,
+                      "heapTotalBytes": 113238016,
+                      "externalBytes": 5323157,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 156912,
+                      "userCpuMs": 1421,
+                      "systemCpuMs": 703,
+                      "totalCpuMs": 2124,
+                      "ordinal": 2,
+                      "tMs": 1799.169
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 160698368,
+                      "heapUsedBytes": 57945672,
+                      "heapTotalBytes": 113238016,
+                      "externalBytes": 5324914,
+                      "arrayBuffersBytes": 1174965,
+                      "maxRssKiB": 156932,
+                      "userCpuMs": 1421,
+                      "systemCpuMs": 703,
+                      "totalCpuMs": 2124,
+                      "tMs": 1916.3
+                    }
+                  ],
+                  "peakRssMiB": 153.254,
+                  "peakMaxRssMiB": 153.254,
+                  "steadyRssMiB": 153.254,
+                  "steadyHeapUsedMiB": 55.261,
+                  "userCpuMs": 1421,
+                  "systemCpuMs": 703,
+                  "totalCpuMs": 2124
+                }
+              },
+              "nonProfileStderr": null
+            }
+          },
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 305.897,
+                "createSessionToSnapshotMs": 1489.92,
+                "spawnToFirstSnapshotMs": 1795.839,
+                "firstPromptTtftMs": 211.104,
+                "firstPromptSettledMs": 220.993,
+                "spawnToFirstTextMs": 2006.975,
+                "secondNewCreateMs": 2.072,
+                "secondNewSnapshotMs": 35.509,
+                "secondNewTotalMs": 37.581,
+                "hotReopenSnapshotMs": 3.908,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 247.973
+                },
+                "hostStaticImportsMs": 172.612,
+                "hostImportSessionManagerMs": 73.21,
+                "hostImportConfigMs": 0.203,
+                "hostStorageImportsMs": 73.602,
+                "hostBootReadyMs": 249.634,
+                "runtimeImports": {
+                  "wallMs": 1367.735,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1168.591,
+                      "endMs": 1178.096,
+                      "ms": 9.505
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1168.787,
+                      "endMs": 1233.15,
+                      "ms": 64.363
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 256.591,
+                      "endMs": 1592.419,
+                      "ms": 1335.829
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1163.035,
+                      "endMs": 1593.256,
+                      "ms": 430.221
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1162.218,
+                      "endMs": 1624.282,
+                      "ms": 462.064
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1160.912,
+                      "endMs": 1624.3,
+                      "ms": 463.388
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1487.7,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.987,
+                    "resources_import_mcp_config": 0.348,
+                    "resources_import_mcp_oauth": 30.697,
+                    "resources_import_auth_storage": 0.197,
+                    "model_runtime_create": 56.763,
+                    "restore_partial": 1.036,
+                    "configure_models_read_json": 0.106,
+                    "configure_models_http_fetch": 25.966,
+                    "configure_models_register_provider": 2.283,
+                    "configure_models": 28.661,
+                    "resources_init": 0.193,
+                    "resources_default_loader_ctor": 0.888,
+                    "resources_extend": 13.812,
+                    "resources_project_context": 2.11,
+                    "resources_system_prompts": 0.14,
+                    "resources_load_user_extensions": 0.166,
+                    "resources_inline_ext_codemode": 0.878,
+                    "resources_inline_ext_tool_search": 0.121,
+                    "resources_inline_ext_mcp": 1.343,
+                    "resources_inline_ext_runtime_context": 0.092,
+                    "resources_inline_ext_tool_call_guard": 0.071,
+                    "resources_reload": 20.205,
+                    "create_agent_session": 10.371,
+                    "bind_extensions": 1.365
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 34.61,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 12.787,
+                    "restore_partial": 0.461,
+                    "configure_models_read_json": 0.171,
+                    "configure_models_http_fetch": 3.405,
+                    "configure_models_register_provider": 0.943,
+                    "configure_models": 4.812,
+                    "resources_init": 0.028,
+                    "resources_default_loader_ctor": 0.195,
+                    "resources_extend": 6.899,
+                    "resources_project_context": 2.475,
+                    "resources_system_prompts": 0.176,
+                    "resources_load_user_extensions": 0.075,
+                    "resources_inline_ext_codemode": 0.145,
+                    "resources_inline_ext_tool_search": 0.088,
+                    "resources_inline_ext_mcp": 0.227,
+                    "resources_inline_ext_runtime_context": 0.105,
+                    "resources_inline_ext_tool_call_guard": 0.112,
+                    "resources_reload": 11.057,
+                    "create_agent_session": 4.607,
+                    "bind_extensions": 0.238
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 63840256,
+                      "heapUsedBytes": 8986832,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62456,
+                      "userCpuMs": 187,
+                      "systemCpuMs": 46,
+                      "totalCpuMs": 233,
+                      "tMs": 173.26
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 67973120,
+                      "heapUsedBytes": 11371944,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 66380,
+                      "userCpuMs": 234,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 312,
+                      "tMs": 249.719
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 149676032,
+                      "heapUsedBytes": 45351840,
+                      "heapTotalBytes": 111697920,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 146168,
+                      "userCpuMs": 1453,
+                      "systemCpuMs": 718,
+                      "totalCpuMs": 2171,
+                      "ordinal": 1,
+                      "tMs": 1744.349
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 171716608,
+                      "heapUsedBytes": 71260400,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 176668,
+                      "userCpuMs": 1703,
+                      "systemCpuMs": 765,
+                      "totalCpuMs": 2468,
+                      "ordinal": 2,
+                      "tMs": 2007.336
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 166727680,
+                      "heapUsedBytes": 49451632,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 4407000,
+                      "arrayBuffersBytes": 255161,
+                      "maxRssKiB": 176668,
+                      "userCpuMs": 1734,
+                      "systemCpuMs": 765,
+                      "totalCpuMs": 2499,
+                      "tMs": 2129.842
+                    }
+                  ],
+                  "peakRssMiB": 163.762,
+                  "peakMaxRssMiB": 172.527,
+                  "steadyRssMiB": 159.004,
+                  "steadyHeapUsedMiB": 47.161,
+                  "userCpuMs": 1734,
+                  "systemCpuMs": 765,
+                  "totalCpuMs": 2499
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1837.639,
+                "firstPromptTtftMs": 221.415,
+                "firstPromptSettledMs": 231.119,
+                "spawnToFirstTextMs": 2059.089,
+                "hotReopenSnapshotMs": 2.854,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 290.537
+                },
+                "hostStaticImportsMs": 209.617,
+                "hostImportSessionManagerMs": 77.852,
+                "hostImportConfigMs": 0.546,
+                "hostStorageImportsMs": 78.76,
+                "hostBootReadyMs": 292.572,
+                "runtimeImports": {
+                  "wallMs": 1353.943,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1269.111,
+                      "endMs": 1278.012,
+                      "ms": 8.9
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1269.262,
+                      "endMs": 1332.062,
+                      "ms": 62.8
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 316.102,
+                      "endMs": 1640.036,
+                      "ms": 1323.934
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1262.993,
+                      "endMs": 1640.876,
+                      "ms": 377.883
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1262.131,
+                      "endMs": 1669.997,
+                      "ms": 407.866
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1260.799,
+                      "endMs": 1670.017,
+                      "ms": 409.218
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1466.533,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.408,
+                    "resources_import_mcp_config": 0.361,
+                    "resources_import_mcp_oauth": 28.698,
+                    "resources_import_auth_storage": 0.264,
+                    "model_runtime_create": 47.056,
+                    "restore_partial": 0.704,
+                    "configure_models_read_json": 0.118,
+                    "configure_models_http_fetch": 24.216,
+                    "configure_models_register_provider": 2.478,
+                    "configure_models": 27.153,
+                    "resources_init": 0.183,
+                    "resources_default_loader_ctor": 0.961,
+                    "resources_extend": 15.73,
+                    "resources_project_context": 2.389,
+                    "resources_system_prompts": 0.218,
+                    "resources_load_user_extensions": 0.216,
+                    "resources_inline_ext_codemode": 0.976,
+                    "resources_inline_ext_tool_search": 0.133,
+                    "resources_inline_ext_mcp": 1.397,
+                    "resources_inline_ext_runtime_context": 0.105,
+                    "resources_inline_ext_tool_call_guard": 0.077,
+                    "resources_reload": 22.869,
+                    "create_agent_session": 11.992,
+                    "bind_extensions": 1.197
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64491520,
+                      "heapUsedBytes": 8972640,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63124,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 140,
+                      "totalCpuMs": 311,
+                      "tMs": 210.374
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68927488,
+                      "heapUsedBytes": 11396440,
+                      "heapTotalBytes": 19070976,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67312,
+                      "userCpuMs": 203,
+                      "systemCpuMs": 203,
+                      "totalCpuMs": 406,
+                      "tMs": 292.669
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 149618688,
+                      "heapUsedBytes": 61477544,
+                      "heapTotalBytes": 104620032,
+                      "externalBytes": 4377169,
+                      "arrayBuffersBytes": 250297,
+                      "maxRssKiB": 146116,
+                      "userCpuMs": 1531,
+                      "systemCpuMs": 593,
+                      "totalCpuMs": 2124,
+                      "ordinal": 1,
+                      "tMs": 1782.478
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 165695488,
+                      "heapUsedBytes": 56829824,
+                      "heapTotalBytes": 106979328,
+                      "externalBytes": 5092037,
+                      "arrayBuffersBytes": 965165,
+                      "maxRssKiB": 182868,
+                      "userCpuMs": 1734,
+                      "systemCpuMs": 703,
+                      "totalCpuMs": 2437,
+                      "tMs": 2125.117
+                    }
+                  ],
+                  "peakRssMiB": 158.02,
+                  "peakMaxRssMiB": 178.582,
+                  "steadyRssMiB": 158.02,
+                  "steadyHeapUsedMiB": 54.197,
+                  "userCpuMs": 1734,
+                  "systemCpuMs": 703,
+                  "totalCpuMs": 2437
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 393.131,
+                "firstListMs": 38.533,
+                "repeatListMedianMs": 5.107,
+                "firstHistoryOpenMs": 1417.932,
+                "secondHistoryOpenMs": 27.076,
+                "readyPlusFirstOpenMs": 1811.063,
+                "hotReopenMedianMs": 1.176,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 311.464
+                },
+                "hostStaticImportsMs": 227.444,
+                "hostImportSessionManagerMs": 81.048,
+                "hostImportConfigMs": 0.224,
+                "hostStorageImportsMs": 81.506,
+                "hostBootReadyMs": 313.325,
+                "runtimeImports": {
+                  "wallMs": 1318.931,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1387.364,
+                      "endMs": 1392.725,
+                      "ms": 5.361
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1387.546,
+                      "endMs": 1436.167,
+                      "ms": 48.621
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 387.687,
+                      "endMs": 1683.367,
+                      "ms": 1295.68
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1381.367,
+                      "endMs": 1683.785,
+                      "ms": 302.418
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1380.479,
+                      "endMs": 1706.571,
+                      "ms": 326.093
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1379.404,
+                      "endMs": 1706.588,
+                      "ms": 327.184
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1413.869,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.619,
+                    "resources_import_mcp_config": 0.253,
+                    "resources_import_mcp_oauth": 22.312,
+                    "resources_import_auth_storage": 0.334,
+                    "model_runtime_create": 36.592,
+                    "restore_partial": 1.422,
+                    "configure_models_read_json": 0.121,
+                    "configure_models_http_fetch": 22.024,
+                    "configure_models_register_provider": 2.111,
+                    "configure_models": 24.573,
+                    "resources_init": 0.161,
+                    "resources_default_loader_ctor": 0.819,
+                    "resources_extend": 13.622,
+                    "resources_project_context": 2.791,
+                    "resources_system_prompts": 0.134,
+                    "resources_load_user_extensions": 0.172,
+                    "resources_inline_ext_codemode": 0.825,
+                    "resources_inline_ext_tool_search": 0.104,
+                    "resources_inline_ext_mcp": 1.175,
+                    "resources_inline_ext_runtime_context": 0.08,
+                    "resources_inline_ext_tool_call_guard": 0.061,
+                    "resources_reload": 20.438,
+                    "create_agent_session": 8.958,
+                    "bind_extensions": 1.317
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 24.206,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 7.599,
+                    "restore_partial": 0.307,
+                    "configure_models_read_json": 0.043,
+                    "configure_models_http_fetch": 4.652,
+                    "configure_models_register_provider": 0.821,
+                    "configure_models": 5.81,
+                    "resources_init": 0.029,
+                    "resources_default_loader_ctor": 0.1,
+                    "resources_extend": 4.471,
+                    "resources_project_context": 1.531,
+                    "resources_system_prompts": 0.061,
+                    "resources_load_user_extensions": 0.05,
+                    "resources_inline_ext_codemode": 0.082,
+                    "resources_inline_ext_tool_search": 0.039,
+                    "resources_inline_ext_mcp": 0.137,
+                    "resources_inline_ext_runtime_context": 0.048,
+                    "resources_inline_ext_tool_call_guard": 0.046,
+                    "resources_reload": 6.823,
+                    "create_agent_session": 2.742,
+                    "bind_extensions": 0.195
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 63434752,
+                      "heapUsedBytes": 8963656,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62284,
+                      "userCpuMs": 140,
+                      "systemCpuMs": 156,
+                      "totalCpuMs": 296,
+                      "tMs": 228.34
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68468736,
+                      "heapUsedBytes": 11439208,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2459032,
+                      "arrayBuffersBytes": 28955,
+                      "maxRssKiB": 66864,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 203,
+                      "totalCpuMs": 374,
+                      "tMs": 313.509
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 157249536,
+                      "heapUsedBytes": 45757192,
+                      "heapTotalBytes": 112648192,
+                      "externalBytes": 4260005,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 154196,
+                      "userCpuMs": 1359,
+                      "systemCpuMs": 734,
+                      "totalCpuMs": 2093,
+                      "ordinal": 1,
+                      "tMs": 1801.306
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 159621120,
+                      "heapUsedBytes": 54821320,
+                      "heapTotalBytes": 112975872,
+                      "externalBytes": 5323157,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 155880,
+                      "userCpuMs": 1421,
+                      "systemCpuMs": 734,
+                      "totalCpuMs": 2155,
+                      "ordinal": 2,
+                      "tMs": 1839.057
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 159703040,
+                      "heapUsedBytes": 57852272,
+                      "heapTotalBytes": 113238016,
+                      "externalBytes": 5324914,
+                      "arrayBuffersBytes": 1174965,
+                      "maxRssKiB": 155960,
+                      "userCpuMs": 1421,
+                      "systemCpuMs": 734,
+                      "totalCpuMs": 2155,
+                      "tMs": 1964.185
+                    }
+                  ],
+                  "peakRssMiB": 152.305,
+                  "peakMaxRssMiB": 152.305,
+                  "steadyRssMiB": 152.305,
+                  "steadyHeapUsedMiB": 55.172,
+                  "userCpuMs": 1421,
+                  "systemCpuMs": 734,
+                  "totalCpuMs": 2155
+                }
+              },
+              "nonProfileStderr": null
+            }
+          }
+        ]
+      },
+      "warm": {
+        "cacheState": "reused_warm",
+        "summary": {
+          "meta": {
+            "type": "meta",
+            "nodeVersion": "v24.15.0",
+            "piVersion": "1.5.2",
+            "compileCacheEnabled": true,
+            "tMs": 288.281
+          },
+          "runCount": 3,
+          "continuousDirectNew": {
+            "spawnToCreateSessionMs": 329.488,
+            "createSessionToSnapshotMs": 1122.693,
+            "spawnToFirstSnapshotMs": 1466.858,
+            "firstPromptTtftMs": 170.867,
+            "firstPromptSettledMs": 192.389,
+            "spawnToFirstTextMs": 1636.639,
+            "secondNewCreateMs": 1.122,
+            "secondNewSnapshotMs": 29.294,
+            "secondNewTotalMs": 30.402,
+            "hotReopenSnapshotMs": 3.41,
+            "httpModelsRequests": 2,
+            "resources": {
+              "peakRssMiB": 163.41,
+              "peakMaxRssMiB": 176.25,
+              "steadyRssMiB": 163.41,
+              "steadyHeapUsedMiB": 46.952,
+              "userCpuMs": 1296,
+              "systemCpuMs": 718,
+              "totalCpuMs": 2061
+            },
+            "breakdown": {
+              "hostStaticImportsMs": 185.565,
+              "hostImportSessionManagerMs": 75.322,
+              "hostImportConfigMs": 0.323,
+              "hostStorageImportsMs": 75.914,
+              "hostBootReadyMs": 265.375,
+              "runtimeImportsWallMs": 1022.041,
+              "runtimeImportsItemsMs": {
+                "path_utils": 12.549,
+                "theme": 78.342,
+                "sdk_index": 998.484,
+                "batch_tools": 291.854,
+                "python_tool": 315.69,
+                "resources_module": 316.75
+              },
+              "firstCreateRecordTotalMs": 1120.441,
+              "firstCreateRecordSpansMs": {
+                "bind_extensions": 1.35,
+                "configure_models": 26.498,
+                "configure_models_http_fetch": 24.185,
+                "configure_models_read_json": 0.072,
+                "configure_models_register_provider": 2.18,
+                "create_agent_session": 9.604,
+                "model_runtime_create": 50.89,
+                "resources_default_loader_ctor": 0.782,
+                "resources_extend": 14.117,
+                "resources_import_auth_storage": 0.334,
+                "resources_import_extensions_loader": 1.295,
+                "resources_import_mcp_config": 0.295,
+                "resources_import_mcp_oauth": 22.446,
+                "resources_init": 0.167,
+                "resources_inline_ext_codemode": 0.846,
+                "resources_inline_ext_mcp": 1.283,
+                "resources_inline_ext_runtime_context": 0.112,
+                "resources_inline_ext_tool_call_guard": 0.095,
+                "resources_inline_ext_tool_search": 0.111,
+                "resources_load_user_extensions": 0.197,
+                "resources_project_context": 2.035,
+                "resources_reload": 20.23,
+                "resources_system_prompts": 0.138,
+                "restore_partial": 0.756
+              },
+              "secondCreateRecordTotalMs": 28.506,
+              "secondCreateRecordSpansMs": {
+                "bind_extensions": 0.341,
+                "configure_models": 4.316,
+                "configure_models_http_fetch": 3.082,
+                "configure_models_read_json": 0.075,
+                "configure_models_register_provider": 0.879,
+                "create_agent_session": 3.444,
+                "model_runtime_create": 11.935,
+                "resources_default_loader_ctor": 0.115,
+                "resources_extend": 5.46,
+                "resources_init": 0.029,
+                "resources_inline_ext_codemode": 0.122,
+                "resources_inline_ext_mcp": 0.196,
+                "resources_inline_ext_runtime_context": 0.058,
+                "resources_inline_ext_tool_call_guard": 0.065,
+                "resources_inline_ext_tool_search": 0.043,
+                "resources_load_user_extensions": 0.075,
+                "resources_project_context": 1.937,
+                "resources_reload": 8.658,
+                "resources_system_prompts": 0.116,
+                "restore_partial": 0.476
+              }
+            }
+          },
+          "continuousDirectHistory": {
+            "spawnToFirstHistorySnapshotMs": 1436.696,
+            "firstPromptTtftMs": 204.824,
+            "firstPromptSettledMs": 213.253,
+            "spawnToFirstTextMs": 1641.544,
+            "hotReopenSnapshotMs": 2.77,
+            "resources": {
+              "peakMaxRssMiB": 177.281,
+              "steadyRssMiB": 156.352,
+              "totalCpuMs": 1999
+            }
+          },
+          "auditGapFlow": {
+            "readyMs": 325.53,
+            "firstListMs": 36.923,
+            "repeatListMedianMs": 5.371,
+            "firstHistoryOpenMs": 1163.434,
+            "secondHistoryOpenMs": 31.49,
+            "readyPlusFirstOpenMs": 1530.609,
+            "hotReopenMedianMs": 1.229,
+            "resources": {
+              "peakMaxRssMiB": 158.352,
+              "steadyRssMiB": 158.352,
+              "totalCpuMs": 2061
+            }
+          }
+        },
+        "runs": [
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 366.176,
+                "createSessionToSnapshotMs": 1100.621,
+                "spawnToFirstSnapshotMs": 1466.858,
+                "firstPromptTtftMs": 169.758,
+                "firstPromptSettledMs": 190.467,
+                "spawnToFirstTextMs": 1636.639,
+                "secondNewCreateMs": 1.108,
+                "secondNewSnapshotMs": 29.294,
+                "secondNewTotalMs": 30.402,
+                "hotReopenSnapshotMs": 2.674,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 288.281
+                },
+                "hostStaticImportsMs": 204.897,
+                "hostImportSessionManagerMs": 77.594,
+                "hostImportConfigMs": 0.381,
+                "hostStorageImportsMs": 78.289,
+                "hostBootReadyMs": 291.198,
+                "runtimeImports": {
+                  "wallMs": 991.323,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1007.798,
+                      "endMs": 1016.883,
+                      "ms": 9.085
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1007.926,
+                      "endMs": 1077.702,
+                      "ms": 69.777
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 301.885,
+                      "endMs": 1272.046,
+                      "ms": 970.161
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1005.17,
+                      "endMs": 1272.545,
+                      "ms": 267.374
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1004.386,
+                      "endMs": 1293.153,
+                      "ms": 288.768
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1003.473,
+                      "endMs": 1293.172,
+                      "ms": 289.699
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1098.43,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.869,
+                    "resources_import_mcp_config": 0.191,
+                    "resources_import_mcp_oauth": 20.152,
+                    "resources_import_auth_storage": 0.334,
+                    "model_runtime_create": 50.89,
+                    "restore_partial": 0.756,
+                    "configure_models_read_json": 0.072,
+                    "configure_models_http_fetch": 20.616,
+                    "configure_models_register_provider": 2.18,
+                    "configure_models": 23.128,
+                    "resources_init": 0.158,
+                    "resources_default_loader_ctor": 0.782,
+                    "resources_extend": 14.117,
+                    "resources_project_context": 2.035,
+                    "resources_system_prompts": 0.138,
+                    "resources_load_user_extensions": 0.157,
+                    "resources_inline_ext_codemode": 0.778,
+                    "resources_inline_ext_tool_search": 0.103,
+                    "resources_inline_ext_mcp": 1.283,
+                    "resources_inline_ext_runtime_context": 0.112,
+                    "resources_inline_ext_tool_call_guard": 0.095,
+                    "resources_reload": 20.23,
+                    "create_agent_session": 9.604,
+                    "bind_extensions": 1.035
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 28.506,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 10.975,
+                    "restore_partial": 0.411,
+                    "configure_models_read_json": 0.046,
+                    "configure_models_http_fetch": 2.849,
+                    "configure_models_register_provider": 0.879,
+                    "configure_models": 4.007,
+                    "resources_init": 0.029,
+                    "resources_default_loader_ctor": 0.115,
+                    "resources_extend": 5.46,
+                    "resources_project_context": 1.937,
+                    "resources_system_prompts": 0.116,
+                    "resources_load_user_extensions": 0.075,
+                    "resources_inline_ext_codemode": 0.122,
+                    "resources_inline_ext_tool_search": 0.039,
+                    "resources_inline_ext_mcp": 0.196,
+                    "resources_inline_ext_runtime_context": 0.058,
+                    "resources_inline_ext_tool_call_guard": 0.065,
+                    "resources_reload": 8.658,
+                    "create_agent_session": 3.444,
+                    "bind_extensions": 0.362
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64466944,
+                      "heapUsedBytes": 9062560,
+                      "heapTotalBytes": 18022400,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63064,
+                      "userCpuMs": 109,
+                      "systemCpuMs": 203,
+                      "totalCpuMs": 312,
+                      "tMs": 206.285
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68911104,
+                      "heapUsedBytes": 11560784,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67712,
+                      "userCpuMs": 125,
+                      "systemCpuMs": 265,
+                      "totalCpuMs": 390,
+                      "tMs": 291.351
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 153149440,
+                      "heapUsedBytes": 45448704,
+                      "heapTotalBytes": 112484352,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 149560,
+                      "userCpuMs": 984,
+                      "systemCpuMs": 796,
+                      "totalCpuMs": 1780,
+                      "ordinal": 1,
+                      "tMs": 1399.955
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 169873408,
+                      "heapUsedBytes": 71446952,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 180480,
+                      "userCpuMs": 1171,
+                      "systemCpuMs": 875,
+                      "totalCpuMs": 2046,
+                      "ordinal": 2,
+                      "tMs": 1623.482
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 171347968,
+                      "heapUsedBytes": 49130480,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 4407301,
+                      "arrayBuffersBytes": 255462,
+                      "maxRssKiB": 180480,
+                      "userCpuMs": 1171,
+                      "systemCpuMs": 890,
+                      "totalCpuMs": 2061,
+                      "tMs": 1738.468
+                    }
+                  ],
+                  "peakRssMiB": 163.41,
+                  "peakMaxRssMiB": 176.25,
+                  "steadyRssMiB": 163.41,
+                  "steadyHeapUsedMiB": 46.854,
+                  "userCpuMs": 1171,
+                  "systemCpuMs": 890,
+                  "totalCpuMs": 2061
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1427.693,
+                "firstPromptTtftMs": 167.92,
+                "firstPromptSettledMs": 176.885,
+                "spawnToFirstTextMs": 1595.644,
+                "hotReopenSnapshotMs": 2.372,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 239.369
+                },
+                "hostStaticImportsMs": 172.594,
+                "hostImportSessionManagerMs": 63.621,
+                "hostImportConfigMs": 0.273,
+                "hostStorageImportsMs": 64.204,
+                "hostBootReadyMs": 241.766,
+                "runtimeImports": {
+                  "wallMs": 1021.031,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 998.891,
+                      "endMs": 1006.099,
+                      "ms": 7.208
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 999.032,
+                      "endMs": 1059.788,
+                      "ms": 60.756
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 266.09,
+                      "endMs": 1265.635,
+                      "ms": 999.545
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 995.496,
+                      "endMs": 1266.123,
+                      "ms": 270.627
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 994.865,
+                      "endMs": 1287.076,
+                      "ms": 292.211
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 993.429,
+                      "endMs": 1287.09,
+                      "ms": 293.662
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1113.626,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.126,
+                    "resources_import_mcp_config": 0.183,
+                    "resources_import_mcp_oauth": 20.702,
+                    "resources_import_auth_storage": 0.163,
+                    "model_runtime_create": 38.057,
+                    "restore_partial": 0.581,
+                    "configure_models_read_json": 0.075,
+                    "configure_models_http_fetch": 20.112,
+                    "configure_models_register_provider": 2.285,
+                    "configure_models": 22.786,
+                    "resources_init": 0.15,
+                    "resources_default_loader_ctor": 0.874,
+                    "resources_extend": 12.677,
+                    "resources_project_context": 2.355,
+                    "resources_system_prompts": 0.156,
+                    "resources_load_user_extensions": 0.192,
+                    "resources_inline_ext_codemode": 0.892,
+                    "resources_inline_ext_tool_search": 0.114,
+                    "resources_inline_ext_mcp": 1.356,
+                    "resources_inline_ext_runtime_context": 0.102,
+                    "resources_inline_ext_tool_call_guard": 0.067,
+                    "resources_reload": 19.447,
+                    "create_agent_session": 8.832,
+                    "bind_extensions": 1.035
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64712704,
+                      "heapUsedBytes": 9063520,
+                      "heapTotalBytes": 18022400,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63200,
+                      "userCpuMs": 78,
+                      "systemCpuMs": 156,
+                      "totalCpuMs": 234,
+                      "tMs": 173.347
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68935680,
+                      "heapUsedBytes": 11557024,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67320,
+                      "userCpuMs": 125,
+                      "systemCpuMs": 218,
+                      "totalCpuMs": 343,
+                      "tMs": 241.863
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 154521600,
+                      "heapUsedBytes": 44822896,
+                      "heapTotalBytes": 111697920,
+                      "externalBytes": 4236728,
+                      "arrayBuffersBytes": 109856,
+                      "maxRssKiB": 150900,
+                      "userCpuMs": 953,
+                      "systemCpuMs": 750,
+                      "totalCpuMs": 1703,
+                      "ordinal": 1,
+                      "tMs": 1378.913
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 163946496,
+                      "heapUsedBytes": 65059792,
+                      "heapTotalBytes": 113795072,
+                      "externalBytes": 5786183,
+                      "arrayBuffersBytes": 1659311,
+                      "maxRssKiB": 181536,
+                      "userCpuMs": 1093,
+                      "systemCpuMs": 843,
+                      "totalCpuMs": 1936,
+                      "tMs": 1669.687
+                    }
+                  ],
+                  "peakRssMiB": 156.352,
+                  "peakMaxRssMiB": 177.281,
+                  "steadyRssMiB": 156.352,
+                  "steadyHeapUsedMiB": 62.046,
+                  "userCpuMs": 1093,
+                  "systemCpuMs": 843,
+                  "totalCpuMs": 1936
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 268.573,
+                "firstListMs": 36.923,
+                "repeatListMedianMs": 4.932,
+                "firstHistoryOpenMs": 1105.479,
+                "secondHistoryOpenMs": 26.39,
+                "readyPlusFirstOpenMs": 1374.052,
+                "hotReopenMedianMs": 1.229,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 218.404
+                },
+                "hostStaticImportsMs": 158.593,
+                "hostImportSessionManagerMs": 57.777,
+                "hostImportConfigMs": 0.204,
+                "hostStorageImportsMs": 58.152,
+                "hostBootReadyMs": 220.466,
+                "runtimeImports": {
+                  "wallMs": 1013.713,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1000.644,
+                      "endMs": 1009.366,
+                      "ms": 8.722
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1000.897,
+                      "endMs": 1073.307,
+                      "ms": 72.411
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 291.463,
+                      "endMs": 1283.408,
+                      "ms": 991.946
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 997.185,
+                      "endMs": 1283.801,
+                      "ms": 286.616
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 996.385,
+                      "endMs": 1305.135,
+                      "ms": 308.749
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 995.624,
+                      "endMs": 1305.15,
+                      "ms": 309.526
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1100.654,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.646,
+                    "resources_import_mcp_config": 0.229,
+                    "resources_import_mcp_oauth": 20.892,
+                    "resources_import_auth_storage": 0.29,
+                    "model_runtime_create": 33.245,
+                    "restore_partial": 0.574,
+                    "configure_models_read_json": 0.07,
+                    "configure_models_http_fetch": 20.767,
+                    "configure_models_register_provider": 2.06,
+                    "configure_models": 23.148,
+                    "resources_init": 0.149,
+                    "resources_default_loader_ctor": 0.754,
+                    "resources_extend": 11.529,
+                    "resources_project_context": 2.203,
+                    "resources_system_prompts": 0.133,
+                    "resources_load_user_extensions": 0.159,
+                    "resources_inline_ext_codemode": 0.966,
+                    "resources_inline_ext_tool_search": 0.102,
+                    "resources_inline_ext_mcp": 1.172,
+                    "resources_inline_ext_runtime_context": 0.084,
+                    "resources_inline_ext_tool_call_guard": 0.076,
+                    "resources_reload": 17.813,
+                    "create_agent_session": 9.31,
+                    "bind_extensions": 1.548
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 23.926,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 8.137,
+                    "restore_partial": 0.866,
+                    "configure_models_read_json": 0.069,
+                    "configure_models_http_fetch": 4.051,
+                    "configure_models_register_provider": 0.703,
+                    "configure_models": 5.107,
+                    "resources_init": 0.074,
+                    "resources_default_loader_ctor": 0.098,
+                    "resources_extend": 4.418,
+                    "resources_project_context": 1.342,
+                    "resources_system_prompts": 0.056,
+                    "resources_load_user_extensions": 0.039,
+                    "resources_inline_ext_codemode": 0.077,
+                    "resources_inline_ext_tool_search": 0.034,
+                    "resources_inline_ext_mcp": 0.108,
+                    "resources_inline_ext_runtime_context": 0.041,
+                    "resources_inline_ext_tool_call_guard": 0.043,
+                    "resources_reload": 6.482,
+                    "create_agent_session": 2.392,
+                    "bind_extensions": 0.252
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64430080,
+                      "heapUsedBytes": 9023816,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62924,
+                      "userCpuMs": 125,
+                      "systemCpuMs": 125,
+                      "totalCpuMs": 250,
+                      "tMs": 159.239
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68726784,
+                      "heapUsedBytes": 11491184,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2459032,
+                      "arrayBuffersBytes": 28955,
+                      "maxRssKiB": 67116,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 156,
+                      "totalCpuMs": 327,
+                      "tMs": 220.593
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 164319232,
+                      "heapUsedBytes": 45834208,
+                      "heapTotalBytes": 113172480,
+                      "externalBytes": 4260005,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 160468,
+                      "userCpuMs": 1000,
+                      "systemCpuMs": 781,
+                      "totalCpuMs": 1781,
+                      "ordinal": 1,
+                      "tMs": 1391.931
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 166043648,
+                      "heapUsedBytes": 55014760,
+                      "heapTotalBytes": 114024448,
+                      "externalBytes": 5323157,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 162152,
+                      "userCpuMs": 1046,
+                      "systemCpuMs": 812,
+                      "totalCpuMs": 1858,
+                      "ordinal": 2,
+                      "tMs": 1427.481
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 166043648,
+                      "heapUsedBytes": 57915448,
+                      "heapTotalBytes": 114024448,
+                      "externalBytes": 5333106,
+                      "arrayBuffersBytes": 1183157,
+                      "maxRssKiB": 162152,
+                      "userCpuMs": 1062,
+                      "systemCpuMs": 812,
+                      "totalCpuMs": 1874,
+                      "tMs": 1548.726
+                    }
+                  ],
+                  "peakRssMiB": 158.352,
+                  "peakMaxRssMiB": 158.352,
+                  "steadyRssMiB": 158.352,
+                  "steadyHeapUsedMiB": 55.232,
+                  "userCpuMs": 1062,
+                  "systemCpuMs": 812,
+                  "totalCpuMs": 1874
+                }
+              },
+              "nonProfileStderr": null
+            }
+          },
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 258.069,
+                "createSessionToSnapshotMs": 1122.693,
+                "spawnToFirstSnapshotMs": 1380.793,
+                "firstPromptTtftMs": 170.867,
+                "firstPromptSettledMs": 192.389,
+                "spawnToFirstTextMs": 1551.689,
+                "secondNewCreateMs": 1.122,
+                "secondNewSnapshotMs": 27.231,
+                "secondNewTotalMs": 28.353,
+                "hotReopenSnapshotMs": 5.659,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 206.709
+                },
+                "hostStaticImportsMs": 149.944,
+                "hostImportSessionManagerMs": 54.551,
+                "hostImportConfigMs": 0.176,
+                "hostStorageImportsMs": 54.899,
+                "hostBootReadyMs": 208.25,
+                "runtimeImports": {
+                  "wallMs": 1022.041,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 925.379,
+                      "endMs": 937.928,
+                      "ms": 12.549
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 925.552,
+                      "endMs": 1003.894,
+                      "ms": 78.342
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 214.679,
+                      "endMs": 1213.163,
+                      "ms": 998.484
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 922,
+                      "endMs": 1213.854,
+                      "ms": 291.854
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 920.984,
+                      "endMs": 1236.674,
+                      "ms": 315.69
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 919.942,
+                      "endMs": 1236.692,
+                      "ms": 316.75
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1120.441,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.295,
+                    "resources_import_mcp_config": 0.295,
+                    "resources_import_mcp_oauth": 22.446,
+                    "resources_import_auth_storage": 0.243,
+                    "model_runtime_create": 39.938,
+                    "restore_partial": 0.756,
+                    "configure_models_read_json": 0.071,
+                    "configure_models_http_fetch": 24.185,
+                    "configure_models_register_provider": 1.841,
+                    "configure_models": 26.498,
+                    "resources_init": 0.167,
+                    "resources_default_loader_ctor": 0.763,
+                    "resources_extend": 13.07,
+                    "resources_project_context": 1.985,
+                    "resources_system_prompts": 0.134,
+                    "resources_load_user_extensions": 0.197,
+                    "resources_inline_ext_codemode": 0.846,
+                    "resources_inline_ext_tool_search": 0.111,
+                    "resources_inline_ext_mcp": 1.256,
+                    "resources_inline_ext_runtime_context": 0.084,
+                    "resources_inline_ext_tool_call_guard": 0.064,
+                    "resources_reload": 19.113,
+                    "create_agent_session": 9.459,
+                    "bind_extensions": 1.35
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 26.383,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 11.935,
+                    "restore_partial": 0.476,
+                    "configure_models_read_json": 0.102,
+                    "configure_models_http_fetch": 3.082,
+                    "configure_models_register_provider": 0.871,
+                    "configure_models": 4.316,
+                    "resources_init": 0.025,
+                    "resources_default_loader_ctor": 0.093,
+                    "resources_extend": 3.973,
+                    "resources_project_context": 1.333,
+                    "resources_system_prompts": 0.086,
+                    "resources_load_user_extensions": 0.037,
+                    "resources_inline_ext_codemode": 0.076,
+                    "resources_inline_ext_tool_search": 0.043,
+                    "resources_inline_ext_mcp": 0.108,
+                    "resources_inline_ext_runtime_context": 0.04,
+                    "resources_inline_ext_tool_call_guard": 0.053,
+                    "resources_reload": 6.07,
+                    "create_agent_session": 2.579,
+                    "bind_extensions": 0.341
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64712704,
+                      "heapUsedBytes": 9046712,
+                      "heapTotalBytes": 18022400,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63200,
+                      "userCpuMs": 109,
+                      "systemCpuMs": 62,
+                      "totalCpuMs": 171,
+                      "tMs": 150.56
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68743168,
+                      "heapUsedBytes": 11551648,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67132,
+                      "userCpuMs": 140,
+                      "systemCpuMs": 78,
+                      "totalCpuMs": 218,
+                      "tMs": 208.326
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 153804800,
+                      "heapUsedBytes": 45417824,
+                      "heapTotalBytes": 112484352,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 150200,
+                      "userCpuMs": 1015,
+                      "systemCpuMs": 531,
+                      "totalCpuMs": 1546,
+                      "ordinal": 1,
+                      "tMs": 1335.034
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 169668608,
+                      "heapUsedBytes": 71443864,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 180404,
+                      "userCpuMs": 1218,
+                      "systemCpuMs": 625,
+                      "totalCpuMs": 1843,
+                      "ordinal": 2,
+                      "tMs": 1559.481
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 170938368,
+                      "heapUsedBytes": 49390016,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 4407000,
+                      "arrayBuffersBytes": 255161,
+                      "maxRssKiB": 180404,
+                      "userCpuMs": 1296,
+                      "systemCpuMs": 625,
+                      "totalCpuMs": 1921,
+                      "tMs": 1683.36
+                    }
+                  ],
+                  "peakRssMiB": 163.02,
+                  "peakMaxRssMiB": 176.176,
+                  "steadyRssMiB": 163.02,
+                  "steadyHeapUsedMiB": 47.102,
+                  "userCpuMs": 1296,
+                  "systemCpuMs": 625,
+                  "totalCpuMs": 1921
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1436.696,
+                "firstPromptTtftMs": 204.824,
+                "firstPromptSettledMs": 213.253,
+                "spawnToFirstTextMs": 1641.544,
+                "hotReopenSnapshotMs": 2.814,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 228.292
+                },
+                "hostStaticImportsMs": 163.972,
+                "hostImportSessionManagerMs": 62.14,
+                "hostImportConfigMs": 0.216,
+                "hostStorageImportsMs": 62.599,
+                "hostBootReadyMs": 230.145,
+                "runtimeImports": {
+                  "wallMs": 1021.322,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 957.445,
+                      "endMs": 965.451,
+                      "ms": 8.006
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 957.752,
+                      "endMs": 1025.967,
+                      "ms": 68.216
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 254.947,
+                      "endMs": 1249.982,
+                      "ms": 995.035
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 954.051,
+                      "endMs": 1250.453,
+                      "ms": 296.402
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 953.301,
+                      "endMs": 1276.209,
+                      "ms": 322.909
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 951.947,
+                      "endMs": 1276.236,
+                      "ms": 324.289
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1113.062,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.049,
+                    "resources_import_mcp_config": 0.202,
+                    "resources_import_mcp_oauth": 25.29,
+                    "resources_import_auth_storage": 0.317,
+                    "model_runtime_create": 26.38,
+                    "restore_partial": 1.059,
+                    "configure_models_read_json": 0.103,
+                    "configure_models_http_fetch": 24.257,
+                    "configure_models_register_provider": 1.849,
+                    "configure_models": 26.49,
+                    "resources_init": 0.151,
+                    "resources_default_loader_ctor": 0.801,
+                    "resources_extend": 13.725,
+                    "resources_project_context": 2.75,
+                    "resources_system_prompts": 0.2,
+                    "resources_load_user_extensions": 0.225,
+                    "resources_inline_ext_codemode": 0.909,
+                    "resources_inline_ext_tool_search": 0.122,
+                    "resources_inline_ext_mcp": 1.428,
+                    "resources_inline_ext_runtime_context": 0.111,
+                    "resources_inline_ext_tool_call_guard": 0.071,
+                    "resources_reload": 21.08,
+                    "create_agent_session": 13.698,
+                    "bind_extensions": 1.264
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64663552,
+                      "heapUsedBytes": 9050720,
+                      "heapTotalBytes": 18022400,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63368,
+                      "userCpuMs": 93,
+                      "systemCpuMs": 171,
+                      "totalCpuMs": 264,
+                      "tMs": 164.604
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 69189632,
+                      "heapUsedBytes": 11576984,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67568,
+                      "userCpuMs": 140,
+                      "systemCpuMs": 218,
+                      "totalCpuMs": 358,
+                      "tMs": 230.228
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 149364736,
+                      "heapUsedBytes": 51067248,
+                      "heapTotalBytes": 110911488,
+                      "externalBytes": 4377169,
+                      "arrayBuffersBytes": 250297,
+                      "maxRssKiB": 146932,
+                      "userCpuMs": 953,
+                      "systemCpuMs": 765,
+                      "totalCpuMs": 1718,
+                      "ordinal": 1,
+                      "tMs": 1367.671
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 165351424,
+                      "heapUsedBytes": 49516832,
+                      "heapTotalBytes": 112746496,
+                      "externalBytes": 4589310,
+                      "arrayBuffersBytes": 462438,
+                      "maxRssKiB": 182812,
+                      "userCpuMs": 1187,
+                      "systemCpuMs": 812,
+                      "totalCpuMs": 1999,
+                      "tMs": 1689.452
+                    }
+                  ],
+                  "peakRssMiB": 157.691,
+                  "peakMaxRssMiB": 178.527,
+                  "steadyRssMiB": 157.691,
+                  "steadyHeapUsedMiB": 47.223,
+                  "userCpuMs": 1187,
+                  "systemCpuMs": 812,
+                  "totalCpuMs": 1999
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 325.53,
+                "firstListMs": 40.591,
+                "repeatListMedianMs": 5.731,
+                "firstHistoryOpenMs": 1249.413,
+                "secondHistoryOpenMs": 31.49,
+                "readyPlusFirstOpenMs": 1574.943,
+                "hotReopenMedianMs": 1.359,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 255.073
+                },
+                "hostStaticImportsMs": 180.691,
+                "hostImportSessionManagerMs": 71.732,
+                "hostImportConfigMs": 0.331,
+                "hostStorageImportsMs": 72.338,
+                "hostBootReadyMs": 256.499,
+                "runtimeImports": {
+                  "wallMs": 1140.959,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1176.144,
+                      "endMs": 1181.951,
+                      "ms": 5.807
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1176.288,
+                      "endMs": 1242.434,
+                      "ms": 66.146
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 336.748,
+                      "endMs": 1454.581,
+                      "ms": 1117.833
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1173.319,
+                      "endMs": 1455.139,
+                      "ms": 281.82
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1172.307,
+                      "endMs": 1477.637,
+                      "ms": 305.33
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1171.469,
+                      "endMs": 1477.672,
+                      "ms": 306.203
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1244.905,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.215,
+                    "resources_import_mcp_config": 0.237,
+                    "resources_import_mcp_oauth": 21.922,
+                    "resources_import_auth_storage": 0.403,
+                    "model_runtime_create": 37.773,
+                    "restore_partial": 0.641,
+                    "configure_models_read_json": 0.078,
+                    "configure_models_http_fetch": 22.512,
+                    "configure_models_register_provider": 2.256,
+                    "configure_models": 25.121,
+                    "resources_init": 0.236,
+                    "resources_default_loader_ctor": 0.929,
+                    "resources_extend": 15.134,
+                    "resources_project_context": 2.891,
+                    "resources_system_prompts": 0.191,
+                    "resources_load_user_extensions": 0.195,
+                    "resources_inline_ext_codemode": 0.952,
+                    "resources_inline_ext_tool_search": 0.158,
+                    "resources_inline_ext_mcp": 2.283,
+                    "resources_inline_ext_runtime_context": 0.203,
+                    "resources_inline_ext_tool_call_guard": 0.133,
+                    "resources_reload": 23.878,
+                    "create_agent_session": 13.015,
+                    "bind_extensions": 1.483
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 28.951,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 11.256,
+                    "restore_partial": 0.325,
+                    "configure_models_read_json": 0.049,
+                    "configure_models_http_fetch": 3.323,
+                    "configure_models_register_provider": 1.093,
+                    "configure_models": 4.707,
+                    "resources_init": 0.036,
+                    "resources_default_loader_ctor": 0.121,
+                    "resources_extend": 5.677,
+                    "resources_project_context": 1.705,
+                    "resources_system_prompts": 0.094,
+                    "resources_load_user_extensions": 0.059,
+                    "resources_inline_ext_codemode": 0.107,
+                    "resources_inline_ext_tool_search": 0.04,
+                    "resources_inline_ext_mcp": 0.137,
+                    "resources_inline_ext_runtime_context": 0.061,
+                    "resources_inline_ext_tool_call_guard": 0.053,
+                    "resources_reload": 8.389,
+                    "create_agent_session": 2.8,
+                    "bind_extensions": 0.234
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64475136,
+                      "heapUsedBytes": 9041784,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 62968,
+                      "userCpuMs": 109,
+                      "systemCpuMs": 140,
+                      "totalCpuMs": 249,
+                      "tMs": 181.386
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 69623808,
+                      "heapUsedBytes": 11590976,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67992,
+                      "userCpuMs": 109,
+                      "systemCpuMs": 218,
+                      "totalCpuMs": 327,
+                      "tMs": 256.629
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 163409920,
+                      "heapUsedBytes": 45785024,
+                      "heapTotalBytes": 113172480,
+                      "externalBytes": 4260005,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 159580,
+                      "userCpuMs": 1156,
+                      "systemCpuMs": 875,
+                      "totalCpuMs": 2031,
+                      "ordinal": 1,
+                      "tMs": 1581.237
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 165322752,
+                      "heapUsedBytes": 55143520,
+                      "heapTotalBytes": 114024448,
+                      "externalBytes": 5323157,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 161448,
+                      "userCpuMs": 1187,
+                      "systemCpuMs": 890,
+                      "totalCpuMs": 2077,
+                      "ordinal": 2,
+                      "tMs": 1625.002
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 165392384,
+                      "heapUsedBytes": 57859640,
+                      "heapTotalBytes": 114024448,
+                      "externalBytes": 5333106,
+                      "arrayBuffersBytes": 1183157,
+                      "maxRssKiB": 161516,
+                      "userCpuMs": 1187,
+                      "systemCpuMs": 906,
+                      "totalCpuMs": 2093,
+                      "tMs": 1741.616
+                    }
+                  ],
+                  "peakRssMiB": 157.73,
+                  "peakMaxRssMiB": 157.73,
+                  "steadyRssMiB": 157.73,
+                  "steadyHeapUsedMiB": 55.179,
+                  "userCpuMs": 1187,
+                  "systemCpuMs": 906,
+                  "totalCpuMs": 2093
+                }
+              },
+              "nonProfileStderr": null
+            }
+          },
+          {
+            "directNew": {
+              "metrics": {
+                "spawnToCreateSessionMs": 329.488,
+                "createSessionToSnapshotMs": 1473.881,
+                "spawnToFirstSnapshotMs": 1803.41,
+                "firstPromptTtftMs": 265.54,
+                "firstPromptSettledMs": 282.789,
+                "spawnToFirstTextMs": 2068.971,
+                "secondNewCreateMs": 3.764,
+                "secondNewSnapshotMs": 43.522,
+                "secondNewTotalMs": 47.286,
+                "hotReopenSnapshotMs": 3.41,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 263.319
+                },
+                "hostStaticImportsMs": 185.565,
+                "hostImportSessionManagerMs": 75.322,
+                "hostImportConfigMs": 0.323,
+                "hostStorageImportsMs": 75.914,
+                "hostBootReadyMs": 265.375,
+                "runtimeImports": {
+                  "wallMs": 1312.138,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1125.029,
+                      "endMs": 1138.334,
+                      "ms": 13.304
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1125.454,
+                      "endMs": 1226.268,
+                      "ms": 100.814
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 275.334,
+                      "endMs": 1546.608,
+                      "ms": 1271.274
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1121.328,
+                      "endMs": 1547.817,
+                      "ms": 426.49
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1120.542,
+                      "endMs": 1587.409,
+                      "ms": 466.867
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1119.385,
+                      "endMs": 1587.434,
+                      "ms": 468.049
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1470.575,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 1.611,
+                    "resources_import_mcp_config": 0.409,
+                    "resources_import_mcp_oauth": 38.897,
+                    "resources_import_auth_storage": 0.508,
+                    "model_runtime_create": 61.219,
+                    "restore_partial": 1.483,
+                    "configure_models_read_json": 0.17,
+                    "configure_models_http_fetch": 34.889,
+                    "configure_models_register_provider": 2.9,
+                    "configure_models": 38.433,
+                    "resources_init": 0.226,
+                    "resources_default_loader_ctor": 1.059,
+                    "resources_extend": 21.924,
+                    "resources_project_context": 7.305,
+                    "resources_system_prompts": 0.429,
+                    "resources_load_user_extensions": 0.413,
+                    "resources_inline_ext_codemode": 1.215,
+                    "resources_inline_ext_tool_search": 0.158,
+                    "resources_inline_ext_mcp": 2.361,
+                    "resources_inline_ext_runtime_context": 0.192,
+                    "resources_inline_ext_tool_call_guard": 0.098,
+                    "resources_reload": 36.275,
+                    "create_agent_session": 15.993,
+                    "bind_extensions": 2.533
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 42.024,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 19.101,
+                    "restore_partial": 0.811,
+                    "configure_models_read_json": 0.075,
+                    "configure_models_http_fetch": 3.789,
+                    "configure_models_register_provider": 1.331,
+                    "configure_models": 5.568,
+                    "resources_init": 0.037,
+                    "resources_default_loader_ctor": 0.138,
+                    "resources_extend": 7.912,
+                    "resources_project_context": 2.14,
+                    "resources_system_prompts": 0.147,
+                    "resources_load_user_extensions": 0.088,
+                    "resources_inline_ext_codemode": 0.16,
+                    "resources_inline_ext_tool_search": 0.054,
+                    "resources_inline_ext_mcp": 0.211,
+                    "resources_inline_ext_runtime_context": 0.072,
+                    "resources_inline_ext_tool_call_guard": 0.092,
+                    "resources_reload": 11.537,
+                    "create_agent_session": 3.642,
+                    "bind_extensions": 0.227
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64589824,
+                      "heapUsedBytes": 9081344,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63080,
+                      "userCpuMs": 140,
+                      "systemCpuMs": 125,
+                      "totalCpuMs": 265,
+                      "tMs": 186.288
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 69312512,
+                      "heapUsedBytes": 11527792,
+                      "heapTotalBytes": 19070976,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67688,
+                      "userCpuMs": 171,
+                      "systemCpuMs": 171,
+                      "totalCpuMs": 342,
+                      "tMs": 265.479
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 152961024,
+                      "heapUsedBytes": 45455384,
+                      "heapTotalBytes": 112222208,
+                      "externalBytes": 4261895,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 149376,
+                      "userCpuMs": 1484,
+                      "systemCpuMs": 656,
+                      "totalCpuMs": 2140,
+                      "ordinal": 1,
+                      "tMs": 1745.763
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 172740608,
+                      "heapUsedBytes": 71402848,
+                      "heapTotalBytes": 114057216,
+                      "externalBytes": 5813111,
+                      "arrayBuffersBytes": 1661272,
+                      "maxRssKiB": 180640,
+                      "userCpuMs": 1875,
+                      "systemCpuMs": 718,
+                      "totalCpuMs": 2593,
+                      "ordinal": 2,
+                      "tMs": 2079.971
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 171704320,
+                      "heapUsedBytes": 49233216,
+                      "heapTotalBytes": 114319360,
+                      "externalBytes": 4407301,
+                      "arrayBuffersBytes": 255462,
+                      "maxRssKiB": 180640,
+                      "userCpuMs": 1890,
+                      "systemCpuMs": 718,
+                      "totalCpuMs": 2608,
+                      "tMs": 2199.839
+                    }
+                  ],
+                  "peakRssMiB": 164.738,
+                  "peakMaxRssMiB": 176.406,
+                  "steadyRssMiB": 163.75,
+                  "steadyHeapUsedMiB": 46.952,
+                  "userCpuMs": 1890,
+                  "systemCpuMs": 718,
+                  "totalCpuMs": 2608
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "directHistory": {
+              "metrics": {
+                "spawnToFirstHistorySnapshotMs": 1887.807,
+                "firstPromptTtftMs": 233.331,
+                "firstPromptSettledMs": 246.51,
+                "spawnToFirstTextMs": 2121.165,
+                "hotReopenSnapshotMs": 2.77,
+                "httpModelsRequests": 1
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 330.423
+                },
+                "hostStaticImportsMs": 238.813,
+                "hostImportSessionManagerMs": 88.503,
+                "hostImportConfigMs": 0.448,
+                "hostStorageImportsMs": 89.333,
+                "hostBootReadyMs": 333.867,
+                "runtimeImports": {
+                  "wallMs": 1336.031,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1366.734,
+                      "endMs": 1376.5,
+                      "ms": 9.765
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1366.971,
+                      "endMs": 1444.125,
+                      "ms": 77.154
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 369.631,
+                      "endMs": 1677.03,
+                      "ms": 1307.399
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1362.334,
+                      "endMs": 1677.622,
+                      "ms": 315.287
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1361.222,
+                      "endMs": 1705.586,
+                      "ms": 344.364
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1359.533,
+                      "endMs": 1705.621,
+                      "ms": 346.088
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1445.287,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.808,
+                    "resources_import_mcp_config": 0.255,
+                    "resources_import_mcp_oauth": 27.174,
+                    "resources_import_auth_storage": 0.511,
+                    "model_runtime_create": 40.694,
+                    "restore_partial": 0.906,
+                    "configure_models_read_json": 0.141,
+                    "configure_models_http_fetch": 22.379,
+                    "configure_models_register_provider": 2.79,
+                    "configure_models": 25.665,
+                    "resources_init": 0.176,
+                    "resources_default_loader_ctor": 0.949,
+                    "resources_extend": 14.808,
+                    "resources_project_context": 2.904,
+                    "resources_system_prompts": 0.249,
+                    "resources_load_user_extensions": 0.237,
+                    "resources_inline_ext_codemode": 1.179,
+                    "resources_inline_ext_tool_search": 0.236,
+                    "resources_inline_ext_mcp": 1.925,
+                    "resources_inline_ext_runtime_context": 0.112,
+                    "resources_inline_ext_tool_call_guard": 0.076,
+                    "resources_reload": 23.495,
+                    "create_agent_session": 15.046,
+                    "bind_extensions": 1.481
+                  }
+                },
+                "secondCreateRecord": null,
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64569344,
+                      "heapUsedBytes": 9049608,
+                      "heapTotalBytes": 18022400,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63060,
+                      "userCpuMs": 187,
+                      "systemCpuMs": 125,
+                      "totalCpuMs": 312,
+                      "tMs": 239.635
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 69128192,
+                      "heapUsedBytes": 11500440,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67508,
+                      "userCpuMs": 265,
+                      "systemCpuMs": 171,
+                      "totalCpuMs": 436,
+                      "tMs": 334.369
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 153890816,
+                      "heapUsedBytes": 44855632,
+                      "heapTotalBytes": 111960064,
+                      "externalBytes": 4236728,
+                      "arrayBuffersBytes": 109856,
+                      "maxRssKiB": 150284,
+                      "userCpuMs": 1453,
+                      "systemCpuMs": 781,
+                      "totalCpuMs": 2234,
+                      "ordinal": 1,
+                      "tMs": 1814.549
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 163192832,
+                      "heapUsedBytes": 65074072,
+                      "heapTotalBytes": 113532928,
+                      "externalBytes": 5786183,
+                      "arrayBuffersBytes": 1659311,
+                      "maxRssKiB": 180632,
+                      "userCpuMs": 1718,
+                      "systemCpuMs": 843,
+                      "totalCpuMs": 2561,
+                      "tMs": 2180.481
+                    }
+                  ],
+                  "peakRssMiB": 155.633,
+                  "peakMaxRssMiB": 176.398,
+                  "steadyRssMiB": 155.633,
+                  "steadyHeapUsedMiB": 62.059,
+                  "userCpuMs": 1718,
+                  "systemCpuMs": 843,
+                  "totalCpuMs": 2561
+                }
+              },
+              "nonProfileStderr": null
+            },
+            "auditGap": {
+              "metrics": {
+                "readyMs": 367.175,
+                "firstListMs": 36.654,
+                "repeatListMedianMs": 5.371,
+                "firstHistoryOpenMs": 1163.434,
+                "secondHistoryOpenMs": 34.148,
+                "readyPlusFirstOpenMs": 1530.609,
+                "hotReopenMedianMs": 1.108,
+                "httpModelsRequests": 2
+              },
+              "profile": {
+                "meta": {
+                  "type": "meta",
+                  "nodeVersion": "v24.15.0",
+                  "piVersion": "1.5.2",
+                  "compileCacheEnabled": true,
+                  "tMs": 291.592
+                },
+                "hostStaticImportsMs": 214.445,
+                "hostImportSessionManagerMs": 72.869,
+                "hostImportConfigMs": 0.351,
+                "hostStorageImportsMs": 73.555,
+                "hostBootReadyMs": 293.261,
+                "runtimeImports": {
+                  "wallMs": 1058.724,
+                  "items": [
+                    {
+                      "name": "path_utils",
+                      "startMs": 1104.298,
+                      "endMs": 1111.402,
+                      "ms": 7.105
+                    },
+                    {
+                      "name": "theme",
+                      "startMs": 1104.517,
+                      "endMs": 1171.218,
+                      "ms": 66.701
+                    },
+                    {
+                      "name": "sdk_index",
+                      "startMs": 368.592,
+                      "endMs": 1404.035,
+                      "ms": 1035.443
+                    },
+                    {
+                      "name": "batch_tools",
+                      "startMs": 1101.486,
+                      "endMs": 1404.44,
+                      "ms": 302.953
+                    },
+                    {
+                      "name": "python_tool",
+                      "startMs": 1100.811,
+                      "endMs": 1427.266,
+                      "ms": 326.456
+                    },
+                    {
+                      "name": "resources_module",
+                      "startMs": 1100.042,
+                      "endMs": 1427.282,
+                      "ms": 327.24
+                    }
+                  ]
+                },
+                "firstCreateRecord": {
+                  "totalMs": 1158.889,
+                  "runtimeCacheHit": false,
+                  "spans": {
+                    "resources_import_extensions_loader": 0.713,
+                    "resources_import_mcp_config": 0.173,
+                    "resources_import_mcp_oauth": 22.518,
+                    "resources_import_auth_storage": 0.212,
+                    "model_runtime_create": 40.338,
+                    "restore_partial": 0.629,
+                    "configure_models_read_json": 0.083,
+                    "configure_models_http_fetch": 22.442,
+                    "configure_models_register_provider": 2.266,
+                    "configure_models": 25.08,
+                    "resources_init": 0.235,
+                    "resources_default_loader_ctor": 0.818,
+                    "resources_extend": 14.71,
+                    "resources_project_context": 2.02,
+                    "resources_system_prompts": 0.126,
+                    "resources_load_user_extensions": 0.166,
+                    "resources_inline_ext_codemode": 0.844,
+                    "resources_inline_ext_tool_search": 0.114,
+                    "resources_inline_ext_mcp": 1.425,
+                    "resources_inline_ext_runtime_context": 0.09,
+                    "resources_inline_ext_tool_call_guard": 0.067,
+                    "resources_reload": 20.968,
+                    "create_agent_session": 9.911,
+                    "bind_extensions": 1.254
+                  }
+                },
+                "secondCreateRecord": {
+                  "totalMs": 29.782,
+                  "runtimeCacheHit": true,
+                  "spans": {
+                    "model_runtime_create": 10.067,
+                    "restore_partial": 0.346,
+                    "configure_models_read_json": 0.107,
+                    "configure_models_http_fetch": 3.513,
+                    "configure_models_register_provider": 0.872,
+                    "configure_models": 4.812,
+                    "resources_init": 0.041,
+                    "resources_default_loader_ctor": 0.129,
+                    "resources_extend": 6.359,
+                    "resources_project_context": 2.408,
+                    "resources_system_prompts": 0.098,
+                    "resources_load_user_extensions": 0.081,
+                    "resources_inline_ext_codemode": 0.162,
+                    "resources_inline_ext_tool_search": 0.059,
+                    "resources_inline_ext_mcp": 0.225,
+                    "resources_inline_ext_runtime_context": 0.07,
+                    "resources_inline_ext_tool_call_guard": 0.068,
+                    "resources_reload": 10.076,
+                    "create_agent_session": 3.478,
+                    "bind_extensions": 0.266
+                  }
+                },
+                "resources": {
+                  "byPhase": [
+                    {
+                      "type": "resources",
+                      "phase": "after_static_imports",
+                      "rssBytes": 64548864,
+                      "heapUsedBytes": 9088040,
+                      "heapTotalBytes": 17760256,
+                      "externalBytes": 2464653,
+                      "arrayBuffersBytes": 37147,
+                      "maxRssKiB": 63040,
+                      "userCpuMs": 187,
+                      "systemCpuMs": 140,
+                      "totalCpuMs": 327,
+                      "tMs": 215.522
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "host_ready",
+                      "rssBytes": 68767744,
+                      "heapUsedBytes": 11490872,
+                      "heapTotalBytes": 19333120,
+                      "externalBytes": 2463170,
+                      "arrayBuffersBytes": 33093,
+                      "maxRssKiB": 67156,
+                      "userCpuMs": 218,
+                      "systemCpuMs": 203,
+                      "totalCpuMs": 421,
+                      "tMs": 293.391
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 164802560,
+                      "heapUsedBytes": 45811224,
+                      "heapTotalBytes": 113696768,
+                      "externalBytes": 4260005,
+                      "arrayBuffersBytes": 110056,
+                      "maxRssKiB": 160940,
+                      "userCpuMs": 1234,
+                      "systemCpuMs": 765,
+                      "totalCpuMs": 1999,
+                      "ordinal": 1,
+                      "tMs": 1527.093
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "after_create_record",
+                      "rssBytes": 166584320,
+                      "heapUsedBytes": 55190728,
+                      "heapTotalBytes": 114548736,
+                      "externalBytes": 5323157,
+                      "arrayBuffersBytes": 1173208,
+                      "maxRssKiB": 162680,
+                      "userCpuMs": 1250,
+                      "systemCpuMs": 796,
+                      "totalCpuMs": 2046,
+                      "ordinal": 2,
+                      "tMs": 1572.806
+                    },
+                    {
+                      "type": "resources",
+                      "phase": "before_exit",
+                      "rssBytes": 166584320,
+                      "heapUsedBytes": 57906432,
+                      "heapTotalBytes": 114548736,
+                      "externalBytes": 5333106,
+                      "arrayBuffersBytes": 1183157,
+                      "maxRssKiB": 162680,
+                      "userCpuMs": 1265,
+                      "systemCpuMs": 796,
+                      "totalCpuMs": 2061,
+                      "tMs": 1700.328
+                    }
+                  ],
+                  "peakRssMiB": 158.867,
+                  "peakMaxRssMiB": 158.867,
+                  "steadyRssMiB": 158.867,
+                  "steadyHeapUsedMiB": 55.224,
+                  "userCpuMs": 1265,
+                  "systemCpuMs": 796,
+                  "totalCpuMs": 2061
+                }
+              },
+              "nonProfileStderr": null
+            }
+          }
+        ]
+      }
+    }
+  }
+}
