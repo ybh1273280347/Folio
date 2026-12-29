@@ -212,3 +212,87 @@ test('static resource cache invalidates on skill changes and isolates per-sessio
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('bundled Pi SDK preserves TS user extensions, codemode execution, and shared file mutation queue', async () => {
+  const { loadPiSdk } = await import('../sessions/pi-sdk.mjs');
+  const sdk = await loadPiSdk();
+  assert.equal(typeof sdk.withFileMutationQueue, 'function');
+  assert.equal(typeof sdk.generateUnifiedPatch, 'function');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-bundle-compat-'));
+  const agentDir = path.join(root, 'agent');
+  const userData = path.join(root, 'user-data');
+  const cwd = path.join(root, 'project');
+  const extDir = path.join(userData, 'ai', 'extensions');
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.writeFileSync(path.join(extDir, 'sample-ext.ts'), [
+    'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+    'export default function (pi: ExtensionAPI) {',
+    '  pi.registerCommand("folio_bundle_probe", { description: "probe command", handler: async () => {} });',
+    '}',
+  ].join('\n'));
+
+  let turn = 0;
+  let toolReply = '';
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    turn += 1;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
+    if (turn === 1) {
+      const call = { index: 0, id: 'cm-1', type: 'function', function: { name: 'codemode', arguments: JSON.stringify({ code: 'return 6 * 7;' }) } };
+      res.write(`data: ${JSON.stringify({ id: 't1', choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: null }] })}\n\n`);
+      res.end('data: {"id":"t1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
+    toolReply = JSON.stringify(body.messages.at(-1));
+    res.write(`data: ${JSON.stringify({ id: 't2', choices: [{ index: 0, delta: { content: 'done' }, finish_reason: null }] })}\n\n`);
+    res.end('data: {"id":"t2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
+    providers: {
+      magpie: {
+        baseUrl: `${baseUrl}/v1`,
+        api: 'openai-completions',
+        apiKey: 'test',
+        models: [{
+          id: 'm1',
+          name: 'm1',
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 100000,
+          maxTokens: 4096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }],
+      },
+    },
+  }));
+  fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({
+    defaultProvider: 'magpie',
+    defaultModel: 'm1',
+    defaultTools: ['read', 'bash', 'edit', 'write', 'codemode'],
+  }));
+
+  const host = await startHost({ baseUrl, agentDir, userData, cwd });
+  try {
+    const created = await host.send({ type: 'create_session' });
+    assert.equal(created.success, true);
+    const cmds = await host.send({ type: 'get_commands', sessionId: created.data.sessionId });
+    assert.equal(cmds.success, true);
+    assert.ok(cmds.data.commands.some(c => c.name === 'folio_bundle_probe' && c.source === 'extension'));
+    const run = await host.send({ type: 'prompt', sessionId: created.data.sessionId, message: 'compute 6*7 with codemode' });
+    assert.equal(run.success, true);
+    assert.match(toolReply, /42/);
+  } finally {
+    await host.close();
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

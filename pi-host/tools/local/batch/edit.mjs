@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { withFileMutationQueue } from '@earendil-works/pi-coding-agent';
+import { loadPiSdk } from '../../../sessions/pi-sdk.mjs';
 import {
   DEFAULT_MAX_CHARS,
   MAX_INLINE_BYTES,
@@ -24,10 +24,7 @@ import {
   truncateToBudget,
 } from './shared.mjs';
 
-const { generateUnifiedPatch } = await import(new URL(
-  './core/tools/edit-diff.js',
-  import.meta.resolve('@earendil-works/pi-coding-agent'),
-));
+const { withFileMutationQueue, generateUnifiedPatch } = await loadPiSdk();
 
 const MAX_FILES_PER_CALL = 50;
 const MAX_NEARBY_LINES = 24;

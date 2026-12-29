@@ -1,24 +1,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  createEventBus, createMcpExtension, DefaultResourceLoader, getAgentDir,
-  loadProjectContextFiles, SettingsManager,
-} from '@earendil-works/pi-coding-agent';
+import { loadPiSdk, piSdkUrl } from './pi-sdk.mjs';
 import { measureAsync, measureParallel, measureSync, profileEnabled } from './profile.mjs';
 
 // Pi 1.5.2 exposes the ResourceLoader contract, but not these individual loaders at package root.
-const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
+const sdk = piSdkUrl;
 const [
+  {
+    createEventBus, createMcpExtension, DefaultResourceLoader, getAgentDir,
+    loadProjectContextFiles, SettingsManager,
+  },
   { loadExtensionFromFactory, loadExtensions },
   { loadMcpConfig },
-  { McpOAuthCredentialStore },
-  { FileAuthStorageBackend },
 ] = await measureParallel('resources_module_imports', [
+  { name: 'sdk_bundle', run: () => loadPiSdk() },
   { name: 'extensions_loader', run: () => import(new URL('./core/extensions/loader.js', sdk)) },
   { name: 'mcp_config', run: () => import(new URL('./extensions/mcp/config.js', sdk)) },
-  { name: 'mcp_oauth', run: () => import(new URL('./extensions/mcp/oauth.js', sdk)) },
-  { name: 'auth_storage', run: () => import(new URL('./core/auth-storage.js', sdk)) },
 ]);
+
+let mcpOAuthModules;
+function loadMcpOAuthModules() {
+  return mcpOAuthModules ??= measureParallel('resources_mcp_oauth_imports', [
+    { name: 'mcp_oauth', run: () => import(new URL('./extensions/mcp/oauth.js', sdk)) },
+    { name: 'auth_storage', run: () => import(new URL('./core/auth-storage.js', sdk)) },
+  ]);
+}
+
+function hasUserExtensions(agentDir) {
+  const dir = path.join(agentDir, 'extensions');
+  if (!fs.existsSync(dir)) return false;
+  return fs.readdirSync(dir).some(name => /\.[jt]s$/.test(name));
+}
 
 const BUILTIN_SKILLS_DIR = path.resolve(import.meta.dirname, '../skills');
 let staticBaseCache;
@@ -100,12 +112,18 @@ function loadStaticBaseResources(cwd, agentDir, contextDir) {
   return { ...staticBaseCache, cacheHit: false };
 }
 
-export function folioMcp(agentDir) {
+export async function folioMcp(agentDir) {
+  const needsCredentials = fs.existsSync(path.join(agentDir, 'mcp.json')) || hasUserExtensions(agentDir);
+  let credentials;
+  if (needsCredentials) {
+    const [{ McpOAuthCredentialStore }, { FileAuthStorageBackend }] = await loadMcpOAuthModules();
+    credentials = new McpOAuthCredentialStore(
+      new FileAuthStorageBackend(path.join(agentDir, 'mcp-auth.json')), agentDir,
+    );
+  }
   return createMcpExtension({
     loadConfig: ctx => loadMcpConfig({ agentDir, cwd: ctx.cwd, projectTrusted: false }),
-    credentials: new McpOAuthCredentialStore(
-      new FileAuthStorageBackend(path.join(agentDir, 'mcp-auth.json')), agentDir,
-    ),
+    ...(credentials ? { credentials } : {}),
     logPath: path.join(agentDir, 'mcp.log'),
   });
 }

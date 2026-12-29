@@ -19,6 +19,7 @@ import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
 import { SessionRegistry } from './sessions/registry.mjs';
 import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterruptedPartial } from './sessions/partial-log.mjs';
+import { loadPiSdk, piSdkUrl } from './sessions/pi-sdk.mjs';
 import {
   emitMeta, measureAsync, measureParallel, measureSync, profileEnabled, recordSpan, sampleResources,
 } from './sessions/profile.mjs';
@@ -32,7 +33,7 @@ if (profileEnabled) {
 // stdout is a protocol channel, including while third-party extensions initialize.
 console.log = (...args) => console.error(format(...args));
 // History and prepared tabs need only the pinned SDK's storage modules.
-const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
+const sdk = piSdkUrl;
 const storageStartMs = profileEnabled ? performance.now() : 0;
 const { SessionManager, parseSessionEntries } = await measureAsync(
   'host_import_session_manager',
@@ -298,21 +299,21 @@ async function createRecord(cwd, manager, replacement) {
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
   const runtimeCacheHit = Boolean(runtime);
   runtime ??= measureParallel('runtime_imports', [
-    { name: 'sdk_index', run: () => import(sdk) },
+    {
+      name: 'sdk_bundle',
+      run: () => loadPiSdk().then(module => {
+        module.initTheme('dark', false);
+        return module;
+      }),
+    },
     { name: 'resources_module', run: () => import('./sessions/resources.mjs') },
     { name: 'python_tool', run: () => import('./tools/local/python.mjs') },
     { name: 'batch_tools', run: () => import('./tools/local/batch/index.mjs') },
     { name: 'path_utils', run: () => import(new URL('./core/tools/path-utils.js', sdk)) },
-    {
-      name: 'theme',
-      run: () => import(new URL('./modes/interactive/theme/theme.js', sdk)).then(module => {
-        module.initTheme('dark', false);
-        return module.theme;
-      }),
-    },
   ]);
   const [{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
-    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }, theme] = await runtime;
+    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }] = await runtime;
+  const theme = globalThis[Symbol.for('@earendil-works/pi-coding-agent:theme')];
   const models = await measureAsync('model_runtime_create', () => ModelRuntime.create());
   const record = { project, id, cwd, manager, theme, sequence: 0, running: false, failed: false,
     pending: new Map(), editorText: '', retained: true, models,
@@ -322,7 +323,7 @@ async function createRecord(cwd, manager, replacement) {
   const inlineExtensions = [
     Object.assign(createCodemodeExtension({ mode: 'on' }), { profileName: 'codemode' }),
     Object.assign(createToolSearchExtension(), { profileName: 'tool_search' }),
-    Object.assign(folioMcp(agentDir), { profileName: 'mcp' }),
+    Object.assign(await folioMcp(agentDir), { profileName: 'mcp' }),
     Object.assign(pi => pi.on('before_agent_start', () => {
       const now = new Date();
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

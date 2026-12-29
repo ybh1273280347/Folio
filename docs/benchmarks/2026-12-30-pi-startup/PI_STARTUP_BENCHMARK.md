@@ -100,4 +100,27 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
 | 第 2 会话 `createRecord` | 23.48 ms | **20.11 ms** | -14.4% |
 | 第二个新会话总耗时（`create + snapshot`） | 25.61 ms | **22.16 ms** | -13.5% |
 
+## 优化阶段 3：统一接入 Pi 1.5.2 内置 `dist/bundle/index.js` 与延迟 MCP OAuth
+
+- **改动**：
+  - 新增共享入口 [pi-host/sessions/pi-sdk.mjs](../../../pi-host/sessions/pi-sdk.mjs)，指向未修改的 `@earendil-works/pi-coding-agent@1.5.2` 自带 `dist/bundle/index.js`（由 `scripts/package.ps1` 的 `robocopy /E pi-host` 完整随包发行，无 Pi fork、无空实现）。
+  - [pi-host/host.mjs](../../../pi-host/host.mjs) 运行时导入切至 `loadPiSdk()`，并直接通过打包入口的 `initTheme('dark', false)` 初始化主题，移除未打包 `modes/interactive/theme/theme.js` 导入。
+  - [pi-host/sessions/resources.mjs](../../../pi-host/sessions/resources.mjs) 从 `loadPiSdk()` 获取 SDK 导出，且在 `ai/mcp.json` 与 `ai/extensions/*.{js,ts}` 均不存在时延迟加载 `mcp/oauth.js` 与 `auth-storage.js`。
+  - [pi-host/tools/local/batch/edit.mjs](../../../pi-host/tools/local/batch/edit.mjs) 仅调整顶部 2 行导入改走 `loadPiSdk()`，保持与 Pi 内置 `edit`/`write` 同源的 `withFileMutationQueue` 实例，避免重新拉入未打包 `dist/index.js`。
+  - [pi-host/tools/local/python.mjs](../../../pi-host/tools/local/python.mjs) 改用 `loadPiSdk().createBashToolDefinition` + Pi 轻量 `utils/shell.js` 与 `utils/child-process.js`，避免导入未打包 `core/tools/bash.js`。
+- **验证**：`host.test.mjs`、`batch-tools.test.mjs`、`startup-opt.test.mjs`、`startup-profile.test.mjs` 共 36 项定向用例全部通过（含真实 `.ts` 用户扩展、`codemode` QuickJS WASI 执行、MCP 隔离、Python 审批与 `apply_edits` 队列/回滚）；原始数据见 [opt3-bundle-local.json](opt3-bundle-local.json) 与 [opt3-bundle-http.json](opt3-bundle-http.json)。
+
+| 指标（3 轮中位数） | 基线 local/warm | 阶段 3 local/warm | 变化 | 基线 local/cold | 阶段 3 local/cold | 基线 http/warm | 阶段 3 http/warm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `runtime_imports` 总墙钟 | 991.85 ms | **207.23 ms** | **-79.1%** | 1,187.60 ms | **373.41 ms** | 1,022.04 ms | **224.73 ms** |
+| `create_session → 首次 snapshot` | 1,074.06 ms | **276.69 ms** | **-74.2%** | 1,296.16 ms | **446.55 ms** | 1,122.69 ms | **331.34 ms** |
+| **连续直达首聊：启动 → 首次 `snapshot`（新建）** | **1,383.04 ms** | **512.03 ms** | **-63.0%** | **1,646.36 ms** | **766.02 ms** | **1,466.86 ms** | **584.78 ms** |
+| 首轮模拟 SSE 首字（`prompt → firstText`） | 186.81 ms | **85.87 ms** | **-54.0%** | 229.88 ms | **110.46 ms** | 170.87 ms | **73.79 ms** |
+| **连续直达首聊：启动 → 首轮模拟首字（新建）** | **1,569.88 ms** | **586.72 ms** | **-62.6%** | **1,870.13 ms** | **886.07 ms** | **1,636.64 ms** | **664.47 ms** |
+| 审计间隔口径：就绪 + 首次历史 `snapshot` | 1,565.17 ms | **510.42 ms** | **-67.4%** | 1,647.22 ms | **662.78 ms** | 1,530.61 ms | **753.22 ms** |
+| 第二个新会话（`create + snapshot`） | 25.61 ms | **17.01 ms** | **-33.6%** | 27.57 ms | **19.59 ms** | 30.40 ms | **22.19 ms** |
+| 稳态 RSS（`direct_new`） | 161.36 MiB | **117.88 MiB** | **-26.9% (-43.5 MiB)** | 155.50 MiB | **117.07 MiB** | 163.41 MiB | **119.73 MiB** |
+| 总 CPU 时间（`direct_new`） | 1,921 ms | **749 ms** | **-61.0%** | 2,233 ms | **999 ms** | 2,061 ms | **890 ms** |
+
+
 
