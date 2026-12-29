@@ -32,6 +32,7 @@ pub(super) enum PdfToolKind {
     Split,
     EditPages,
     Security,
+    ExportAnnotations,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +80,8 @@ struct PdfToolSession {
     merge_files: Vec<PathBuf>,
     /// Loaded document summary (None while locked or failed to inspect).
     info: Option<PdfDocumentInfo>,
+    /// Loaded annotation counts `(total, with_notes)` for `ExportAnnotations`.
+    annot_summary: (usize, usize),
     locked: bool,
     busy: bool,
     error: Option<String>,
@@ -166,6 +169,94 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn color_name_to_rgb(name: &str) -> [f32; 3] {
+    let hex = crate::annotations::HIGHLIGHT_COLORS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, _, rgb)| *rgb)
+        .unwrap_or(0xfacc15);
+    [
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
+    ]
+}
+
+/// Load Folio's sidecar PDF marks for `source` and convert them into windowless
+/// `ExportAnnotation` items, resolving text-only AI annotations via `folio_pdf::extract_page_text`
+/// when stored rectangles are absent.
+pub(super) fn annotations_to_export(
+    source: &Path,
+    pdf_bytes: &[u8],
+    password: Option<&str>,
+) -> Vec<ops::ExportAnnotation> {
+    let items = crate::annotations::load_annotations(source);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut parsed_doc: Option<std::sync::Arc<folio_pdf::Document>> = None;
+    let mut page_text_cache: std::collections::HashMap<usize, Option<folio_pdf::PageText>> =
+        std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+
+    for item in items {
+        let mut rects: Vec<ops::ExportRect> = item
+            .rects
+            .iter()
+            .map(|r| ops::ExportRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+            })
+            .collect();
+        let region = item.region.map(|r| ops::ExportRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        });
+
+        if rects.is_empty() && region.is_none() && !item.quote.trim().is_empty() {
+            if parsed_doc.is_none() {
+                let raw = std::sync::Arc::new(pdf_bytes.to_vec());
+                parsed_doc = match password {
+                    Some(pw) if !pw.is_empty() => folio_pdf::parse_with_password(raw, pw).ok(),
+                    _ => folio_pdf::parse(raw).ok(),
+                };
+            }
+            if let Some(doc) = parsed_doc.as_ref() {
+                let pt = page_text_cache
+                    .entry(item.page)
+                    .or_insert_with(|| folio_pdf::extract_page_text(doc, item.page));
+                if let Some(page_text) = pt.as_ref() {
+                    rects = page_text
+                        .locate(&item.quote, item.occurrence)
+                        .into_iter()
+                        .map(|r| ops::ExportRect {
+                            x: r.x,
+                            y: r.y,
+                            w: r.w,
+                            h: r.h,
+                        })
+                        .collect();
+                }
+            }
+        }
+
+        out.push(ops::ExportAnnotation {
+            page: item.page,
+            color_rgb: color_name_to_rgb(&item.color),
+            has_highlight: !item.color.is_empty(),
+            rects,
+            region,
+            comment: item.comment,
+            quote: item.quote,
+        });
+    }
+    out
+}
+
 impl Workspace {
     pub(super) fn open_pdf_tool(
         &mut self,
@@ -199,6 +290,14 @@ impl Workspace {
                     "encrypted"
                 }
             }
+            PdfToolKind::ExportAnnotations => "annotated",
+        };
+        let annot_summary = if kind == PdfToolKind::ExportAnnotations {
+            let items = crate::annotations::load_annotations(&primary);
+            let with_notes = items.iter().filter(|i| i.has_note()).count();
+            (items.len(), with_notes)
+        } else {
+            (0, 0)
         };
         let security_mode = if locked || info.as_ref().is_some_and(|i| i.encrypted) {
             SecurityMode::Decrypt
@@ -238,6 +337,7 @@ impl Workspace {
             source: primary,
             merge_files: paths,
             info,
+            annot_summary,
             locked,
             busy: false,
             error: initial_error,
@@ -405,6 +505,11 @@ impl Workspace {
                 source: PathBuf,
                 dest: PathBuf,
                 pw: String,
+            },
+            ExportAnnotations {
+                source: PathBuf,
+                dest: PathBuf,
+                pw: Option<String>,
             },
         }
 
@@ -613,6 +718,26 @@ impl Workspace {
                     Job::Decrypt { source, dest, pw }
                 }
             },
+            PdfToolKind::ExportAnnotations => {
+                if session.annot_summary.0 == 0 {
+                    session.error = Some(m::PDF_EXPORT_ANNOTS_EMPTY.get().to_owned());
+                    cx.notify();
+                    return;
+                }
+                let dest = match unique_pdf_output_path(&output_dir, &out_name, &format!("{source_stem}-annotated")) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        session.error = Some(e);
+                        cx.notify();
+                        return;
+                    }
+                };
+                Job::ExportAnnotations {
+                    source,
+                    dest,
+                    pw: open_pw,
+                }
+            }
         };
 
         session.busy = true;
@@ -712,6 +837,17 @@ impl Workspace {
                     write_atomic(&dest, &out).map_err(|e| format!("保存失败：{e}"))?;
                     Ok(vec![dest])
                 }
+                Job::ExportAnnotations { source, dest, pw } => {
+                    let bytes = fs::read(&source).map_err(|e| format!("读取文件失败：{e}"))?;
+                    let export_items = annotations_to_export(&source, &bytes, pw.as_deref());
+                    if export_items.is_empty() {
+                        return Err(m::PDF_EXPORT_ANNOTS_EMPTY.get().to_owned());
+                    }
+                    let out = ops::bake_annotations(&bytes, pw.as_deref(), &export_items)
+                        .map_err(|e| e.to_string())?;
+                    write_atomic(&dest, &out).map_err(|e| format!("保存失败：{e}"))?;
+                    Ok(vec![dest])
+                }
             }
         });
 
@@ -792,6 +928,7 @@ impl Workspace {
             PdfToolKind::Split => m::PDF_TOOL_SPLIT.get().trim_end_matches('…'),
             PdfToolKind::EditPages => m::PDF_TOOL_EDIT_PAGES.get().trim_end_matches('…'),
             PdfToolKind::Security => m::PDF_TOOL_SECURITY.get().trim_end_matches('…'),
+            PdfToolKind::ExportAnnotations => m::PDF_TOOL_EXPORT_ANNOTS.get().trim_end_matches('…'),
         };
 
         let field_label = |text: &'static str| {
@@ -1382,6 +1519,44 @@ impl Workspace {
                         .child(TextField::new(&session.output_name_input)),
                 );
             }
+            PdfToolKind::ExportAnnotations => {
+                let (total, with_notes) = session.annot_summary;
+                body = body
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.muted))
+                            .child(m::PDF_EXPORT_ANNOTS_HINT.get()),
+                    )
+                    .child(
+                        div()
+                            .px(SPACING.inset)
+                            .py(SPACING.inset_compact)
+                            .rounded(RADIUS.control)
+                            .bg(if total > 0 {
+                                palette.accent_alpha(0.08)
+                            } else {
+                                rgb(palette.surface).into()
+                            })
+                            .border_1()
+                            .border_color(palette.card_border())
+                            .text_size(px(12.))
+                            .text_color(rgb(if total > 0 { palette.text } else { palette.muted }))
+                            .child(if total > 0 {
+                                m::pdf_export_annots_summary(total, with_notes)
+                            } else {
+                                m::PDF_EXPORT_ANNOTS_EMPTY.get().to_owned()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACING.inline_tight)
+                            .child(field_label(m::PDF_OUTPUT_FILENAME.get()))
+                            .child(TextField::new(&session.output_name_input)),
+                    );
+            }
         }
 
         if let Some(error) = &session.error {
@@ -1402,6 +1577,36 @@ impl Workspace {
         } else {
             m::PDF_SAVE_COPY.get()
         };
+
+        let can_sync_db = kind == PdfToolKind::Metadata
+            && !locked
+            && !busy
+            && self
+                .projects
+                .directory()
+                .and_then(|proj| {
+                    let root = dunce::canonicalize(proj.root_path()).ok()?;
+                    let src = dunce::canonicalize(&session.source).ok()?;
+                    src.strip_prefix(&root)
+                        .ok()
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                })
+                .is_some();
+        let sync_rel_path = if can_sync_db {
+            self.projects.directory().and_then(|proj| {
+                let root = dunce::canonicalize(proj.root_path()).ok()?;
+                let src = dunce::canonicalize(&session.source).ok()?;
+                src.strip_prefix(&root)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            })
+        } else {
+            None
+        };
+        let export_empty = kind == PdfToolKind::ExportAnnotations && session.annot_summary.0 == 0;
+        let primary_disabled = busy
+            || export_empty
+            || (locked && kind != PdfToolKind::Security && kind != PdfToolKind::Merge);
 
         let card = div()
             .w(px(468.))
@@ -1440,27 +1645,44 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .justify_end()
+                    .items_center()
+                    .justify_between()
                     .gap(SPACING.stack)
                     .child(
-                        crate::ui::button_secondary("cancel-pdf-tools", crate::i18n::common::CANCEL.get())
-                            .when(open && !busy, |btn| {
-                                btn.on_click(cx.listener(|app, _, _, cx| {
-                                    app.pdf_tools.open = false;
-                                    cx.notify();
-                                }))
-                            }),
+                        div().when_some(sync_rel_path, |slot, rel| {
+                            slot.child(
+                                crate::ui::button_secondary("pdf-meta-sync-db", m::PDF_SYNC_DB_METADATA.get())
+                                    .when(open, |btn| {
+                                        btn.on_click(cx.listener(move |app, _, _, cx| {
+                                            app.sync_pdf_metadata_to_database(Some(vec![rel.clone()]), cx);
+                                        }))
+                                    }),
+                            )
+                        }),
                     )
                     .child(
-                        crate::ui::button_primary("apply-pdf-tools", primary_label)
-                            .when(busy || (locked && kind != PdfToolKind::Security && kind != PdfToolKind::Merge), |btn| {
-                                btn.opacity(0.5)
-                            })
-                            .when(open && !busy && !(locked && kind != PdfToolKind::Security && kind != PdfToolKind::Merge), |btn| {
-                                btn.on_click(cx.listener(|app, _, window, cx| {
-                                    app.execute_pdf_tool(window, cx);
-                                }))
-                            }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.stack)
+                            .child(
+                                crate::ui::button_secondary("cancel-pdf-tools", crate::i18n::common::CANCEL.get())
+                                    .when(open && !busy, |btn| {
+                                        btn.on_click(cx.listener(|app, _, _, cx| {
+                                            app.pdf_tools.open = false;
+                                            cx.notify();
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                crate::ui::button_primary("apply-pdf-tools", primary_label)
+                                    .when(primary_disabled, |btn| btn.opacity(0.5))
+                                    .when(open && !primary_disabled, |btn| {
+                                        btn.on_click(cx.listener(|app, _, window, cx| {
+                                            app.execute_pdf_tool(window, cx);
+                                        }))
+                                    }),
+                            ),
                     ),
             );
 
@@ -1550,15 +1772,26 @@ pub(super) fn populate_pdf_tools_menu(
     let a3 = app.clone();
     let p4 = path.clone();
     let a4 = app.clone();
-    let p5 = path;
-    let a5 = app;
-    menu.min_w(px(212.))
+    let p5 = path.clone();
+    let a5 = app.clone();
+    let p6 = path;
+    let a6 = app;
+    menu.min_w(px(220.))
         .item(
             FolioMenuItem::new(m::PDF_TOOL_METADATA.get())
                 .icon(IconName::FileText)
                 .on_click(move |_, window, cx| {
                     a1.update(cx, |app, cx| {
                         app.open_pdf_tool(PdfToolKind::Metadata, vec![p1.clone()], window, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(m::PDF_TOOL_EXPORT_ANNOTS.get())
+                .icon(IconName::Download)
+                .on_click(move |_, window, cx| {
+                    a6.update(cx, |app, cx| {
+                        app.open_pdf_tool(PdfToolKind::ExportAnnotations, vec![p6.clone()], window, cx);
                     });
                 }),
         )
@@ -1612,15 +1845,26 @@ pub(super) fn pdf_tools_submenu(app: Entity<Workspace>, path: PathBuf) -> FolioM
         let a3 = app.clone();
         let p4 = path.clone();
         let a4 = app.clone();
-        let p5 = path;
-        let a5 = app;
-        sub.min_w(px(212.))
+        let p5 = path.clone();
+        let a5 = app.clone();
+        let p6 = path;
+        let a6 = app;
+        sub.min_w(px(220.))
             .item(
                 FolioMenuItem::new(m::PDF_TOOL_METADATA.get())
                     .icon(IconName::FileText)
                     .on_click(move |_, window, cx| {
                         a1.update(cx, |app, cx| {
                             app.open_pdf_tool(PdfToolKind::Metadata, vec![p1.clone()], window, cx);
+                        });
+                    }),
+            )
+            .item(
+                FolioMenuItem::new(m::PDF_TOOL_EXPORT_ANNOTS.get())
+                    .icon(IconName::Download)
+                    .on_click(move |_, window, cx| {
+                        a6.update(cx, |app, cx| {
+                            app.open_pdf_tool(PdfToolKind::ExportAnnotations, vec![p6.clone()], window, cx);
                         });
                     }),
             )

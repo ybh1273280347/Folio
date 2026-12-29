@@ -147,6 +147,42 @@ impl Render for DatabasePane {
             None
         };
 
+        let has_pdf_rows = self
+            .rows
+            .iter()
+            .any(|row| row.kind == crate::files::FileKind::Pdf);
+        let sync_pdf_btn = has_pdf_rows.then(|| {
+            div()
+                .id("db-sync-pdf-metadata")
+                .h(px(26.))
+                .px(SPACING.inset)
+                .rounded(RADIUS.control)
+                .bg(palette.paper_surface())
+                .border_1()
+                .border_color(palette.paper_border())
+                .flex()
+                .items_center()
+                .gap(SPACING.inline)
+                .cursor_pointer()
+                .text_size(px(db_type.meta))
+                .font_medium()
+                .text_color(text_color)
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(DatabaseEvent::SyncPdfMetadata);
+                }))
+                .child(
+                    crate::ui::icon(IconName::FileText)
+                        .size(px(12.5))
+                        .text_color(accent),
+                )
+                .when(!compact, |d| {
+                    d.child(crate::i18n::media::PDF_SYNC_FROM_PDF.get())
+                })
+                .folio_tooltip("db-toolbar", crate::i18n::media::PDF_SYNC_FROM_PDF_TOOLTIP.get())
+        });
+
         let header_bar = div()
             .w_full()
             .flex_shrink_0()
@@ -234,6 +270,7 @@ impl Render for DatabasePane {
                     .flex()
                     .items_center()
                     .gap(SPACING.inline)
+                    .when_some(sync_pdf_btn, |d, btn| d.child(btn))
                     .when_some(save_base_btn, |d, btn| d.child(btn))
                     .child(
                         crate::ui::control_sized("db-refresh", IconName::RefreshCw, 26., 13.5)

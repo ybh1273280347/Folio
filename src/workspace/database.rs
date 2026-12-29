@@ -786,6 +786,9 @@ impl Workspace {
                 self.database.invalidate_rows();
                 self.refresh_database_data(cx);
             }
+            DatabaseEvent::SyncPdfMetadata => {
+                self.sync_pdf_metadata_to_database(None, cx);
+            }
             DatabaseEvent::ToggleFullscreen => {
                 if let Some(pane) = source_pane.cloned() {
                     self.toggle_database_fullscreen(pane, window, cx);
@@ -796,6 +799,141 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Read embedded PDF `/Info` metadata (`Title`, `Author`, `Subject`, `Keywords`) into
+    /// empty custom database properties without modifying any PDF file on disk.
+    pub(super) fn sync_pdf_metadata_to_database(
+        &mut self,
+        only_paths: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.directory() else {
+            self.report(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(), cx);
+            return;
+        };
+        let root = project.root_path();
+        let db_path = storage::project_metadata_path(&root);
+        let target_set: Option<BTreeSet<String>> = only_paths.map(|paths| {
+            paths
+                .into_iter()
+                .map(|p| p.replace('\\', "/"))
+                .collect()
+        });
+
+        // Snapshot existing non-empty property keys per PDF so manual edits are never overwritten.
+        let existing_by_path: BTreeMap<String, BTreeSet<String>> = self
+            .database
+            .rows
+            .iter()
+            .filter(|row| row.kind == FileKind::Pdf)
+            .map(|row| {
+                let populated: BTreeSet<String> = row
+                    .properties
+                    .iter()
+                    .filter(|(_, val)| !val.is_empty())
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                (row.path.replace('\\', "/"), populated)
+            })
+            .collect();
+
+        let pdf_rel_paths: Vec<String> = if let Some(filter) = target_set {
+            filter.into_iter().collect()
+        } else {
+            self.database
+                .rows
+                .iter()
+                .filter(|row| row.kind == FileKind::Pdf)
+                .map(|row| row.path.replace('\\', "/"))
+                .collect()
+        };
+        if pdf_rel_paths.is_empty() {
+            self.report(crate::i18n::media::PDF_DB_SYNC_EMPTY.get(), cx);
+            return;
+        }
+
+        let existing_schemas: BTreeSet<String> = self
+            .database
+            .schemas
+            .iter()
+            .map(|s| s.key.clone())
+            .collect();
+
+        let task: Task<Result<(usize, usize, Vec<PropertySchema>), String>> =
+            cx.background_executor().spawn(async move {
+                let mut updated_pdfs = 0usize;
+                let mut updated_fields = 0usize;
+                let mut added_keys = BTreeSet::new();
+
+                for rel in pdf_rel_paths {
+                    let full = root.join(&rel);
+                    let Ok(bytes) = fs::read(&full) else {
+                        continue;
+                    };
+                    let Ok(info) = folio_pdf::ops::inspect_info(&bytes, None) else {
+                        continue;
+                    };
+                    let populated = existing_by_path.get(&rel);
+                    let candidates = [
+                        ("title", info.metadata.title.trim()),
+                        ("author", info.metadata.author.trim()),
+                        ("subject", info.metadata.subject.trim()),
+                        ("keywords", info.metadata.keywords.trim()),
+                    ];
+                    let mut changes: Vec<(&str, CellValue)> = Vec::new();
+                    for (key, value) in candidates {
+                        if value.is_empty() {
+                            continue;
+                        }
+                        if populated.is_some_and(|set| set.contains(key)) {
+                            continue;
+                        }
+                        changes.push((key, CellValue::Text(value.to_owned())));
+                        if !existing_schemas.contains(key) {
+                            added_keys.insert(key.to_owned());
+                        }
+                    }
+                    if changes.is_empty() {
+                        continue;
+                    }
+                    store::set_non_md_properties(&db_path, &rel, &changes)?;
+                    updated_pdfs += 1;
+                    updated_fields += changes.len();
+                }
+
+                let new_schemas: Vec<PropertySchema> = added_keys
+                    .into_iter()
+                    .map(|key| PropertySchema::new(key, folio_properties::PropertyType::Text))
+                    .collect();
+                if !new_schemas.is_empty() {
+                    store::upsert_project_schemas(&root, &new_schemas)?;
+                }
+                Ok((updated_pdfs, updated_fields, new_schemas))
+            });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok((0, _, _)) => {
+                    app.report(crate::i18n::media::PDF_DB_SYNC_EMPTY.get(), cx);
+                }
+                Ok((pdfs, fields, new_schemas)) => {
+                    for schema in new_schemas {
+                        if !app.database.schemas.iter().any(|s| s.key == schema.key) {
+                            app.database.schemas.push(schema);
+                        }
+                    }
+                    app.database.invalidate_rows();
+                    app.refresh_database_data(cx);
+                    app.report(crate::i18n::media::pdf_db_synced_summary(pdfs, fields), cx);
+                }
+                Err(error) => {
+                    app.report(error, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn save_instant_database_as_file(

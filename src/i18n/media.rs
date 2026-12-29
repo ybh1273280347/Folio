@@ -512,6 +512,7 @@ pub const PDF_TOOL_MERGE: BiText = BiText::new("合并 PDF…", "Merge PDFs…")
 pub const PDF_TOOL_SPLIT: BiText = BiText::new("拆分 / 抽取页面…", "Split / Extract Pages…");
 pub const PDF_TOOL_EDIT_PAGES: BiText = BiText::new("旋转 / 删页 / 重排…", "Rotate / Delete / Reorder Pages…");
 pub const PDF_TOOL_SECURITY: BiText = BiText::new("加密 / 解除密码另存…", "Encrypt / Decrypt Copy…");
+pub const PDF_TOOL_EXPORT_ANNOTS: BiText = BiText::new("导出含批注 PDF 副本…", "Export PDF Copy with Annotations…");
 
 pub fn pdf_merge_selected(count: usize) -> String {
     match locale() {
@@ -568,6 +569,38 @@ pub const PDF_SEC_DECRYPT_HINT: BiText = BiText::new(
 );
 pub const PDF_ENCRYPTED_BADGE: BiText = BiText::new("已加密", "Encrypted");
 pub const PDF_UNENCRYPTED_BADGE: BiText = BiText::new("未加密", "Unencrypted");
+pub const PDF_EXPORT_ANNOTS_EMPTY: BiText = BiText::new(
+    "当前 PDF 尚无荧光高亮或批注记录，可先在阅读器中划词高亮或批注后再导出。",
+    "This PDF has no highlights or annotations yet.",
+);
+pub const PDF_EXPORT_ANNOTS_HINT: BiText = BiText::new(
+    "将 Folio 的荧光高亮、区域框选和批注写入标准 PDF 注释层并另存为副本，原 PDF 与批注记录不受影响。",
+    "Bakes Folio highlights, area boxes, and notes into standard PDF annotations in a new copy. Source files are untouched.",
+);
+pub const PDF_SYNC_DB_METADATA: BiText = BiText::new("同步到文档数据库", "Sync to Database");
+pub const PDF_SYNC_FROM_PDF: BiText = BiText::new("读取 PDF 元数据", "Read PDF Metadata");
+pub const PDF_SYNC_FROM_PDF_TOOLTIP: BiText = BiText::new(
+    "从 PDF 内置元数据读取标题、作者、主题与关键词并补全空字段（不修改 PDF 文件）",
+    "Read Title, Author, Subject, and Keywords from PDF files into empty database fields (never modifies PDFs)",
+);
+pub const PDF_DB_SYNC_EMPTY: BiText = BiText::new(
+    "未发现可补充的新 PDF 元数据",
+    "No new PDF metadata found to fill",
+);
+
+pub fn pdf_export_annots_summary(total: usize, with_notes: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("共 {total} 条标记（其中 {with_notes} 条带批注文字）将被写入 PDF"),
+        Locale::En => format!("{total} marks ({with_notes} with comment text) will be baked into the PDF"),
+    }
+}
+
+pub fn pdf_db_synced_summary(pdfs: usize, fields: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已从 {pdfs} 篇 PDF 补充 {fields} 项元数据"),
+        Locale::En => format!("Filled {fields} metadata fields from {pdfs} PDFs"),
+    }
+}
 
 pub fn pdf_saved_single(name: &str) -> String {
     match locale() {

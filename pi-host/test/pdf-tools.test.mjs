@@ -31,7 +31,7 @@ test('cancelling a pdf tool notifies Folio and settles as cancelled', async () =
   assert.equal((await result).status, 'cancelled');
 });
 
-test('pdfTools registers all six expected Stage 1 tools and forwards operations', async () => {
+test('pdfTools registers all expected PDF tools and forwards operations', async () => {
   const calls = [];
   const tools = pdfTools(async (operation, params) => {
     calls.push({ operation, params });
@@ -46,9 +46,13 @@ test('pdfTools registers all six expected Stage 1 tools and forwards operations'
       'folio_pdf_split',
       'folio_pdf_edit_pages',
       'folio_pdf_security',
+      'folio_pdf_export_annotations',
     ],
   );
   const res = await tools[2].execute('call-1', { paths: ['a.pdf', 'b.pdf'], output_path: 'merged.pdf' });
   assert.equal(res.isError, false);
   assert.equal(calls[0].operation, 'merge');
+  const annRes = await tools[6].execute('call-2', { path: 'paper.pdf' });
+  assert.equal(annRes.isError, false);
+  assert.equal(calls[1].operation, 'export_annotations');
 });

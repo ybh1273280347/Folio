@@ -589,6 +589,9 @@ fn process_single_pdf(
         total_pages: expected_pages,
     });
 
+    let (upload_payload, effective_page_ranges) =
+        prepare_ocr_upload_payload(bytes, target_pages.as_deref(), page_ranges_arg);
+
     let file_name = Path::new(rel_path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -597,7 +600,7 @@ fn process_single_pdf(
     let boundary = format!("----FolioPaddleOcr{}", &hash[..12.min(hash.len())]);
     let (prefix, suffix) = multipart_envelope(
         &boundary,
-        page_ranges_arg.as_deref(),
+        effective_page_ranges.as_deref(),
         &file_name,
         "application/pdf",
     );
@@ -606,9 +609,9 @@ fn process_single_pdf(
     let job_id = submit_job(
         &auth,
         &content_type,
-        &[prefix.as_bytes(), bytes.as_slice(), suffix.as_bytes()],
+        &[prefix.as_bytes(), upload_payload.as_slice(), suffix.as_bytes()],
     )?;
-    drop(bytes);
+    drop(upload_payload);
 
     store
         .upsert_ocr_job(hash, rel_path, Some(&job_id), "polling", None)
@@ -653,6 +656,37 @@ fn process_single_pdf(
         .map_err(|e| RagError::new("store_error", e))?;
 
     Ok(())
+}
+
+enum OcrUploadPayload {
+    Full(Arc<Vec<u8>>),
+    Subset(Vec<u8>),
+}
+
+impl OcrUploadPayload {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Full(bytes) => bytes.as_slice(),
+            Self::Subset(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+/// When only a subset of pages needs OCR, try extracting those exact pages locally so we
+/// upload a much smaller PDF without `pageRanges`. Falls back transparently to the full
+/// PDF + `pageRanges` if extraction fails or does not shrink the payload.
+fn prepare_ocr_upload_payload(
+    full_bytes: Arc<Vec<u8>>,
+    target_pages: Option<&[usize]>,
+    fallback_page_ranges: Option<String>,
+) -> (OcrUploadPayload, Option<String>) {
+    if let Some(pages) = target_pages.filter(|p| !p.is_empty())
+        && let Ok(subset) = folio_pdf::ops::extract_page_indices(&full_bytes, None, pages)
+        && subset.len() < full_bytes.len()
+    {
+        return (OcrUploadPayload::Subset(subset), None);
+    }
+    (OcrUploadPayload::Full(full_bytes), fallback_page_ranges)
 }
 
 fn multipart_envelope(
@@ -1331,5 +1365,38 @@ mod tests {
         assert!(!read_hybrid.needs_ocr);
         assert_eq!(read_hybrid.pages[1].source.as_deref(), Some("ocr"));
         assert!(export_pdf_markdown_to_sibling(root, "papers/notes.pdf", &hash).is_ok());
+    }
+
+    #[test]
+    fn ocr_subset_upload_shrinks_missing_pages_and_falls_back_on_invalid_input() {
+        // Invalid PDF bytes must gracefully fall back to full upload + pageRanges.
+        let invalid = Arc::new(b"not a pdf".to_vec());
+        let (payload, ranges) =
+            prepare_ocr_upload_payload(invalid.clone(), Some(&[2]), Some("2".to_owned()));
+        assert_eq!(payload.as_slice(), invalid.as_slice());
+        assert_eq!(ranges.as_deref(), Some("2"));
+
+        // Valid multi-page PDF with heavy unused pages shrinks when extracting a single page.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations.pdf");
+        if let Ok(bytes) = fs::read(&fixture) {
+            let repeated = folio_pdf::ops::merge_pdfs(&[
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+            ])
+            .unwrap();
+            let full_len = repeated.len();
+            let (payload, ranges) =
+                prepare_ocr_upload_payload(Arc::new(repeated), Some(&[2]), Some("2".to_owned()));
+            assert!(payload.as_slice().len() < full_len);
+            assert!(ranges.is_none());
+            assert_eq!(
+                folio_pdf::ops::inspect_info(payload.as_slice(), None)
+                    .unwrap()
+                    .page_count,
+                1
+            );
+        }
     }
 }

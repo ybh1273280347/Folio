@@ -7,13 +7,14 @@ use std::fmt;
 
 use pdfc_core::{Dictionary, Document, EncryptionSettings, Object, ObjectId};
 use pdfc_ops::{
-    boxes,
+    boxes::{self, PageBox},
     doc,
     merge::{self, MergeError},
     metadata,
     pages::{self, PageSource},
     range,
     subset::PageSubsetter,
+    text as pdf_text,
     OpsError,
 };
 
@@ -478,6 +479,215 @@ pub fn preview_page_range(range_expr: &str, page_count: usize) -> Result<Vec<usi
     Ok(indices.into_iter().map(|i| i + 1).collect())
 }
 
+/// Normalized rectangle in Folio's rotated display space (`0..1`, top-left origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Windowless annotation payload to bake into standard PDF `/Annots`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportAnnotation {
+    /// 0-based page index.
+    pub page: usize,
+    /// Normalized RGB color `[0.0..=1.0; 3]`.
+    pub color_rgb: [f32; 3],
+    /// Whether this mark carries a fluorescent highlight fill.
+    pub has_highlight: bool,
+    /// Text-selection normalized rectangles in display space.
+    pub rects: Vec<ExportRect>,
+    /// Optional area-selection normalized rectangle in display space.
+    pub region: Option<ExportRect>,
+    /// User comment / note text.
+    pub comment: String,
+    /// Quoted source text (used when comment is empty for pure notes).
+    pub quote: String,
+}
+
+/// Map a normalized point `(u, v)` in rotated display space (`0..1`, top-left origin)
+/// back to unrotated PDF user space `(x, y)` inside `crop` (bottom-left origin).
+fn display_norm_to_user(
+    u: f64,
+    v: f64,
+    crop: pdfc_ops::geom::Rect,
+    rotate: i32,
+) -> (f64, f64) {
+    let cw = crop.x1 - crop.x0;
+    let ch = crop.y1 - crop.y0;
+    match rotate.rem_euclid(360) {
+        90 => (crop.x0 + v * cw, crop.y0 + u * ch),
+        180 => (crop.x1 - u * cw, crop.y0 + v * ch),
+        270 => (crop.x1 - v * cw, crop.y1 - u * ch),
+        _ => (crop.x0 + u * cw, crop.y1 - v * ch),
+    }
+}
+
+fn rect_quad_and_bbox(
+    rect: ExportRect,
+    crop: pdfc_ops::geom::Rect,
+    rotate: i32,
+) -> ([f64; 8], [f64; 4]) {
+    let u0 = f64::from(rect.x.clamp(0.0, 1.0));
+    let v0 = f64::from(rect.y.clamp(0.0, 1.0));
+    let u1 = f64::from((rect.x + rect.w).clamp(0.0, 1.0));
+    let v1 = f64::from((rect.y + rect.h).clamp(0.0, 1.0));
+
+    let tl = display_norm_to_user(u0, v0, crop, rotate);
+    let tr = display_norm_to_user(u1, v0, crop, rotate);
+    let bl = display_norm_to_user(u0, v1, crop, rotate);
+    let br = display_norm_to_user(u1, v1, crop, rotate);
+
+    let xs = [tl.0, tr.0, bl.0, br.0];
+    let ys = [tl.1, tr.1, bl.1, br.1];
+    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
+    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
+    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
+
+    (
+        [tl.0, tl.1, tr.0, tr.1, bl.0, bl.1, br.0, br.1],
+        [min_x, min_y, max_x, max_y],
+    )
+}
+
+fn pdf_real_array(values: &[f64]) -> Object<'static> {
+    Object::Array(values.iter().map(|&v| Object::Real(v)).collect())
+}
+
+/// Bake Folio highlights and notes into standard PDF `/Annots` (`/Highlight`, `/Square`, `/Text`)
+/// and return new PDF bytes without mutating the source file.
+pub fn bake_annotations(
+    bytes: &[u8],
+    password: Option<&str>,
+    annotations: &[ExportAnnotation],
+) -> Result<Vec<u8>, OpsFailure> {
+    let (mut document, _) = open_document(bytes, password)?;
+    let page_ids = document.page_ids();
+    if page_ids.is_empty() {
+        return Err(OpsFailure::InvalidInput("PDF 不包含任何页面".to_owned()));
+    }
+
+    let mut per_page: HashMap<usize, Vec<&ExportAnnotation>> = HashMap::new();
+    for item in annotations {
+        if item.page < page_ids.len() {
+            per_page.entry(item.page).or_default().push(item);
+        }
+    }
+
+    for (page_idx, items) in per_page {
+        let page_id = page_ids[page_idx];
+        let crop = boxes::page_box(&document, page_idx, PageBox::Crop)
+            .or_else(|_| boxes::page_box(&document, page_idx, PageBox::Media))
+            .map_err(map_ops_error)?;
+        let rotate = effective_page_rotation(&document, page_id);
+
+        let mut new_annot_ids = Vec::with_capacity(items.len());
+        for item in items {
+            let color = [
+                f64::from(item.color_rgb[0].clamp(0.0, 1.0)),
+                f64::from(item.color_rgb[1].clamp(0.0, 1.0)),
+                f64::from(item.color_rgb[2].clamp(0.0, 1.0)),
+            ];
+            let note_text = item.comment.trim();
+            let mut annot = Dictionary::new();
+            annot.set("Type", Object::name("Annot"));
+            annot.set("P", Object::Reference(page_id));
+            // Print flag (bit 3 = 4) so standard viewers render & print exported annotations.
+            annot.set("F", Object::Integer(4));
+            annot.set("T", pdf_text::text_object("Folio"));
+            annot.set("C", pdf_real_array(&color));
+
+            if let Some(region) = item.region {
+                let (_, bbox) = rect_quad_and_bbox(region, crop, rotate);
+                annot.set("Subtype", Object::name("Square"));
+                annot.set("Rect", pdf_real_array(&bbox));
+                annot.set("IC", pdf_real_array(&color));
+                annot.set("CA", Object::Real(0.28));
+                let mut border = Dictionary::new();
+                border.set("W", Object::Real(1.2));
+                annot.set("BS", Object::Dictionary(border));
+                if !note_text.is_empty() {
+                    annot.set("Contents", pdf_text::text_object(note_text));
+                }
+            } else if !item.rects.is_empty() {
+                let mut quads = Vec::with_capacity(item.rects.len() * 8);
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for &r in &item.rects {
+                    let (q, b) = rect_quad_and_bbox(r, crop, rotate);
+                    quads.extend_from_slice(&q);
+                    min_x = min_x.min(b[0]);
+                    min_y = min_y.min(b[1]);
+                    max_x = max_x.max(b[2]);
+                    max_y = max_y.max(b[3]);
+                }
+                annot.set("Subtype", Object::name("Highlight"));
+                annot.set("Rect", pdf_real_array(&[min_x, min_y, max_x, max_y]));
+                annot.set("QuadPoints", pdf_real_array(&quads));
+                annot.set("CA", Object::Real(if item.has_highlight { 0.45 } else { 0.25 }));
+                if !note_text.is_empty() {
+                    annot.set("Contents", pdf_text::text_object(note_text));
+                }
+            } else {
+                // Fallback sticky note near top-right margin when no geometry was recorded.
+                let fallback_text = if !note_text.is_empty() {
+                    note_text
+                } else {
+                    item.quote.trim()
+                };
+                if fallback_text.is_empty() {
+                    continue;
+                }
+                let (_, bbox) = rect_quad_and_bbox(
+                    ExportRect {
+                        x: 0.90,
+                        y: 0.05,
+                        w: 0.04,
+                        h: 0.03,
+                    },
+                    crop,
+                    rotate,
+                );
+                annot.set("Subtype", Object::name("Text"));
+                annot.set("Rect", pdf_real_array(&bbox));
+                annot.set("Name", Object::name("Comment"));
+                annot.set("Contents", pdf_text::text_object(fallback_text));
+            }
+
+            let annot_id = document.add_object(Object::Dictionary(annot));
+            new_annot_ids.push(Object::Reference(annot_id));
+        }
+
+        if new_annot_ids.is_empty() {
+            continue;
+        }
+
+        // Preserve any existing `/Annots` array (direct or indirect reference).
+        let existing_annots: Vec<Object<'static>> = document
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|d| d.get(b"Annots").ok())
+            .map(|obj| resolve_object(&document, obj))
+            .and_then(|obj| obj.as_array().ok())
+            .map(|arr| arr.iter().cloned().map(Object::into_owned).collect())
+            .unwrap_or_default();
+
+        let mut combined = existing_annots;
+        combined.extend(new_annot_ids);
+        let page_dict = document
+            .get_dictionary_mut(page_id)
+            .map_err(|_| OpsFailure::Failed("页面对象损坏".to_owned()))?;
+        page_dict.set("Annots", Object::Array(combined));
+    }
+
+    Ok(doc::save(&document))
+}
+
 /// Deduplicate and keep a stable map of page numbers -> 0-based subset positions.
 /// Helper for OCR subset extraction (Stage 2).
 pub fn build_subset_page_map(one_based_pages: &[usize]) -> HashMap<usize, usize> {
@@ -633,5 +843,100 @@ mod tests {
             rotate_pages(&raw, None, None, 45),
             Err(OpsFailure::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn display_norm_to_user_handles_all_rotations_and_crop_offset() {
+        let crop = pdfc_ops::geom::Rect {
+            x0: 10.0,
+            y0: 20.0,
+            x1: 110.0,
+            y1: 220.0,
+        };
+        // 0 deg: top-left (0,0) -> (10, 220), bottom-right (1,1) -> (110, 20)
+        assert_eq!(display_norm_to_user(0.0, 0.0, crop, 0), (10.0, 220.0));
+        assert_eq!(display_norm_to_user(1.0, 1.0, crop, 0), (110.0, 20.0));
+        // 90 deg CW: top-left (0,0) -> old bottom-left (10, 20)
+        assert_eq!(display_norm_to_user(0.0, 0.0, crop, 90), (10.0, 20.0));
+        assert_eq!(display_norm_to_user(1.0, 0.0, crop, 90), (10.0, 220.0));
+        // 180 deg: top-left (0,0) -> (110, 20)
+        assert_eq!(display_norm_to_user(0.0, 0.0, crop, 180), (110.0, 20.0));
+        // 270 deg CW: top-left (0,0) -> old top-right (110, 220)
+        assert_eq!(display_norm_to_user(0.0, 0.0, crop, 270), (110.0, 220.0));
+    }
+
+    #[test]
+    fn bake_annotations_writes_highlight_square_and_text_annots_valid_for_hayro() {
+        let raw = make_sample_pdf(2, Some("Annotated Paper"));
+        let baked = bake_annotations(
+            &raw,
+            None,
+            &[
+                ExportAnnotation {
+                    page: 0,
+                    color_rgb: [0.98, 0.80, 0.08],
+                    has_highlight: true,
+                    rects: vec![ExportRect {
+                        x: 0.1,
+                        y: 0.2,
+                        w: 0.4,
+                        h: 0.03,
+                    }],
+                    region: None,
+                    comment: "重要结论".to_owned(),
+                    quote: "Important result".to_owned(),
+                },
+                ExportAnnotation {
+                    page: 0,
+                    color_rgb: [0.22, 0.74, 0.97],
+                    has_highlight: true,
+                    rects: vec![],
+                    region: Some(ExportRect {
+                        x: 0.1,
+                        y: 0.5,
+                        w: 0.5,
+                        h: 0.25,
+                    }),
+                    comment: "图 1".to_owned(),
+                    quote: String::new(),
+                },
+                ExportAnnotation {
+                    page: 1,
+                    color_rgb: [0.98, 0.80, 0.08],
+                    has_highlight: false,
+                    rects: vec![],
+                    region: None,
+                    comment: "纯便签批注".to_owned(),
+                    quote: String::new(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let doc = Document::load(&baked).unwrap();
+        let pages = doc.page_ids();
+        assert_eq!(pages.len(), 2);
+        let p0_annots = doc
+            .get_dictionary(pages[0])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(p0_annots.len(), 2);
+        let p1_annots = doc
+            .get_dictionary(pages[1])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(p1_annots.len(), 1);
+
+        // Ensure hayro (Folio's viewer) renders & parses the baked PDF cleanly.
+        assert_eq!(
+            crate::parse(std::sync::Arc::new(baked)).unwrap().pages().len(),
+            2
+        );
     }
 }
