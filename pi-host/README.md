@@ -8,6 +8,10 @@
 
 Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpui\ai\`。修改后新建 AI 会话即可加载。
 
+历史和新建空页签先加载 Pi 的会话存储，首次打开会话时再初始化完整 SDK。宿主最多保留 3 个已释放且已落盘的闲置会话，命中时沿用该会话的扩展和 MCP 连接。外部修改会话文件后重新打开会重载。要立即重新加载扩展配置，请新建会话。每个会话的 Exa 工具最多复用系统代理决定 30 秒，系统返回直连时仍拒绝请求。
+
+性能复测运行 `node scripts/pi-host-stream-benchmark.mjs --audit`，参见[测试口径与历史结果](../docs/benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md)。
+
 - 内置的六个 Skill 随 `pi-host/skills/` 发版。用户安装到 `ai/skills/<名称>/SKILL.md`，脚本和附属文件随目录一起复制。Pi 按内置、用户的顺序解析，同名保留内置项并产生冲突诊断。
 - MCP 只读写 `ai/mcp.json`，使用 Pi 的 `{"mcpServers":{}}` 格式。文件缺省时不启动服务。OAuth 凭据和服务日志分别使用 `ai/mcp-auth.json` 和 `ai/mcp.log`。
 - 不自动发现全局 Pi 包、全局或项目的 Skill、MCP 及扩展。只有 Folio 自有的内联扩展和用户主动放入 `ai/extensions/` 的顶层 JS、TS 扩展会执行。扩展具有本机代码执行权限，只安装可信代码。

@@ -24,7 +24,7 @@ import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterrupt
 console.log = (...args) => console.error(format(...args));
 // History and prepared tabs need only the pinned SDK's storage modules.
 const sdk = import.meta.resolve('@earendil-works/pi-coding-agent');
-const { SessionManager } = await import(new URL('./core/session-manager.js', sdk));
+const { SessionManager, parseSessionEntries } = await import(new URL('./core/session-manager.js', sdk));
 const { getAgentDir } = await import(new URL('./config.js', sdk));
 let runtime;
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -398,6 +398,11 @@ async function list(cwd) {
     if (!dirs.includes(dir)) historyDirectories.delete(dir);
   }
   const entries = [];
+  const roots = new Map();
+  const belongs = cwd => {
+    if (!roots.has(cwd)) roots.set(cwd, cwd && fs.existsSync(cwd) && projectKey(cwd));
+    return roots.get(cwd) === project;
+  };
   for (let i = 0; i < dirs.length; i += 4) {
     const groups = await Promise.all(dirs.slice(i, i + 4).map(async dir => {
       const files = (await fs.promises.readdir(dir)).filter(file => file.endsWith('.jsonl'));
@@ -407,19 +412,41 @@ async function list(cwd) {
       }));
       let cached = historyDirectories.get(dir);
       if (cached?.stamp !== stamp) {
-        cached = { stamp, entries: SessionManager.listAll(dir).then(rows =>
-          rows.map(({ allMessagesText, ...summary }) => summary)) };
+        // A directory can contain multiple projects. Only skip it when every
+        // header is conclusive. Pi handles legacy, oversized and malformed lines.
+        const owners = new Set();
+        const prefix = Buffer.allocUnsafe(4096);
+        for (const file of files) {
+          let fd;
+          try {
+            fd = fs.openSync(path.join(dir, file), 'r');
+            const bytes = fs.readSync(fd, prefix);
+            const end = prefix.subarray(0, bytes).indexOf(10);
+            const header = end > 0 && parseSessionEntries(prefix.toString('utf8', 0, end))[0];
+            if (header?.type !== 'session' || typeof header.cwd !== 'string') {
+              owners.clear();
+              break;
+            }
+            owners.add(header.cwd);
+          } catch (error) {
+            if (!['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(error.code)) throw error;
+            owners.clear();
+            break;
+          } finally {
+            if (fd !== undefined) fs.closeSync(fd);
+          }
+        }
+        cached = { stamp, owners: [...owners] };
         historyDirectories.set(dir, cached);
       }
+      if (cached.owners.length && !cached.owners.some(belongs)) return [];
+      cached.entries ??= SessionManager.listAll(dir).then(rows =>
+        rows.map(({ allMessagesText, ...summary }) => summary));
       return cached.entries;
     }));
     entries.push(...groups.flat());
   }
-  const roots = new Map();
-  const matching = entries.filter(entry => {
-    if (!roots.has(entry.cwd)) roots.set(entry.cwd, entry.cwd && fs.existsSync(entry.cwd) && projectKey(entry.cwd));
-    return roots.get(entry.cwd) === project;
-  });
+  const matching = entries.filter(entry => belongs(entry.cwd));
   listedSessionFiles.set(project, new Map(matching.map(entry => [entry.id, entry.path])));
   // SessionInfo also contains allMessagesText; never send full transcripts in a history listing.
   const result = new Map(matching.map(entry => [entry.id, { id: entry.id, path: entry.path,

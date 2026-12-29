@@ -131,13 +131,25 @@ try {
       if (result.data?.sessions.length !== 6) throw new Error(JSON.stringify(result));
     }
     metrics.switchMs = [];
+    metrics.readyAndFirstOpenMs = metrics.readyMs;
     for (const sessionId of ['s-0-0', 's-0-1', 's-0-0', 's-0-1', 's-0-0', 's-0-1']) {
       const t = performance.now();
       const snapshot = await command({ type: 'snapshot', sessionId });
       metrics.switchMs.push(performance.now() - t);
+      if (metrics.switchMs.length === 1) metrics.readyAndFirstOpenMs += metrics.switchMs[0];
       if (!snapshot.success || snapshot.data.messages[0]?.content !== 'benchmark') throw new Error(snapshot.error ?? 'missing message');
       await command({ type: 'release', sessionId });
     }
+    const external = path.join(agentDir, 'sessions/project-0/0.jsonl');
+    fs.appendFileSync(external, JSON.stringify({ type: 'session_info', id: 'abc56789', parentId: 'def12345',
+      timestamp: new Date().toISOString(), name: 'external' }) + '\n');
+    const refresh = await command({ type: 'list_sessions' });
+    if (refresh.data.sessions.find(row => row.id === 's-0-0')?.name !== 'external') throw new Error('stale history');
+    const reopened = await command({ type: 'snapshot', sessionId: 's-0-0' });
+    if (reopened.data?.sessionName !== 'external') throw new Error('stale SDK session');
+    fs.unlinkSync(path.join(agentDir, 'sessions/project-0/1.jsonl'));
+    const removed = await command({ type: 'list_sessions' });
+    if (removed.data.sessions.some(row => row.id === 's-0-1')) throw new Error('deleted session retained');
     toolStream = true;
     const run = await command({ type: 'prompt', sessionId: ready.data.sessionId, message: 'write' });
     if (!run.success || fs.readFileSync(path.join(cwd, 'result.txt'), 'utf8') !== payload) throw new Error(run.error ?? 'write mismatch');
@@ -154,6 +166,18 @@ try {
       const result = await executeBatchSearch(cwd, { queries });
       metrics.searchMs.push(performance.now() - t);
       if (result.isError || !result.text.includes('.md')) throw new Error(result.text);
+    }
+    const { executeApplyEdits } = await import(new URL('./tools/local/batch/edit.mjs', pathToFileURL(host)));
+    metrics.editMs = [];
+    for (const dir of ['folder-1', 'folder-2', 'folder-3']) {
+      const edits = Array.from({ length: 25 }, (_, i) => ({ path: `${dir}/${i}.md`,
+        hunks: [{ target: 'abc', replacement: 'xyz' }] }));
+      const t = performance.now();
+      const result = await executeApplyEdits(cwd, { edits });
+      metrics.editMs.push(performance.now() - t);
+      if (result.isError || edits.some(edit => fs.readFileSync(path.join(cwd, edit.path), 'utf8') !== 'xyz')) {
+        throw new Error(result.text);
+      }
     }
   }
   for (let round = 0; round < rounds; round += 1) {
@@ -176,7 +200,6 @@ try {
 } finally {
   const exited = once(child, 'exit');
   child.stdin.end();
-  child.kill();
   await exited;
   server.closeAllConnections();
   server.close();
