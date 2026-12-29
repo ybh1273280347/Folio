@@ -420,6 +420,27 @@ fn render_grid(
     let render_context = crate::style::markdown_render_context(cx)
         .with_markdown_extensions(table.extensions.clone())
         .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
+    // ScrollHandle sees the grid box, not overflowing tracks. Reserve the same
+    // space for indivisible objects in both the tracks and the scroll extent.
+    let mut widths = vec![COLUMN_FLOOR; usize::from(table.columns)];
+    if !document {
+        for cell in &table.cells {
+            let span = &mut widths[cell.columns.start as usize - 1..cell.columns.end as usize - 1];
+            for block in &cell.blocks {
+                if let BlockNode::Paragraph(paragraph) = block {
+                    let object = render_context.inline_object_min_width(paragraph, window, cx);
+                    let required = f32::from(object).ceil() + 24. + f32::from(cell.columns.start > 1);
+                    let extra = required - span.iter().sum::<f32>();
+                    if extra > 0. {
+                        let share = extra / span.len() as f32;
+                        for width in span.iter_mut() {
+                            *width += share;
+                        }
+                    }
+                }
+            }
+        }
+    }
     div()
         .grid()
         .border_1()
@@ -431,7 +452,7 @@ fn render_grid(
         // ScrollHandle measures the grid box, not the tracks overflowing it.
         // Include both 1px edges so the last column is reachable at the limit.
         .when(!document, |grid| {
-            grid.min_w_full().w(px(COLUMN_FLOOR * f32::from(table.columns) + 2.))
+            grid.min_w_full().w(px(widths.iter().sum::<f32>() + 2.))
         })
         .children(table.cells.iter().enumerate().map(|(index, cell)| {
             let id = ("html-cell", cell.id.map_or(index as u64, BlockId::as_u64));
@@ -441,9 +462,8 @@ fn render_grid(
                 .col_start(cell.columns.start)
                 .col_end(cell.columns.end)
                 .when(!document, |this| {
-                    // A spanning cell contributes its own minimum to the total,
-                    // while individual columns get floors from their own cells.
-                    this.min_w(px(COLUMN_FLOOR))
+                    let span = &widths[cell.columns.start as usize - 1..cell.columns.end as usize - 1];
+                    this.min_w(px(span.iter().sum::<f32>()))
                 })
                 .relative()
                 .overflow_hidden()

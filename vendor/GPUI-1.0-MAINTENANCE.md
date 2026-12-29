@@ -69,7 +69,7 @@ upstream tag
 
 主仓库当前固定使用以下来源与 Git revision。
 
-- `gpui-kit` Fork `216b2774`（`folio/v1.2.0`，上游 [v1.2.0](https://github.com/longbridge/gpui-kit/releases/tag/v1.2.0) `418ca938`，上一版 `c86b958f`）
+- `gpui-kit` Fork `47ee7c45`（`folio/v1.2.0`，上游 [v1.2.0](https://github.com/longbridge/gpui-kit/releases/tag/v1.2.0) `418ca938`，上一版 `c86b958f`）
 - `gpui` runtime Fork `c42be9a4`
 - `folio-markdown-editor` 内部 crate：`crates/folio-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`

@@ -3430,7 +3430,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=216b2774#216b2774e0652a6f3c1b669074087b4d7e9bc6c9"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=47ee7c45#47ee7c4544c1acc1afe023c3cd14d70d9baac770"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3472,7 +3472,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=216b2774#216b2774e0652a6f3c1b669074087b4d7e9bc6c9"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=47ee7c45#47ee7c4544c1acc1afe023c3cd14d70d9baac770"
 dependencies = [
  "anyhow",
  "codebook-tree-sitter-latex",
@@ -3558,7 +3558,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=216b2774#216b2774e0652a6f3c1b669074087b4d7e9bc6c9"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=47ee7c45#47ee7c4544c1acc1afe023c3cd14d70d9baac770"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3929,7 +3929,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=216b2774#216b2774e0652a6f3c1b669074087b4d7e9bc6c9"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=47ee7c45#47ee7c4544c1acc1afe023c3cd14d70d9baac770"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -3944,7 +3944,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=216b2774#216b2774e0652a6f3c1b669074087b4d7e9bc6c9"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=47ee7c45#47ee7c4544c1acc1afe023c3cd14d70d9baac770"
 dependencies = [
  "anyhow",
  "gpui",
