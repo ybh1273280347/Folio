@@ -1095,6 +1095,7 @@ impl Workspace {
         let new_editor = |window: &mut Window, cx: &mut Context<EditorState>| {
             let editor = EditorState::new(window, cx)
                 .language(language)
+                .searchable(false)
                 .line_number(show_lines)
                 .folding(language == "latex")
                 .context_menu(false);

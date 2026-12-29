@@ -1709,7 +1709,7 @@ impl MarkdownPane {
     }
 
     pub fn is_search_open(&self) -> bool {
-        self.search.is_open() && !self.source
+        self.search.is_open()
     }
 
     pub fn with_project_files(mut self, root: Option<PathBuf>, files: ProjectFiles) -> Self {
@@ -1971,6 +1971,7 @@ impl MarkdownPane {
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("markdown")
+                .searchable(false)
                 .line_number(show_line_numbers)
                 .soft_wrap(true)
                 .background_wrap_for_large_values(PREVIEW_BYTES)
