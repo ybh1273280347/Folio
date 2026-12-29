@@ -230,7 +230,12 @@ impl GraphLabelCache {
         });
         let font_size = px(12.);
         let lh = px(15.);
-        let width = (bounds.size.width - px(12.)).min(px(204.)).floor();
+        let max_width = if local {
+            (bounds.size.width * 0.32).clamp(px(96.), px(204.))
+        } else {
+            px(204.)
+        };
+        let width = (bounds.size.width - px(12.)).min(max_width).floor();
         if self.lines.len() > 1024 {
             self.lines.clear();
         }

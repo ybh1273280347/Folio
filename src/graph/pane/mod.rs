@@ -355,7 +355,7 @@ impl GraphPane {
         // An in-progress gesture holds indices from the previous snapshot.
         self.drag_mode = DragMode::None;
         self.last_click = None;
-        if reset_fit || prev.nodes.is_empty() {
+        if reset_fit || prev.nodes.is_empty() || (self.local_mode && !self.user_camera_touched) {
             self.needs_initial_fit = true;
             self.user_camera_touched = false;
         }
@@ -438,7 +438,9 @@ impl GraphPane {
         if self.local_mode {
             if let Some(center_idx) = self.visible.focus_center {
                 self.sim.apply_radial_ego_layout(&self.snapshot, &self.visible);
-                if !self.needs_initial_fit {
+                if !self.user_camera_touched {
+                    self.needs_initial_fit = true;
+                } else if !self.needs_initial_fit {
                     // Pan center node to viewport center while preserving user's current zoom.
                     self.center_on_node(center_idx, None, cx);
                 }
@@ -632,7 +634,7 @@ impl GraphPane {
                 }
             }
             // Reserve screen space for perimeter labels without shrinking narrow sidebars.
-            let pad_x = (outer_width + 24.).min(vw * 0.30);
+            let pad_x = (outer_width + 24.).min(vw * if self.local_mode { 0.24 } else { 0.30 });
             let pad_y = 96.0f32.min(vh * 0.30);
             let zoom = ((vw - pad_x) / (cw + radius * 2.))
                 .min((vh - pad_y) / (ch + radius * 2.))

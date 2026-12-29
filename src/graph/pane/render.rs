@@ -64,8 +64,9 @@ impl Render for GraphPane {
         });
 
         let pane_entity = cx.entity();
-        let needs_fit = self.needs_initial_fit;
         let local_mode = self.local_mode;
+        let needs_fit = self.needs_initial_fit;
+        let auto_fit_local = local_mode && !self.user_camera_touched;
         let matched_empty = has_search_query && visible.matched_nodes.is_empty();
         let inbound_color = gpui_kit::rgb(if palette.is_dark() { 0x56b2ca } else { 0x2c8299 });
         let outbound_color = gpui_kit::rgb(palette.accent);
@@ -77,8 +78,9 @@ impl Render for GraphPane {
 
         let graph_canvas = canvas(
             move |bounds, _, cx| {
-                bounds_cell.set(bounds);
-                if needs_fit && f32::from(bounds.size.width) > 20.0 && f32::from(bounds.size.height) > 20.0 {
+                let previous = bounds_cell.replace(bounds);
+                if (needs_fit || (auto_fit_local && previous.size != bounds.size))
+                    && f32::from(bounds.size.width) > 20.0 && f32::from(bounds.size.height) > 20.0 {
                     pane_entity.update(cx, |pane, cx| pane.fit_view(cx));
                 }
             },

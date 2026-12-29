@@ -69,7 +69,7 @@ flowchart LR
 - 应用和 [folio-canvas](crates/folio-canvas/src/assets.rs) 直接使用 folio-svg。调用方指定缩放和尺寸限制，画布资源、导出和 LaTeX 插图预览保留各自的策略。PNG 编码使用原始 Pixmap，GPUI 图像使用预乘 BGRA。矢量 PDF 直接使用解析树。
 
 - [folio-graph](crates/folio-graph/src/lib.rs) 只依赖标准库。`project_graph` 使用 `files` 分类、匹配标签，在同一 SQLite 只读事务内依次访问 Markdown 和 Canvas 反链。只有取数前已列出的文件可以发出边。窗格在无项目文件时可传入独立文件，工具仅使用目录空间文件。引擎按路径建索引，按源、目标和边类型聚合权重并计算度数。
-- [布局](crates/folio-graph/src/layout.rs) 按旧快照的节点 ID 复用坐标，局部径向布局使用可见性过滤产生的父节点。绘制与命中共用过滤后的有向边对。[查询](crates/folio-graph/src/query.rs) 从完整快照按附件选项构造邻接索引，保留入链、出链和最短路径的方向语义。工具排序、截断和 JSON 编码归应用。
+- [布局](crates/folio-graph/src/layout.rs) 按旧快照的节点 ID 复用坐标，全局布局按节点半径约束间距，局部径向布局按过滤后的父子关系分配扇区。绘制与命中共用过滤后的有向边对。[标题布局](src/graph/pane/labels.rs) 在屏幕坐标中测量文字、选择锚点并避让节点与其他标题，不回写模拟坐标。[查询](crates/folio-graph/src/query.rs) 从完整快照按附件选项构造邻接索引，保留入链、出链和最短路径的方向语义。工具排序、截断和 JSON 编码归应用。
 - [folio-rag](crates/folio-rag/src/lib.rs) 负责文本和 PDF 页面分块、SQLite 索引、混合检索、重排、侧栏快照和摘要定位。它依赖 `folio-inference` 的分词能力，通过 `QueryEmbedder` 和 `Reranker` 使用调用方提供的模型服务。引擎不读取项目设置、批注文件或导出清单。
 - [rag/extract.rs](src/rag/extract.rs) 从 PDF 和批注提取内容，[rag/pipeline.rs](src/rag/pipeline.rs) 将项目文件、OCR 缓存和向量增量同步到索引。[ProjectIndex](src/rag/project_index.rs) 按路径和内容哈希识别未修改的 PDF 导出稿，供检索结果去重和共享原文件配额。
 - [folio-inference](crates/folio-inference/src/lib.rs) 管理 Qwen3 分词器、查询指令和 Windows 原生 CUDA 推理。分块与推理共享分词器，HTTP 与 CUDA 共用查询格式。[rag/client.rs](src/rag/client.rs) 根据应用设置选择后端，负责服务进程管理、回退和触发空闲释放。
