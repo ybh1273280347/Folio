@@ -361,6 +361,63 @@ fn is_plain_markdown_byte(b: u8) -> bool {
     )
 }
 
+/// True when `s` contains no Markdown inline syntax characters, allowing
+/// strictly intraword ASCII underscores (e.g. `target_token`) which never open
+/// or close emphasis in CommonMark/GFM.
+fn is_plain_markdown_slice(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            let prev_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+            let next_alnum = i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphanumeric();
+            if !(prev_alnum && next_alnum) {
+                return false;
+            }
+        } else if !is_plain_markdown_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Strip a column-0 list marker (`- `, `* `, `+ `, `1. `, `1) `) plus optional
+/// task checkbox (`[ ] ` / `[x] ` / `[X] `) from a single-line list item,
+/// returning the byte offset of the item's inline body.
+fn list_item_body_offset(line: &str, ordered: bool, has_checkbox: bool) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let after_marker = if ordered {
+        let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits > 9 || digits + 1 >= bytes.len() {
+            return None;
+        }
+        if !matches!(bytes[digits], b'.' | b')') || !matches!(bytes[digits + 1], b' ' | b'\t') {
+            return None;
+        }
+        digits + 2
+    } else {
+        if bytes.len() < 2 || !matches!(bytes[0], b'-' | b'*' | b'+') || !matches!(bytes[1], b' ' | b'\t') {
+            return None;
+        }
+        2
+    };
+    let mut pos = after_marker;
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    if has_checkbox
+        && bytes.get(pos..pos + 3).is_some_and(|s| {
+            s[0] == b'[' && matches!(s[1], b' ' | b'x' | b'X') && s[2] == b']'
+        })
+        && bytes.get(pos + 3).is_some_and(|b| matches!(*b, b' ' | b'\t'))
+    {
+        pos += 4;
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+    }
+    Some(pos)
+}
+
 fn is_plain_unmarked_range(inline: &InlineText, range: Range<usize>) -> bool {
     inline.pieces().all(|(piece, marks, atom)| {
         piece.end <= range.start
@@ -395,7 +452,7 @@ fn inline_edit(
         if let Some(raw_prefix) = raw.get(..range.end)
             && old.text().get(..range.end) == Some(raw_prefix)
             && is_plain_unmarked_range(old, 0..range.end)
-            && raw_prefix.bytes().all(is_plain_markdown_byte)
+            && is_plain_markdown_slice(raw_prefix)
             && raw
                 .as_bytes()
                 .get(range.end)
@@ -415,7 +472,7 @@ fn inline_edit(
             && let Some(raw_suffix) = raw.get(raw_tail_start..)
             && old.text().get(range.start..) == Some(raw_suffix)
             && is_plain_unmarked_range(old, range.start..old.len())
-            && raw_suffix.bytes().all(is_plain_markdown_byte)
+            && is_plain_markdown_slice(raw_suffix)
             && raw
                 .as_bytes()
                 .get(raw_tail_start - 1)
@@ -456,6 +513,47 @@ fn inline_edit(
         let body = super::html_table_model::cell_body(doc, unit, block, raw)?;
         let (span, value) = inline_edit(doc, block, &raw[body.clone()], block, old, range, insert)?;
         return Some((body.start + span.start..body.start + span.end, value));
+    }
+    if let BlockKindData::List { ordered, .. } = kind
+        && let Some((item, 0)) = doc.index_in_parent(block)
+        && doc.children(item).len() == 1
+        && let Some((list_parent, item_index)) = doc.index_in_parent(item)
+        && list_parent == unit
+    {
+        // Fast path for flat single-line lists: verify 1-to-1 line-to-item mapping
+        // by pigeonhole (every line begins at column 0 with a list marker and total
+        // line count equals the list's item count), then plan against only that line.
+        let expected = doc.children(unit).len();
+        let target_has_checkbox = matches!(
+            doc.kind(item),
+            Some(BlockKindData::ListItem { checked: Some(_), .. })
+        );
+        let mut line_count = 0usize;
+        let mut offset = 0usize;
+        let mut target_span: Option<(usize, usize)> = None;
+        let mut all_flat = true;
+        for line_with_eol in raw.split_inclusive('\n') {
+            let line = line_with_eol.trim_end_matches(['\r', '\n']);
+            let Some(body_rel) =
+                list_item_body_offset(line, *ordered, line_count == item_index && target_has_checkbox)
+            else {
+                all_flat = false;
+                break;
+            };
+            if line_count == item_index {
+                target_span = Some((offset + body_rel, offset + line.len()));
+            }
+            line_count += 1;
+            offset += line_with_eol.len();
+        }
+        if all_flat
+            && line_count == expected
+            && let Some((body_start, body_end)) = target_span
+            && let Some((span, value)) =
+                inline_edit(doc, block, &raw[body_start..body_end], block, old, range.clone(), insert)
+        {
+            return Some((body_start + span.start..body_start + span.end, value));
+        }
     }
     if let BlockKindData::Table { .. } = kind {
         let (row, column) = doc.index_in_parent(block)?;

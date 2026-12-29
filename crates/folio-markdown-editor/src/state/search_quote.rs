@@ -471,43 +471,87 @@ impl BlockEditorState {
                 .filter(|(start, end)| start < end)
                 .collect();
         }
+        if query.is_empty() {
+            return Vec::new();
+        }
         let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let query_chars: Vec<char> = if options.case_sensitive {
-            Vec::new()
-        } else {
-            query.chars().flat_map(char::to_lowercase).collect()
-        };
+        if options.case_sensitive {
+            let mut matches = Vec::new();
+            let mut cursor = 0usize;
+            while let Some(rel) = text[cursor..].find(query) {
+                let start = cursor + rel;
+                let end = start + query.len();
+                if options.whole_word {
+                    let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                    let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                    if prev_word || next_word {
+                        cursor = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                        continue;
+                    }
+                }
+                matches.push((start, end));
+                cursor = end;
+            }
+            return matches;
+        }
+        if query.is_ascii() {
+            let qbytes = query.as_bytes();
+            let qlen = qbytes.len();
+            let tbytes = text.as_bytes();
+            let first_lo = qbytes[0].to_ascii_lowercase();
+            let first_hi = qbytes[0].to_ascii_uppercase();
+            let mut matches = Vec::new();
+            let mut i = 0usize;
+            while i + qlen <= tbytes.len() {
+                let b = tbytes[i];
+                if (b == first_lo || b == first_hi)
+                    && tbytes[i..i + qlen].eq_ignore_ascii_case(qbytes)
+                {
+                    let start = i;
+                    let end = i + qlen;
+                    if options.whole_word {
+                        let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                        let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                        if prev_word || next_word {
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    matches.push((start, end));
+                    i = end;
+                    continue;
+                }
+                i += 1;
+            }
+            return matches;
+        }
+        let query_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
         let mut matches = Vec::new();
         let mut previous_end = 0usize;
         for (start, _) in text.char_indices() {
             if start < previous_end {
                 continue;
             }
-            let matched_end = if options.case_sensitive {
-                text[start..].starts_with(query).then_some(start + query.len())
-            } else {
-                let mut qi = 0usize;
-                let mut end = start;
-                let mut matched = true;
-                for (offset, ch) in text[start..].char_indices() {
-                    for lc in ch.to_lowercase() {
-                        if qi < query_chars.len() && lc == query_chars[qi] {
-                            qi += 1;
-                        } else {
-                            matched = false;
-                            break;
-                        }
-                    }
-                    end = start + offset + ch.len_utf8();
-                    if !matched || qi == query_chars.len() {
+            let mut qi = 0usize;
+            let mut end = start;
+            let mut matched = true;
+            for (offset, ch) in text[start..].char_indices() {
+                for lc in ch.to_lowercase() {
+                    if qi < query_chars.len() && lc == query_chars[qi] {
+                        qi += 1;
+                    } else {
+                        matched = false;
                         break;
                     }
                 }
-                (matched && qi == query_chars.len()).then_some(end)
-            };
-            let Some(end) = matched_end else {
+                end = start + offset + ch.len_utf8();
+                if !matched || qi == query_chars.len() {
+                    break;
+                }
+            }
+            if !(matched && qi == query_chars.len()) {
                 continue;
-            };
+            }
             if options.whole_word {
                 let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
                 let next_word = text[end..].chars().next().is_some_and(is_word_char);
