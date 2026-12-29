@@ -332,6 +332,31 @@ pub struct ShapedText {
     pub line_height: Pixels,
 }
 
+#[test]
+fn painted_ribbon_tracks_translation_camera_and_changed_tip() {
+    use crate::{ElementStyle, WBounds};
+    use gpui::{point, px};
+    let mut ink = Arc::new(Element::new(
+        ElementKind::Freedraw {
+            points: vec![WPoint::new(0., 0.), WPoint::new(40., 0.)],
+            widths: vec![1., 1.],
+        },
+        WBounds::new(10., 10., 40., 0.),
+        ElementStyle::default(),
+    ));
+    let cache = RenderCache::new();
+    let bounds = |el: &Arc<Element>, x| {
+        let cam = Camera { x, y: 0., zoom: 2. };
+        cache.paths(el, &cam, point(px(4.), px(8.)), 1., el.style.stroke).1[0].path.bounds()
+    };
+    let initial = bounds(&ink, 0.);
+    Arc::make_mut(&mut ink).translate(20., 0.);
+    assert_eq!(bounds(&ink, 20.), initial);
+    assert!((bounds(&ink, 0.).origin.x - initial.origin.x - px(40.)).abs() < px(0.001));
+    Arc::make_mut(&mut ink).set_absolute_point(1, WPoint::new(120., 10.));
+    assert!(bounds(&ink, 0.).size.width > initial.size.width + px(90.));
+}
+
 #[derive(Default)]
 pub struct TextCache {
     entries: RefCell<HashMap<u64, ShapedText>>,

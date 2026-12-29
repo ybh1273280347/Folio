@@ -571,6 +571,27 @@ mod tests {
     }
 
     #[test]
+    fn indexed_curves_and_ellipse_tolerance_extend_beyond_their_knots() {
+        let mut scene = Scene::from_elements((0..32).map(|i| Arc::new(Element::new(
+            ElementKind::Rectangle, WBounds::new(i as f64 * 128., 600., 80., 80.),
+            ElementStyle::default(),
+        ))).collect());
+        let curve = scene.add(Element::from_absolute_points(
+            |points| ElementKind::Line { points, start_binding: None, end_binding: None },
+            vec![WPoint::new(0., 4.), WPoint::new(100., 4.), WPoint::new(200., 104.)],
+            ElementStyle { line_type: LineType::Curved, ..Default::default() },
+        ));
+        let ellipse = scene.add(Element::new(ElementKind::Ellipse,
+            WBounds::new(-200., 250., 200., 4.), ElementStyle::default()));
+        assert_eq!(scene.hit_test(WPoint::new(64., -3.), 0.), Some(curve));
+        assert_eq!(scene.hit_test(WPoint::new(140., 252.), 1.), Some(ellipse));
+        assert_eq!(scene.hit_test(WPoint::new(160., 252.), 1.), None);
+        scene.get_mut(curve).unwrap().translate(0., -512.);
+        assert_eq!(scene.hit_test(WPoint::new(64., -3.), 0.), None);
+        assert_eq!(scene.hit_test(WPoint::new(64., -515.), 0.), Some(curve));
+    }
+
+    #[test]
     fn spatial_queries_follow_layers_edits_and_history() {
         let mut scene = Scene::from_elements((0..32).map(|i| Arc::new(Element::new(
             ElementKind::Rectangle, WBounds::new(i as f64 * 128., 600., 80., 80.),
