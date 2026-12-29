@@ -415,6 +415,9 @@ impl ProjectIndexStore {
         let gen_now = entry.generation.load(Ordering::Acquire);
         let mut to_visit: Vec<(String, PathBuf)> = dirty_rels
             .into_iter()
+            // Watchers also report ignored directories. Only scan new children discovered
+            // by scan_single_dir so incremental refresh follows the same rules as a cold walk.
+            .filter(|rel| cached.buckets.contains_key(rel))
             .map(|rel| {
                 let abs = if rel.is_empty() {
                     entry.root.clone()
@@ -433,8 +436,8 @@ impl ProjectIndexStore {
             if !visited.insert(rel.clone()) {
                 continue;
             }
-            if !abs.is_dir() {
-                // Directory removed: remove this bucket and all descendants.
+            if !abs.is_dir() || !dunce::canonicalize(&abs).is_ok_and(|path| path == abs) {
+                // A removed directory or one replaced by a link is no longer in the tree.
                 let prefix = if rel.is_empty() {
                     String::new()
                 } else {

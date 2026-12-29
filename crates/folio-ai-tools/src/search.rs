@@ -1298,6 +1298,9 @@ mod tests {
         assert_eq!(cold.source, WalkSource::ColdWalk);
         let warm = engine.index.list_files(&root, &root, true, &cancel).unwrap();
         assert_eq!(warm.source, WalkSource::WarmIndex);
+        engine.index.notify_mutation(&root, &root.join(".git/config"));
+        let refreshed = engine.index.list_files(&root, &root, true, &cancel).unwrap();
+        assert!(!refreshed.files.iter().any(|file| file.rel.starts_with(".git/")));
 
         // 3. Immediate external create & delete is reflected with zero sleep!
         fs::write(root.join("created.md"), "fresh_needle").unwrap();
