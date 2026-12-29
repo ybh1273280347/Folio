@@ -1533,16 +1533,13 @@ impl Workspace {
             .p(px(3.))
             .rounded(RADIUS.control)
             .bg(rgb(palette.surface))
-            .border_1()
-            .border_color(palette.card_border())
             .flex()
             .items_center()
             .gap(px(2.))
             .child(
                 indicator
-                    .layer(active, palette.elevated_surface())
-                    .radius(RADIUS.chip)
-                    .border(px(1.), palette.card_border().into()),
+                    .layer(active, palette.accent_alpha(0.16))
+                    .radius(RADIUS.chip),
             );
 
         for (ix, &(key, label)) in tabs.iter().enumerate() {
@@ -1560,7 +1557,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .text_size(px(12.))
-                    .when(selected, |d| d.font_medium().text_color(rgb(palette.text)))
+                    .when(selected, |d| d.font_medium().text_color(rgb(palette.accent)))
                     .when(!selected, |d| {
                         d.text_color(rgb(palette.muted))
                             .hover(move |s| s.text_color(rgb(palette.text)))
