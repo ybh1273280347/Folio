@@ -281,9 +281,7 @@ impl CanvasPane {
                     let needs_fit =
                         !file.elements.is_empty() && file.camera == Camera::default();
                     (
-                        Scene {
-                            elements: file.elements,
-                        },
+                        Scene::from_elements(file.elements),
                         file.camera,
                         file.show_grid,
                         file.background,
@@ -302,7 +300,7 @@ impl CanvasPane {
             };
 
         let pending_measure: Vec<ElementId> = scene
-            .elements
+            .elements()
             .iter()
             .filter(|e| e.is_text() && e.bounds.w <= 1.0)
             .map(|e| e.id)
@@ -451,11 +449,11 @@ impl CanvasPane {
         self.last_synced_json = text.to_owned();
         match SceneFile::parse(text) {
             Ok(file) => {
-                if self.scene.elements != file.elements {
+                if self.scene.elements() != file.elements {
                     self.history.clear();
                     self.drag = DragState::Idle;
                     self.draft = None;
-                    self.scene.elements = file.elements;
+                    self.scene = Scene::from_elements(file.elements);
                 }
                 self.show_grid = file.show_grid;
                 self.canvas_background = file.background;
@@ -544,7 +542,7 @@ impl CanvasPane {
             cx.emit(CanvasEvent::Notice(error.clone()));
             return;
         }
-        if self.scene.elements.is_empty() {
+        if self.scene.elements().is_empty() {
             cx.emit(CanvasEvent::Notice(
                 i18n_canvas::ERR_EXPORT_EMPTY.get().to_owned(),
             ));
@@ -812,7 +810,7 @@ impl CanvasPane {
                 self.opacity_recorded = true;
             }
             let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
-            for el in &mut self.scene.elements {
+            for el in self.scene.elements_mut() {
                 if selected.contains(&el.container_id().unwrap_or(el.id)) {
                     Arc::make_mut(el).style.opacity = snapped;
                 }
@@ -860,7 +858,7 @@ impl CanvasPane {
         }
         self.history.record(&self.scene);
         let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
-        for el in &mut self.scene.elements {
+        for el in self.scene.elements_mut() {
             if selected.contains(&el.id) {
                 f(&mut Arc::make_mut(el).style);
             }
@@ -1052,7 +1050,7 @@ impl CanvasPane {
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selection = self
             .scene
-            .elements
+            .elements()
             .iter()
             .filter(|e| e.container_id().is_none())
             .map(|e| e.id)

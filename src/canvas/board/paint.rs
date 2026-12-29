@@ -197,7 +197,7 @@ impl CanvasPane {
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
 
-        for el in &self.scene.elements {
+        for el in self.scene.elements() {
             if !el.bounds.inflate(40.0, 40.0).intersects(&view_world) {
                 continue;
             }

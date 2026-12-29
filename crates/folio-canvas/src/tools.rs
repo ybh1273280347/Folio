@@ -76,7 +76,7 @@ pub enum DragState {
         moved: bool,
     },
     /// Drawing a shape/line/arrow from `start`; `seed` stays stable across preview frames.
-    Drawing { start: WPoint, seed: u64 },
+    Drawing { start: WPoint, seed: u64, start_binding: Option<crate::scene::EndpointBinding> },
     /// Freehand stroke in progress.
     Freedraw {
         collector: crate::ink::InkCollector,

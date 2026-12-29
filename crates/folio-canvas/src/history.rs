@@ -59,6 +59,7 @@ impl History {
 
     pub fn undo(&mut self, scene: &mut Scene) -> bool {
         if let Some(previous) = self.undo_stack.pop() {
+            scene.drop_indexes();
             self.redo_stack.push(std::mem::replace(scene, previous));
             true
         } else {
@@ -68,6 +69,7 @@ impl History {
 
     pub fn redo(&mut self, scene: &mut Scene) -> bool {
         if let Some(next) = self.redo_stack.pop() {
+            scene.drop_indexes();
             self.undo_stack.push(std::mem::replace(scene, next));
             true
         } else {

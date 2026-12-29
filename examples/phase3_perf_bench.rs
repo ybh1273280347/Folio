@@ -65,7 +65,7 @@ fn main() {
         return;
     }
     if stage.is_empty() || stage == "b" {
-        let mut e = (*scene.elements[0]).clone();
+        let mut e = (*scene.elements()[0]).clone();
         let cache = RenderCache::new();
         let mut camera = Camera::default();
         let mut last = cache.geometry(&e);

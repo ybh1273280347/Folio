@@ -913,37 +913,54 @@ impl Element {
         true
     }
 
+    pub(super) fn hit_bounds(&self, padding: f64) -> WBounds {
+        let b = self.bounds;
+        match self.kind {
+            // The two cubic controls can extend 1/6 of the point span beyond the knots.
+            ElementKind::Line { .. } | ElementKind::Arrow { .. }
+                if self.style.line_type == LineType::Curved =>
+                b.inflate(padding + b.w / 6., padding + b.h / 6.),
+            ElementKind::Ellipse if b.w.min(b.h) > 0. => {
+                let scale = padding / b.w.min(b.h);
+                b.inflate(b.w * scale, b.h * scale)
+            }
+            _ => b.inflate(padding, padding),
+        }
+    }
+
     pub fn hit_test(&self, p: WPoint, tol: f64) -> bool {
-        let stroke_tol = (self.effective_stroke_width() / 2.0).max(2.0) + tol;
+        self.hit_with_padding(p, tol, (self.effective_stroke_width() / 2.).max(2.))
+    }
+
+    pub(super) fn hit_with_padding(&self, p: WPoint, tol: f64, padding: f64) -> bool {
+        let stroke_tol = padding + tol;
+        if !self.hit_bounds(stroke_tol).contains(p) {
+            return false;
+        }
+        let local = p - WPoint::new(self.bounds.x, self.bounds.y);
         match &self.kind {
-            ElementKind::Polygon { .. } => {
-                let abs = self.absolute_points();
-                point_in_polygon(p, &abs) || distance_to_polygon(p, &abs, true) <= stroke_tol
+            ElementKind::Polygon { points, .. } => {
+                point_in_polygon(local, points) || near_path(local, points, true, stroke_tol)
             }
             ElementKind::Rectangle => self.bounds.inflate(tol, tol).contains(p),
             ElementKind::Diamond => {
                 let poly = diamond_polygon(&self.bounds);
                 point_in_polygon(p, &poly)
-                    || distance_to_polygon(p, &poly, true) <= stroke_tol
+                    || near_path(p, &poly, true, stroke_tol)
             }
             ElementKind::Ellipse => {
                 point_near_ellipse(p, &self.bounds, stroke_tol, true)
             }
-            ElementKind::Line { .. } | ElementKind::Arrow { .. } | ElementKind::Freedraw { .. } => {
-                let abs = self.absolute_points();
-                let pts = if self.style.line_type == LineType::Curved
-                    && matches!(
-                        self.kind,
-                        ElementKind::Line { .. } | ElementKind::Arrow { .. }
-                    )
-                    && abs.len() >= 2
-                {
-                    curve_samples(&abs, 16)
-                } else {
-                    abs
-                };
-                distance_to_polygon(p, &pts, false) <= stroke_tol
+            ElementKind::Line { points, .. } | ElementKind::Arrow { points, .. }
+                if self.style.line_type == LineType::Curved && points.len() >= 2 => {
+                let mut prev = points[0];
+                curve_steps(points, 16).any(|next| {
+                    let a = std::mem::replace(&mut prev, next);
+                    segment_distance_sq(local, a, next) <= stroke_tol * stroke_tol
+                })
             }
+            ElementKind::Line { points, .. } | ElementKind::Arrow { points, .. }
+            | ElementKind::Freedraw { points, .. } => near_path(local, points, false, stroke_tol),
             ElementKind::Text { .. }
             | ElementKind::Image { .. }
             | ElementKind::NoteCard { .. }
@@ -1042,8 +1059,8 @@ impl Element {
     }
 }
 
-pub fn diamond_polygon(b: &WBounds) -> Vec<WPoint> {
-    vec![
+pub fn diamond_polygon(b: &WBounds) -> [WPoint; 4] {
+    [
         WPoint::new(b.x + b.w / 2.0, b.y),
         WPoint::new(b.right(), b.y + b.h / 2.0),
         WPoint::new(b.x + b.w / 2.0, b.bottom()),
@@ -1087,14 +1104,29 @@ pub fn point_in_polygon(p: WPoint, poly: &[WPoint]) -> bool {
 }
 
 pub fn point_segment_distance(p: WPoint, a: WPoint, b: WPoint) -> f64 {
+    segment_distance_sq(p, a, b).sqrt()
+}
+
+fn segment_distance_sq(p: WPoint, a: WPoint, b: WPoint) -> f64 {
     let ab = b - a;
     let len_sq = ab.x * ab.x + ab.y * ab.y;
     if len_sq <= f64::EPSILON {
-        return p.distance(a);
+        let d = p - a;
+        return d.x * d.x + d.y * d.y;
     }
     let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len_sq).clamp(0.0, 1.0);
     let proj = a + ab * t;
-    p.distance(proj)
+    let d = p - proj;
+    d.x * d.x + d.y * d.y
+}
+
+fn near_path(p: WPoint, pts: &[WPoint], closed: bool, tol: f64) -> bool {
+    let near = |a, b| segment_distance_sq(p, a, b) <= tol * tol;
+    match pts {
+        [] => false,
+        [a] => near(*a, *a),
+        [a, .., b] => pts.windows(2).any(|s| near(s[0], s[1])) || (closed && near(*a, *b)),
+    }
 }
 
 pub fn distance_to_polygon(p: WPoint, pts: &[WPoint], closed: bool) -> f64 {
@@ -1122,14 +1154,20 @@ pub fn curve_samples(points: &[WPoint], samples_per_seg: usize) -> Vec<WPoint> {
     let last = n - 1;
     let mut out = Vec::with_capacity(last * samples_per_seg + 1);
     out.push(points[0]);
-    for seg in 0..last {
+    out.extend(curve_steps(points, samples_per_seg));
+    out
+}
+
+fn curve_steps(points: &[WPoint], samples_per_seg: usize) -> impl Iterator<Item = WPoint> + '_ {
+    let last = points.len() - 1;
+    (0..last).flat_map(move |seg| {
         let p0 = points[seg.saturating_sub(1)];
         let p1 = points[seg];
         let p2 = points[seg + 1];
         let p3 = points[(seg + 2).min(last)];
         let c1 = WPoint::new(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
         let c2 = WPoint::new(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
-        for k in 1..=samples_per_seg {
+        (1..=samples_per_seg).map(move |k| {
             let t = k as f64 / samples_per_seg as f64;
             let u = 1.0 - t;
             let x = u * u * u * p1.x
@@ -1140,10 +1178,9 @@ pub fn curve_samples(points: &[WPoint], samples_per_seg: usize) -> Vec<WPoint> {
                 + 3.0 * u * u * t * c1.y
                 + 3.0 * u * t * t * c2.y
                 + t * t * t * p2.y;
-            out.push(WPoint::new(x, y));
-        }
-    }
-    out
+            WPoint::new(x, y)
+        })
+    })
 }
 
 #[cfg(test)]

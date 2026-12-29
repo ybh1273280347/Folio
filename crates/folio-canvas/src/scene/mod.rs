@@ -1,6 +1,7 @@
 //! The canvas scene: ordered elements, endpoint bindings, z-order operations, and `.canvas` v2 JSON format.
 
 pub mod element;
+mod spatial;
 
 pub use element::*;
 
@@ -12,14 +13,38 @@ use std::sync::Arc;
 pub const SCENE_TYPE: &str = "folio-canvas";
 pub const SCENE_VERSION: u32 = 2;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Scene {
     /// z-order: later elements are painted on top.
     /// History shares unchanged elements. Only acquire mutable access after matching a write.
-    pub elements: Vec<Arc<Element>>,
+    pub(crate) elements: Vec<Arc<Element>>,
+    grid: std::cell::RefCell<spatial::Grid>,
+}
+
+impl Clone for Scene {
+    fn clone(&self) -> Self {
+        Self::from_elements(self.elements.clone())
+    }
 }
 
 impl Scene {
+    pub fn from_elements(elements: Vec<Arc<Element>>) -> Self {
+        Self { elements, ..Self::default() }
+    }
+
+    pub fn elements(&self) -> &[Arc<Element>] { &self.elements }
+
+    pub fn into_elements(self) -> Vec<Arc<Element>> { self.elements }
+
+    pub fn elements_mut(&mut self) -> &mut [Arc<Element>] {
+        self.drop_indexes();
+        &mut self.elements
+    }
+
+    pub(crate) fn drop_indexes(&mut self) {
+        *self.grid.get_mut() = Default::default();
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -32,6 +57,7 @@ impl Scene {
 
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let idx = self.elements.iter().position(|e| e.id == id)?;
+        *self.grid.get_mut() = Default::default();
         Some(Arc::unwrap_or_clone(self.elements.remove(idx)))
     }
 
@@ -40,10 +66,9 @@ impl Scene {
     }
 
     pub fn get_mut(&mut self, id: ElementId) -> Option<&mut Element> {
-        self.elements
-            .iter_mut()
-            .find(|e| e.id == id)
-            .map(Arc::make_mut)
+        let i = self.elements.iter().position(|e| e.id == id)?;
+        self.grid.get_mut().mark(i);
+        Some(Arc::make_mut(&mut self.elements[i]))
     }
 
     pub fn find_by_id_str(&self, id_str: &str) -> Option<ElementId> {
@@ -59,11 +84,24 @@ impl Scene {
     }
 
     pub fn hit_test(&self, p: WPoint, tol: f64) -> Option<ElementId> {
-        self.elements
-            .iter()
-            .rev()
-            .find(|e| e.hit_test(p, tol))
-            .map(|e| e.id)
+        self.hit_where(p, tol, |_| true)
+    }
+
+    fn hit_where(&self, p: WPoint, tol: f64, accept: impl Fn(&Element) -> bool) -> Option<ElementId> {
+        if self.elements.len() < 32 {
+            return self.elements.iter().rev().find(|e| accept(e) && e.hit_test(p, tol)).map(|e| e.id);
+        }
+        let mut grid = self.grid.borrow_mut();
+        let area = WBounds::new(p.x, p.y, 0., 0.).inflate(2. * tol, 2. * tol);
+        grid.candidates(&self.elements, area).into_iter().rev().find_map(|i| {
+            let e = &self.elements[i];
+            (accept(e) && e.hit_with_padding(p, tol, grid.padding(i))).then_some(e.id)
+        })
+    }
+
+    pub fn in_rect(&self, area: WBounds) -> impl Iterator<Item = &Element> {
+        self.grid.borrow_mut().candidates(&self.elements, area).into_iter()
+            .map(|i| self.elements[i].as_ref()).filter(move |e| area.intersects(&e.bounds))
     }
 
     /// Topmost bindable shape/NoteCard at `p` (within `tol`) for arrow snapping.
@@ -73,11 +111,7 @@ impl Scene {
         tol: f64,
         exclude: Option<ElementId>,
     ) -> Option<ElementId> {
-        self.elements
-            .iter()
-            .rev()
-            .find(|e| Some(e.id) != exclude && e.is_bindable() && e.hit_test(p, tol))
-            .map(|e| e.id)
+        self.hit_where(p, tol, |e| Some(e.id) != exclude && e.is_bindable())
     }
 
     pub fn content_bounds(&self) -> Option<WBounds> {
@@ -119,8 +153,9 @@ impl Scene {
     pub fn translate_selection(&mut self, ids: &[ElementId], dx: f64, dy: f64) {
         let selected: HashSet<_> = ids.iter().copied().collect();
         let mut bounds = HashMap::with_capacity(ids.len());
-        for el in &mut self.elements {
+        for (i, el) in self.elements.iter_mut().enumerate() {
             if selected.contains(&el.container_id().unwrap_or(el.id)) {
+                self.grid.get_mut().mark(i);
                 Arc::make_mut(el).translate(dx, dy);
                 bounds.insert(el.id, el.bounds);
             }
@@ -174,7 +209,7 @@ impl Scene {
         if target_bounds.is_empty() {
             return;
         }
-        for el in &mut self.elements {
+        for (i, el) in self.elements.iter_mut().enumerate() {
             let (start_b, end_b, count) = match &el.kind {
                 ElementKind::Line {
                     points,
@@ -192,6 +227,7 @@ impl Scene {
             if count < 2 {
                 continue;
             }
+            self.grid.get_mut().mark(i);
             if target_bounds.contains_key(&el.id) {
                 Arc::make_mut(el).detach_bindings(|id| !target_bounds.contains_key(&id));
             }
@@ -210,6 +246,7 @@ impl Scene {
     }
 
     pub fn remove_selection(&mut self, deleted_ids: &HashSet<ElementId>) {
+        *self.grid.get_mut() = Default::default();
         self.elements.retain(|el| {
             !deleted_ids.contains(&el.id)
                 && !el
@@ -272,6 +309,7 @@ impl Scene {
             .enumerate()
             .map(|(i, id)| (id, i))
             .collect();
+        *self.grid.get_mut() = Default::default();
         self.elements.sort_by_cached_key(|e| {
             let parent = e.container_id();
             (
@@ -408,6 +446,32 @@ impl SceneFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_queries_follow_layers_edits_and_history() {
+        let mut scene = Scene::from_elements((0..32).map(|i| Arc::new(Element::new(
+            ElementKind::Rectangle, WBounds::new(i as f64 * 128., 600., 80., 80.),
+            ElementStyle::default(),
+        ))).collect());
+        let p = WPoint::new(-130., -5.);
+        let a = scene.add(Element::new(ElementKind::Rectangle,
+            WBounds::new(-20000., -10., 40000., 20.), ElementStyle::default()));
+        let b = scene.add(Element::new(ElementKind::Rectangle,
+            WBounds::new(-140., -10., 30., 20.), ElementStyle::default()));
+        assert_eq!(scene.hit_test(p, 0.), Some(b));
+        scene.send_to_back(&[b]);
+        assert_eq!(scene.hit_test(p, 0.), Some(a));
+        scene.remove(a).unwrap();
+        assert_eq!(scene.hit_test(p, 0.), Some(b));
+        let mut history = crate::History::new();
+        history.record(&scene);
+        scene.translate_selection(&[b], 512., 0.);
+        assert_eq!(scene.hit_test(p, 0.), None);
+        assert!(history.undo(&mut scene));
+        assert_eq!(scene.hit_test(p, 0.), Some(b));
+        assert!(history.redo(&mut scene));
+        assert_eq!(scene.hit_test(WPoint::new(382., -5.), 0.), Some(b));
+    }
 
     #[test]
     fn scene_file_roundtrip_and_bindings_sync() {

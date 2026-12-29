@@ -878,11 +878,9 @@ impl Workspace {
                 if let Ok(disk) = files::read_document(&root, &rel_path)
                     && let Ok(mut doc) = SceneFile::parse(&disk.text)
                 {
-                    let mut scene = Scene {
-                        elements: doc.elements,
-                    };
+                    let mut scene = Scene::from_elements(doc.elements);
                     let changed = scene.relocate_paths(moves, is_folder);
-                    doc.elements = scene.elements;
+                    doc.elements = scene.into_elements();
                     if changed && let Ok(next_text) = doc.to_json_pretty() {
                         match files::save_document(&root, &rel_path, &next_text, &disk.revision) {
                             Ok(Ok(saved)) => {

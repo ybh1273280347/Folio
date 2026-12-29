@@ -386,7 +386,9 @@ impl CanvasPane {
                     world
                 };
                 self.selection.clear();
-                self.drag = DragState::Drawing { start, seed };
+                let start_binding = matches!(effective_tool, ActiveTool::Arrow | ActiveTool::Line)
+                    .then(|| self.find_snap_target(start, None).map(|(_, _, b)| b)).flatten();
+                self.drag = DragState::Drawing { start, seed, start_binding };
                 self.draft = None;
                 cx.notify();
             }
@@ -624,7 +626,8 @@ impl CanvasPane {
                 refresh_cursor(window, CursorStyle::ClosedHand);
                 cx.notify();
             }
-            DragState::Drawing { start, seed } => {
+            DragState::Drawing { start, seed, start_binding } => {
+                let start_binding = *start_binding;
                 let start = *start;
                 let seed = *seed;
                 let tool = self.tool;
@@ -633,7 +636,6 @@ impl CanvasPane {
                     end = constrain_shift(tool, start, end);
                 }
                 let (start_binding, end_binding) = if matches!(tool, ActiveTool::Arrow | ActiveTool::Line) {
-                    let sb = self.find_snap_target(start, None).map(|(_, _, b)| b);
                     let eb = if let Some((tid, snap_pt, b)) = self.find_snap_target(end, None) {
                         end = snap_pt;
                         self.hover_bind_target = Some((tid, snap_pt));
@@ -642,7 +644,7 @@ impl CanvasPane {
                         self.hover_bind_target = None;
                         None
                     };
-                    (sb, eb)
+                    (start_binding, eb)
                 } else {
                     self.hover_bind_target = None;
                     (None, None)
@@ -695,7 +697,7 @@ impl CanvasPane {
                     orig_b.y + orig_b.h * (1.0 - fy),
                 );
                 let mut resized = HashMap::with_capacity(originals.len());
-                for el in &mut self.scene.elements {
+                for el in self.scene.elements_mut() {
                     if let Some(orig) = originals.get(&el.id) {
                         let mut updated = orig.clone();
                         updated.rescale(sx, sy, pivot);
@@ -704,7 +706,7 @@ impl CanvasPane {
                     }
                 }
                 // Re-center bound labels on resized containers.
-                for label in &mut self.scene.elements {
+                for label in self.scene.elements_mut() {
                     if let Some(&cb) = label.container_id().and_then(|id| resized.get(&id))
                     {
                         let align = label.text_align();
@@ -781,8 +783,8 @@ impl CanvasPane {
                 let rect = WBounds::from_corners(*start, *current);
                 let mut sel = base_selection.clone();
                 let base: HashSet<_> = base_selection.iter().copied().collect();
-                sel.extend(self.scene.elements.iter()
-                    .filter(|el| el.container_id().is_none() && rect.intersects(&el.bounds)
+                sel.extend(self.scene.in_rect(rect)
+                    .filter(|el| el.container_id().is_none()
                         && !base.contains(&el.id))
                     .map(|el| el.id));
                 self.selection = sel;
@@ -798,15 +800,17 @@ impl CanvasPane {
                 // Sample along the segment from previous cursor position to avoid skipping thin strokes.
                 let tol = 8.0 / self.camera.zoom;
                 let dist = prev.distance(world);
-                let steps = ((dist / (tol * 0.75).max(1.0)).ceil() as usize).clamp(1, 24);
+                let steps = ((dist / (tol * 0.75).max(1.0)).ceil() as usize).max(1);
                 let unmark = event.modifiers.alt;
+                let mut last_hit = None;
                 for s in 1..=steps {
                     let t = s as f64 / steps as f64;
                     let sample = WPoint::new(
                         prev.x + (world.x - prev.x) * t,
                         prev.y + (world.y - prev.y) * t,
                     );
-                    if let Some(hit) = self.scene.hit_test(sample, tol) {
+                    if let Some(hit) = self.scene.hit_test(sample, tol) && last_hit != Some(hit) {
+                        last_hit = Some(hit);
                         let resolved = self
                             .scene
                             .get(hit)
