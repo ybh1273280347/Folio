@@ -218,70 +218,42 @@ impl PdfView {
             return;
         }
         let wanted: BTreeSet<usize> = match self.effective_outline_mode() {
-            OutlineMode::Thumbnails => {
-                let offset = f32::from(-self.thumbnail_scroll.offset().y).max(0.0);
-                let viewport_h = f32::from(self.thumbnail_scroll.bounds().size.height).max(500.0);
-                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
-                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
-                    .min(self.dims.len());
-                (start..end).collect()
-            }
+            OutlineMode::Thumbnails => thumbnail_range(&self.thumbnail_scroll, self.dims.len()).collect(),
             OutlineMode::Bookmarks => {
-                let bookmarked: Vec<usize> = self
-                    .bookmarks
-                    .iter()
-                    .copied()
-                    .filter(|&page| page < self.dims.len())
-                    .collect();
-                let offset = f32::from(-self.bookmark_scroll.offset().y).max(0.0);
-                let viewport_h = f32::from(self.bookmark_scroll.bounds().size.height).max(500.0);
-                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
-                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
-                    .min(bookmarked.len());
-                bookmarked[start.min(end)..end].iter().copied().collect()
+                let pages: Vec<_> = self.bookmarks.iter().copied().filter(|&p| p < self.dims.len()).collect();
+                pages[thumbnail_range(&self.bookmark_scroll, pages.len())].iter().copied().collect()
             }
             OutlineMode::Directory | OutlineMode::Annotations => return,
         };
-        for (index, image) in self.thumbnails.iter_mut().enumerate() {
-            if !wanted.contains(&index) {
-                if let Some(image) = image.take() {
-                    self.pending_drops.push(image);
-                }
-            }
+        for (_, image) in self.thumbnails.extract_if(|index, _| !wanted.contains(index)) {
+            self.pending_drops.push(image);
         }
-        let pdf = self
-            .pdf
-            .as_ref()
-            .expect("loaded PDF has a document")
-            .clone();
+        let Some(index) = wanted.into_iter().find(|idx| !self.thumbnails.contains_key(idx)) else {
+            return;
+        };
+        let worker = self.thumbnail_worker.get_or_insert_with(|| {
+            raster::Worker::new(self.pdf.clone().expect("loaded PDF"))
+        });
+        if worker.page.is_some() {
+            return;
+        }
         let generation = self.document_generation;
-        for index in wanted {
-            if self.thumbnails[index].is_some() || self.thumbnail_loading[index] {
-                continue;
-            }
-            self.thumbnail_loading[index] = true;
-            let pdf = pdf.clone();
-            let scale = THUMB_WIDTH / self.dims[index].0.max(1.0);
-            cx.spawn(async move |this, cx| {
-                let thumbnail = cx
-                    .background_executor()
-                    .spawn(async move { render_page(&pdf, index, scale) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.document_generation != generation {
-                        return;
-                    }
-                    this.thumbnail_loading[index] = false;
-                    match thumbnail {
-                        Ok(image) if this.thumbnails_visible() => this.thumbnails[index] = Some(image),
-                        Ok(_) => {}
-                        Err(error) => log::error!("PDF thumbnail: {error}"),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        let job = worker.render(index, THUMB_WIDTH / self.dims[index].0.max(1.0));
+        cx.spawn(async move |this, cx| {
+            let thumbnail = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.document_generation != generation {
+                    return;
+                }
+                this.thumbnail_worker.as_mut().unwrap().page = None;
+                match thumbnail {
+                    Ok(image) if this.thumbnails_visible() => { this.thumbnails.insert(index, image); }
+                    Ok(_) => {}
+                    Err(error) => log::error!("PDF thumbnail: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn render_thumbnail_card(
@@ -298,7 +270,7 @@ impl PdfView {
         let scale = (max_w / width.max(1.0)).min(max_h / height.max(1.0));
         let thumb_w = width * scale;
         let thumb_h = height * scale;
-        let page = self.thumbnails[index].clone();
+        let page = self.thumbnails.get(&index).cloned();
         let is_current = index == current;
         let is_bookmarked = self.bookmarks.contains(&index);
         let group_name = SharedString::from(format!("{id_prefix}-group-{index}"));

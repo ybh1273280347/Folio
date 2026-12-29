@@ -46,7 +46,7 @@ pub fn outline(doc: &Pdf, page_index: &HashMap<ObjRef, usize>) -> Vec<OutlineIte
 
     let mut named = HashMap::new();
     if let Some(root) = catalog.get::<Dict>("Names").and_then(|n| n.get::<Dict>("Dests")) {
-        collect_destinations(&root, page_index, &mut named, 0, &mut HashSet::new());
+        collect_destinations(doc, &root, page_index, &mut named, 0, &mut HashSet::new());
     }
     let mut out = Vec::new();
     let mut visited = HashSet::new();
@@ -122,6 +122,7 @@ fn resolve_destination(dest: &Object, page_index: &HashMap<ObjRef, usize>) -> Op
 }
 
 fn collect_destinations(
+    doc: &Pdf,
     node: &Dict,
     page_index: &HashMap<ObjRef, usize>,
     named: &mut HashMap<String, usize>,
@@ -145,12 +146,14 @@ fn collect_destinations(
         }
     }
     if let Some(kids) = node.get::<Array>("Kids") {
-        for (raw, child) in kids.raw_iter().zip(kids.iter::<Object>()) {
-            if let MaybeRef::Ref(id) = raw && !visited.insert(id) {
-                continue;
-            }
-            if let Object::Dict(child) = child {
-                collect_destinations(&child, page_index, named, depth + 1, visited);
+        for kid in kids.raw_iter() {
+            let child = match kid {
+                MaybeRef::Ref(id) if visited.insert(id) => doc.xref().get::<Dict>(id.into()),
+                MaybeRef::NotRef(Object::Dict(child)) => Some(child),
+                _ => None,
+            };
+            if let Some(child) = child {
+                collect_destinations(doc, &child, page_index, named, depth + 1, visited);
             }
         }
     }

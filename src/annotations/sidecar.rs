@@ -127,6 +127,26 @@ pub fn try_load_annotations(target_file: &Path) -> io::Result<Vec<AnnotationItem
     Ok(all.into_iter().filter(|item| item.file == fname).collect())
 }
 
+pub(crate) fn edit_pdf_marks(
+    target_file: &Path,
+    edit: impl FnOnce(&mut Vec<AnnotationItem>) -> Result<(), super::Failure>,
+) -> Result<Vec<AnnotationItem>, super::Failure> {
+    let store = annotations_store_path(target_file);
+    let name = target_file.file_name().expect("PDF filename").to_string_lossy();
+    let all: Vec<AnnotationItem> = read_json(&store)?;
+    let (mut items, mut others): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|item| item.file == name);
+    edit(&mut items)?;
+    items.retain(|item| !item.color.is_empty() || item.has_note());
+    for item in &mut items {
+        item.file = name.to_string();
+    }
+    let split = others.len();
+    others.append(&mut items);
+    write_json(&store, &others)?;
+    Ok(others.split_off(split))
+}
+
 pub fn save_annotations(target_file: &Path, items: &[AnnotationItem]) -> io::Result<()> {
     let store = annotations_store_path(target_file);
     let fname = target_file

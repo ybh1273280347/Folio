@@ -332,7 +332,7 @@ impl PdfView {
             });
         let y = rect.map_or(page_top, |rect| {
             let height = display_height(self.dims[page], pw);
-            (page_top.max(PAGE_PAD_Y) + rect.y * height - 48.0).max(0.0)
+            (page_top.max(PAGE_PAD_Y) + rect.y * height - 48.0).max((page_top - PAGE_PAD_Y).max(0.0))
         });
         self.scroll.set_offset(point(px(0.0), px(-y)));
         // Flash, then clear after a beat (unless a newer reveal supersedes this one).
@@ -411,7 +411,7 @@ impl PdfView {
                     let mut extractor = folio_pdf::TextExtractor::new(&doc);
                     pages.into_iter().map(|(page, text)| {
                         let text = text.unwrap_or_else(|| {
-                            extractor.extract(page).unwrap().into_search_text().into()
+                            extractor.search_text(page).unwrap().into()
                         });
                         let count = text.matches(&*needle).count();
                         (page, text, count)
@@ -465,7 +465,7 @@ impl PdfView {
             && self.matches.ends[page] > self.matches.start(page)
             && let Some(TextSlot::Ready(text)) = self.page_text.get(&page)
         {
-            self.matches.rects.entry(page).or_insert_with(|| text.find_matches(self.search_query.trim()));
+            self.matches.rects.entry(page).or_insert_with(|| Arc::new(text.find_matches(self.search_query.trim())));
         }
     }
 

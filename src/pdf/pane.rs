@@ -57,6 +57,8 @@ pub struct PdfPane {
     annotation_list_scroll: ScrollHandle,
     drawer_heights: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u64, f32>>>,
     drawer_comments: std::collections::HashMap<u64, SharedString>,
+    drawer_style: Option<gpui_kit::base::text::TextViewStyle>,
+    drag_row: Option<u64>,
     annotation_comment_input: Entity<TextareaState>,
     drawer_comment_input: Entity<TextareaState>,
     pending_jump_page: Option<usize>,
@@ -312,6 +314,10 @@ impl PdfPane {
                 }
             },
         );
+        let theme_sub = cx.observe_global::<gpui_kit::base::Theme>(|this, cx| {
+            this.drawer_style = None;
+            this.sync_annotations_sidebar(cx);
+        });
         let mut this = Self {
             path,
             view: None,
@@ -331,6 +337,8 @@ impl PdfPane {
             annotation_list_scroll: ScrollHandle::new(),
             drawer_heights: Default::default(),
             drawer_comments: Default::default(),
+            drawer_style: None,
+            drag_row: None,
             annotation_comment_input,
             drawer_comment_input,
             pending_jump_page: None,
@@ -339,7 +347,7 @@ impl PdfPane {
             ocr: None,
             _math: math,
             md_extensions,
-            _subscriptions: vec![sub, drawer_sub, math_sub],
+            _subscriptions: vec![sub, drawer_sub, math_sub, theme_sub],
         };
         this.mount_view(window, cx);
         this
@@ -763,6 +771,8 @@ impl PdfPane {
         };
         let comment = self.annotation_comment_input.read(cx).value().trim().to_string();
         let draft = self.new_note.clone().filter(|_| id == 0);
+        // Publish the saved marks with the inline selection already dismissed.
+        let selected = self.selected_annotation_id.take();
         if self.save_marks(move |items| {
             if let Some(mut draft) = draft {
                 draft.is_note = true;
@@ -784,6 +794,8 @@ impl PdfPane {
             Ok(())
         }, cx) {
             self.close_inline_mark(cx);
+        } else {
+            self.selected_annotation_id = selected;
         }
     }
 
@@ -796,7 +808,6 @@ impl PdfPane {
             Ok(())
         }, cx) {
             self.editing_drawer_annotation_id = None;
-            self.sync_annotations_sidebar(cx);
         }
     }
 
@@ -806,13 +817,7 @@ impl PdfPane {
         edit: impl FnOnce(&mut Vec<AnnotationItem>) -> Result<(), annotations::Failure>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let result = (|| -> Result<_, annotations::Failure> {
-            let mut items = annotations::try_load_annotations(&self.path)?;
-            edit(&mut items)?;
-            items.retain(|item| !item.color.is_empty() || item.has_note());
-            annotations::save_annotations(&self.path, &items)?;
-            Ok(items)
-        })();
+        let result = annotations::edit_pdf_marks(&self.path, edit);
         match result {
             Ok(items) => {
                 self.annotations = items;
@@ -864,7 +869,6 @@ impl PdfPane {
         if self.editing_drawer_annotation_id == Some(id) {
             self.editing_drawer_annotation_id = None;
         }
-        self.sync_highlights(cx);
         cx.notify();
     }
 
@@ -981,8 +985,9 @@ impl PdfPane {
     fn close_inline_mark(&mut self, cx: &mut Context<Self>) {
         self.active_annotation = None;
         self.new_note = None;
-        self.selected_annotation_id = None;
-        self.sync_highlights(cx);
+        if self.selected_annotation_id.take().is_some() {
+            self.sync_highlights(cx);
+        }
         cx.notify();
     }
 
@@ -1288,7 +1293,7 @@ impl PdfPane {
 
     fn render_annotations_sidebar_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
-        let style = annotations::ui::annotation_markdown_style(cx);
+        let style = self.drawer_style.get_or_insert_with(|| annotations::ui::annotation_markdown_style(cx)).clone();
         let scroll = self.annotation_list_scroll.clone();
         let rendered = (scroll.offset(), scroll.bounds().size);
         let top = f32::from(-rendered.0.y);
@@ -1392,7 +1397,11 @@ impl PdfPane {
                         }
                     }, |_, _, _, _| {}).absolute().inset_0())
                     .group(row_group.clone())
-                    .when(!is_editing, |row| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        this.drag_row = Some(id);
+                        this.sync_annotations_sidebar(cx);
+                    }))
+                    .when(!is_editing && self.drag_row == Some(id), |row| {
                         row.on_drag(self.canvas_excerpt_drag(item), |drag, _, _, cx| {
                             cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
                         })

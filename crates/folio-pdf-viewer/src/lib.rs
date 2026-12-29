@@ -411,7 +411,7 @@ enum TextSlot {
 struct SearchResults {
     // Cumulative end offsets in document order. No per-hit allocation off screen.
     ends: Vec<usize>,
-    rects: std::collections::HashMap<usize, Vec<Vec<NormRect>>>,
+    rects: std::collections::HashMap<usize, Arc<Vec<Vec<NormRect>>>>,
     pending_jump: Option<usize>,
 }
 
@@ -581,11 +581,11 @@ pub struct PdfView {
     text_lru: std::collections::VecDeque<usize>,
     /// Per-page render state; only pages near the viewport hold a bitmap.
     pages: Vec<Slot>,
-    /// One page job per view, including jobs for a previous viewport or document.
-    page_rendering: bool,
+    workers: Vec<raster::Worker>,
+    resident_pages: std::ops::Range<usize>,
     /// Low-resolution page previews are generated only for visible thumbnail rows.
-    thumbnails: Vec<Option<Arc<RenderImage>>>,
-    thumbnail_loading: Vec<bool>,
+    thumbnails: std::collections::HashMap<usize, Arc<RenderImage>>,
+    thumbnail_worker: Option<raster::Worker>,
     thumbnail_scroll: ScrollHandle,
     thumbnail_scrollbar_drag: Option<f32>,
     /// Bookmarked 0-based page indices, persisted by the host.
@@ -778,9 +778,10 @@ impl PdfView {
             mounted: 0..0,
             text_lru: Default::default(),
             pages: Vec::new(),
-            page_rendering: false,
-            thumbnails: Vec::new(),
-            thumbnail_loading: Vec::new(),
+            workers: Vec::new(),
+            resident_pages: 0..0,
+            thumbnails: Default::default(),
+            thumbnail_worker: None,
             thumbnail_scroll: ScrollHandle::new(),
             thumbnail_scrollbar_drag: None,
             bookmarks: BTreeSet::new(),
@@ -892,6 +893,7 @@ impl PdfView {
         self.document_generation = self.document_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
+        self.workers.clear();
         self.dims = prepared.dims;
         self.page_tops = PageTops::new(&self.dims, self.page_width());
         self.contours.clear();
@@ -906,9 +908,8 @@ impl PdfView {
         }
         self.links = prepared.links;
         self.pending_drops
-            .extend(std::mem::take(&mut self.thumbnails).into_iter().flatten());
-        self.thumbnails = vec![None; n];
-        self.thumbnail_loading = vec![false; n];
+            .extend(self.thumbnails.drain().map(|(_, image)| image));
+        self.thumbnail_worker = None;
         // Page slots: on the initial load, empty ones (the next render's
         // `ensure_window` rasterizes the visible window). On a replace_bytes
         // reload, KEEP the old bitmaps and bump the generation instead — the
@@ -916,6 +917,7 @@ impl PdfView {
         // no-blanking swap zoom and quality changes use (blanking every slot
         // flashed the whole viewer black on each form-field write).
         if self.pages.len() != n {
+            self.resident_pages = 0..0;
             for slot in std::mem::replace(&mut self.pages, vec![Slot::default(); n]) {
                 if let Some(arc) = slot.image {
                     self.pending_drops.push(arc);
@@ -1032,6 +1034,10 @@ impl PdfView {
     }
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.document_generation = self.document_generation.wrapping_add(1);
+        self.search_task = None;
+        self.workers.clear();
+        self.resident_pages = 0..0;
         for arc in std::mem::take(&mut self.pending_drops) {
             cx.drop_image(arc, Some(window));
         }
@@ -1040,7 +1046,8 @@ impl PdfView {
                 cx.drop_image(arc, Some(window));
             }
         }
-        for thumbnail in std::mem::take(&mut self.thumbnails).into_iter().flatten() {
+        self.thumbnail_worker = None;
+        for (_, thumbnail) in self.thumbnails.drain() {
             cx.drop_image(thumbnail, Some(window));
         }
     }
@@ -1157,8 +1164,8 @@ impl PdfView {
             return;
         }
         let i = index.min(self.dims.len() - 1);
-        // ScrollHandle uses laid-out child bounds, avoiding page-height rounding drift
-        // on long PDFs and keeping outline, link, thumbnail, and page-number jumps aligned.
+        // The destination may not be mounted. Match ScrollStrategy::Top in
+        // content coordinates, retaining the outer padding on the first page.
         if self.spread.is_some() {
             let next = i.min(self.dims.len() - 2);
             self.turn = None;
@@ -1166,7 +1173,8 @@ impl PdfView {
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.apply_fit(next, cx);
         } else {
-            self.scroll.set_offset(point(self.scroll.offset().x, px(PAGE_PAD_Y - self.page_tops.0[i])));
+            let top = if i == 0 { 0. } else { self.page_tops.0[i] };
+            self.scroll.set_offset(point(px(0.), px(-top)));
         }
         cx.notify();
     }
@@ -1611,13 +1619,14 @@ impl PdfView {
         )
     }
 
-    /// The topmost visible page index for the current scroll position.
+    /// Ignore the sliver above the reading inset after a fit or annotation jump.
+    /// The raster window still covers the entire viewport, including this edge.
     fn current_page_index(&self) -> usize {
         if let Some(left) = self.spread {
             return left;
         }
         let scroll_y = f32::from(-self.scroll.offset().y);
-        self.page_tops.current(scroll_y)
+        self.page_tops.current(scroll_y + PAGE_PAD_Y)
     }
 
     fn raster_window(&self) -> (usize, usize) {
@@ -1675,57 +1684,59 @@ impl PdfView {
         // has no bitmap or a stale-generation one; it keeps showing the old bitmap
         // meanwhile. An off-window page drops its bitmap.
         let focus_page = self.current_page_index();
-        let mut to_render: Option<usize> = None;
-        for (i, slot) in self.pages.iter_mut().enumerate() {
-            if (start..=end).contains(&i) {
-                if !self.page_rendering
-                    && slot.failed_gen != Some(generation)
-                    && (slot.image.is_none() || slot.image_gen != generation)
-                    && to_render.is_none_or(|other| i.abs_diff(focus_page) < other.abs_diff(focus_page))
-                {
-                    to_render = Some(i);
-                }
-            } else if let Some(arc) = slot.image.take() {
+        for i in self.resident_pages.clone() {
+            if !(start..=end).contains(&i) && let Some(arc) = self.pages[i].image.take() {
                 cx.drop_image(arc, Some(window));
             }
         }
-        let Some(i) = to_render else {
-            return;
-        };
-        self.page_rendering = true;
-        let pdf = self.pdf.clone().expect("loaded PDF");
-        let scale = render_scale(page_width, scale_factor, 1.0, self.dims[i].0);
-        cx.spawn(async move |this, cx| {
-            let page = cx
-                .background_executor()
-                .spawn(async move { render_page(&pdf, i, scale) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.page_rendering = false;
-                cx.notify();
-                if this.generation != generation {
-                    return;
-                }
-                let (s, e) = this.raster_window();
-                let Some(slot) = this.pages.get_mut(i) else {
-                    return; // The view released its page slots.
-                };
-                match page {
-                    Ok(img) if (s..=e).contains(&i) => {
-                        if let Some(old) = slot.image.replace(img) {
-                            this.pending_drops.push(old);
+        self.resident_pages = start..end + 1;
+        let document = self.document_generation;
+        for worker in 0..2 {
+            if self.workers.get(worker).is_some_and(|w| w.page.is_some()) {
+                continue;
+            }
+            let Some(i) = (start..=end).filter(|&i| {
+                let slot = &self.pages[i];
+                slot.failed_gen != Some(generation)
+                    && (slot.image.is_none() || slot.image_gen != generation)
+                    && !self.workers.iter().any(|w| w.page == Some(i))
+            }).min_by_key(|&i| i.abs_diff(focus_page)) else {
+                break;
+            };
+            if worker == self.workers.len() {
+                self.workers.push(raster::Worker::new(self.pdf.clone().expect("loaded PDF")));
+            }
+            let scale = render_scale(page_width, scale_factor, 1.0, self.dims[i].0);
+            let job = self.workers[worker].render(i, scale);
+            cx.spawn(async move |this, cx| {
+                let page = job.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.document_generation != document {
+                        return;
+                    }
+                    this.workers[worker].page = None;
+                    cx.notify();
+                    if this.generation != generation {
+                        return;
+                    }
+                    let (s, e) = this.raster_window();
+                    let slot = &mut this.pages[i];
+                    match page {
+                        Ok(img) if (s..=e).contains(&i) => {
+                            if let Some(old) = slot.image.replace(img) {
+                                this.pending_drops.push(old);
+                            }
+                            slot.image_gen = generation;
                         }
-                        slot.image_gen = generation;
+                        Ok(_) => {}
+                        Err(error) => {
+                            log::error!("PDF page {i}: {error}");
+                            slot.failed_gen = Some(generation);
+                        }
                     }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log::error!("PDF page {i}: {error}");
-                        slot.failed_gen = Some(generation);
-                    }
-                }
-            });
-        })
-        .detach();
+                });
+            }).detach();
+        }
     }
 
     /// Compact Lucide icon button matching Folio's toolbar controls.

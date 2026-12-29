@@ -34,7 +34,7 @@ impl Render for PdfView {
         if self.thumbnails_visible() {
             self.ensure_thumbnails(cx);
         } else if !outline_rendered {
-            for thumbnail in self.thumbnails.iter_mut().filter_map(Option::take) {
+            for (_, thumbnail) in self.thumbnails.drain() {
                 self.pending_drops.push(thumbnail);
             }
         }
@@ -354,7 +354,10 @@ impl Render for PdfView {
                 {
                     let is_box = sel_state.is_box;
                     let box_rect = norm_rect_between(sel_state.start_pt, sel_state.end_pt);
-                    let resolved = self.resolve_selection(sel_state, page_width, disp_h);
+                    let live = is_dragging && !is_box;
+                    let resolved = if live { None } else {
+                        self.resolve_selection(sel_state, page_width, disp_h)
+                    };
                     let has_text = resolved
                         .as_ref()
                         .is_some_and(|(selected, _)| !selected.quote.trim().is_empty());
@@ -393,14 +396,18 @@ impl Render for PdfView {
                                     .bg(hsla(0.58, 0.9, 0.55, 0.32)),
                             );
                         }
-                    } else if !rects.is_empty() {
-                        let contours = Arc::new(build_highlight_silhouette(
+                    } else if live || !rects.is_empty() {
+                        let contours = Arc::new(if live {
+                            page_text_ready.zip(sel_state.run_range).map_or_else(Vec::new, |(pt, (a, b))| {
+                                pt.drag_contours(a, b, page_width, disp_h)
+                            })
+                        } else { build_highlight_silhouette(
                             &rects,
                             page_width,
                             disp_h,
                             page_line_em_px,
                             &obstacles,
-                        ));
+                        ) });
                         let sel_fill = hsla(0.58, 0.9, 0.55, 0.32);
                         slot = slot.child(
                             canvas(
@@ -767,24 +774,23 @@ impl Render for PdfView {
                     }
                 }
                 // Find-in-PDF: box every match on this page; emphasize the focused one.
-                for (local, rects) in self.matches.rects.get(&i).into_iter().flatten().enumerate() {
-                    let mi = self.matches.start(i) + local;
-                    let current = self.current_match == Some(mi);
-                    let fill = hsla(0.09, 0.95, 0.5, if current { 0.55 } else { 0.3 });
-                    for r in rects {
-                        let mut b = div()
-                            .absolute()
-                            .left(px(r.x * page_width))
-                            .top(px(r.y * disp_h))
-                            .w(px(r.w * page_width))
-                            .h(px(r.h * disp_h))
-                            .rounded(px(1.0))
-                            .bg(fill);
-                        if current {
-                            b = b.border_1().border_color(hsla(0.09, 0.95, 0.4, 0.95));
+                if let Some(hits) = self.matches.rects.get(&i).cloned() {
+                    let start = self.matches.start(i);
+                    let focused = self.current_match;
+                    slot = slot.child(canvas(|_, _, _| {}, move |bounds, (), window, _| {
+                        for (local, rects) in hits.iter().enumerate() {
+                            let current = focused == Some(start + local);
+                            let fill = hsla(0.09, 0.95, 0.5, if current { 0.55 } else { 0.3 });
+                            for r in rects {
+                                window.paint_quad(gpui::quad(
+                                    Bounds::new(bounds.origin + point(px(r.x * page_width), px(r.y * disp_h)),
+                                        size(px(r.w * page_width), px(r.h * disp_h))),
+                                    px(1.), fill, px(if current { 1. } else { 0. }),
+                                    hsla(0.09, 0.95, 0.4, 0.95), gpui::BorderStyle::Solid,
+                                ));
+                            }
                         }
-                        slot = slot.child(b);
-                    }
+                    }).absolute().inset_0());
                 }
                 // SyncTeX forward-search highlight pulse (supports multi-line wrapped boxes).
                 if let Some((sync_page, rects)) = self.synctex_highlight.as_ref()
@@ -1273,6 +1279,7 @@ impl Render for PdfView {
                         return;
                     };
                     if let Some(n) = this.point_to_page_clamped(ev.position, drag.page) {
+                        let previous = drag.focus_run;
                         drag.current_pt = n;
                         drag.current_screen = ev.position;
                         if !this.box_drag
@@ -1294,7 +1301,9 @@ impl Render for PdfView {
                             }
                         }
                         this.sel_drag = Some(drag);
-                        cx.notify();
+                        if this.box_drag || previous != drag.focus_run {
+                            cx.notify();
+                        }
                     }
                 }
             }))

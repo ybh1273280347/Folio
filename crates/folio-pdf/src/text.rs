@@ -18,7 +18,7 @@ use hayro::hayro_interpret::{
 use kurbo::{BezPath, Point, Rect, Shape};
 
 use super::Document;
-use super::layout::{PageLayout, RawRun, build_page_layout, overlap_1d};
+use super::layout::{ObstacleGrid, PageLayout, RawRun, build_page_layout, overlap_1d};
 use super::silhouette::{HighlightBoxInput, expand_rects_to_vector_ink, group_highlight_rects};
 
 /// A rectangle in normalized page coordinates: each component is a fraction (0..1) of
@@ -73,6 +73,7 @@ pub struct DragCaret {
 /// and every compact vector path (stretched math brackets, radicals, fraction bars)
 /// in one non-rasterizing interpret pass.
 struct Collector<'b> {
+    search_only: bool,
     bounds: &'b mut HashMap<u128, Rect>,
     runs: Vec<RawRun>,
     vector_ink: Vec<NormRect>,
@@ -84,7 +85,7 @@ struct Collector<'b> {
 
 impl<'a> Device<'a> for Collector<'_> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _draw_mode: &DrawMode) {
-        if self.page_w <= 0.0 || self.page_h <= 0.0 {
+        if self.search_only || self.page_w <= 0.0 || self.page_h <= 0.0 {
             return;
         }
         let pb = path.bounding_box();
@@ -225,33 +226,43 @@ impl<'a> TextExtractor<'a> {
     }
 
     pub fn extract(&mut self, index: usize) -> Option<PageText> {
-    let doc = self.doc;
-    let page = doc.pages().get(index)?;
-    let (page_w, page_h) = page.render_dimensions();
-    let initial = page.initial_transform(true).to_kurbo();
-    let mut ctx = Context::new(
-        initial,
-        Rect::new(0.0, 0.0, page_w as f64, page_h as f64),
-        &self.cache,
-        page.xref(),
-        InterpreterSettings::default(),
-    );
-    let mut collector = Collector {
-        bounds: &mut self.bounds,
-        runs: Vec::new(),
-        vector_ink: Vec::new(),
-        pending_space: false,
-        has_explicit_spaces: false,
-        page_w,
-        page_h,
-    };
-    interpret_page(page, &mut ctx, &mut collector);
-    Some(PageText::from_raw(
-        collector.runs,
-        collector.vector_ink,
-        collector.has_explicit_spaces,
-        (page_w, page_h),
-    ))
+        self.collect(index, false)
+    }
+
+    /// Preserve layout order and dehyphenation but skip vector paths and byte owners.
+    pub fn search_text(&mut self, index: usize) -> Option<String> {
+        self.collect(index, true).map(|page| page.letters)
+    }
+
+    fn collect(&mut self, index: usize, search_only: bool) -> Option<PageText> {
+        let page = self.doc.pages().get(index)?;
+        let (page_w, page_h) = page.render_dimensions();
+        let initial = page.initial_transform(true).to_kurbo();
+        let mut ctx = Context::new(
+            initial,
+            Rect::new(0.0, 0.0, page_w as f64, page_h as f64),
+            &self.cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut collector = Collector {
+            bounds: &mut self.bounds,
+            search_only,
+            runs: Vec::new(),
+            vector_ink: Vec::new(),
+            pending_space: false,
+            has_explicit_spaces: false,
+            page_w,
+            page_h,
+        };
+        interpret_page(page, &mut ctx, &mut collector);
+        Some(PageText::from_raw(
+            collector.runs,
+            collector.vector_ink,
+            collector.has_explicit_spaces,
+            (page_w, page_h),
+            search_only,
+        ))
     }
 }
 
@@ -528,6 +539,7 @@ impl PageText {
         vector_ink: Vec<NormRect>,
         has_explicit_spaces: bool,
         page_dims: (f32, f32),
+        search_only: bool,
     ) -> Self {
         let layout = build_page_layout(raw_runs, vector_ink, has_explicit_spaces);
 
@@ -557,8 +569,8 @@ impl PageText {
                 for lc in ch.to_lowercase() {
                     let before = letters.len();
                     letters.push(lc);
-                    for _ in before..letters.len() {
-                        owner.push(ri);
+                    if !search_only {
+                        owner.extend(std::iter::repeat_n(ri, letters.len() - before));
                     }
                 }
             }
@@ -621,11 +633,6 @@ impl PageText {
             .filter(|c| !c.is_whitespace() && *c != '\u{00AD}')
             .flat_map(|c| c.to_lowercase())
             .collect()
-    }
-
-    /// Retain only normalized text for off-screen search pages.
-    pub fn into_search_text(self) -> String {
-        self.letters
     }
 
     /// Clean human-readable reconstruction of the entire page text in visual reading order.
@@ -785,14 +792,13 @@ impl PageText {
         page_w: f32,
         page_h: f32,
         expand_ink: bool,
-    ) -> (Vec<NormRect>, Vec<NormRect>) {
+    ) -> (Vec<NormRect>, Vec<NormRect>, ObstacleGrid) {
         if run_ids.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), ObstacleGrid::new(&[], 1.));
         }
 
         let mut horizontal: Vec<HighlightBoxInput> = Vec::new();
         let mut vertical: Vec<HighlightBoxInput> = Vec::new();
-        let mut selected_set: HashSet<usize> = HashSet::with_capacity(run_ids.len());
 
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -801,7 +807,6 @@ impl PageText {
 
         for &ri in run_ids {
             let run = &self.layout.runs[ri];
-            selected_set.insert(ri);
             let r = run.rect;
             min_x = min_x.min(r.x);
             min_y = min_y.min(r.y);
@@ -822,14 +827,15 @@ impl PageText {
             }
         }
 
-        if horizontal.is_empty() && vertical.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-
         let pad = (self.layout.median_em * 2.0).max(0.018);
         let mut obstacles: Vec<NormRect> = Vec::new();
-        for run in &self.layout.runs {
-            if selected_set.contains(&run.run_index) || run.is_background {
+        let mut nearby: Vec<_> = self.layout.run_bands.between(min_y - pad, max_y + pad).collect();
+        nearby.sort_unstable();
+        nearby.dedup();
+        for idx in nearby {
+            let run = &self.layout.runs[idx];
+            if run.is_background || (idx >= run_ids[0] && idx <= run_ids[run_ids.len()-1]
+                && (expand_ink || run_ids.binary_search(&idx).is_ok())) {
                 continue;
             }
             let r = run.rect;
@@ -844,14 +850,15 @@ impl PageText {
         }
 
         let ref_em_px = (self.layout.median_em > 0.0).then_some(self.layout.median_em * page_h);
+        let grid = ObstacleGrid::pixels(&obstacles, page_w, page_h, (pad * page_h).max(8.));
         let mut grouped =
-            group_highlight_rects(&horizontal, page_w, page_h, &obstacles, false, ref_em_px);
+            group_highlight_rects(&horizontal, page_w, page_h, &grid, false, ref_em_px);
         if !vertical.is_empty() {
             grouped.extend(group_highlight_rects(
                 &vertical,
                 page_w,
                 page_h,
-                &obstacles,
+                &grid,
                 true,
                 ref_em_px,
             ));
@@ -860,14 +867,15 @@ impl PageText {
             grouped = expand_rects_to_vector_ink(
                 grouped,
                 &self.layout.vector_ink,
+                &self.layout.ink_bands,
                 page_w,
                 page_h,
                 self.layout.median_em,
-                &obstacles,
+                &grid,
             );
         }
 
-        (grouped, obstacles)
+        (grouped, obstacles, grid)
     }
 
     /// Collect nearby unselected foreground run boxes around an existing highlight's rects
@@ -940,7 +948,7 @@ impl PageText {
         let end = start + key.len();
         let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
         run_ids.dedup();
-        let (rects, _) =
+        let (rects, _, _) =
             self.compute_geometry_for_ids(&run_ids, self.page_dims.0, self.page_dims.1, false);
         rects
     }
@@ -1009,6 +1017,13 @@ impl PageText {
             .collect()
     }
 
+    /// Paint a live text drag without reconstructing a quote or counting earlier occurrences.
+    pub fn drag_contours(&self, anchor: usize, focus: usize, w: f32, h: f32) -> Vec<super::SilhouetteContour> {
+        let ids = self.range_run_ids(anchor.min(focus), anchor.max(focus));
+        let (rects, _, grid) = self.compute_geometry_for_ids(&ids, w, h, true);
+        super::silhouette::silhouette_with_grid(&rects, w, h, Some(self.median_em() * h), &grid)
+    }
+
     /// Resolve a sticky run-index range (`anchor_run..=focus_run`) into a [`Selection`]
     /// plus nearby unselected `obstacles` for single-contour silhouette painting.
     pub fn select_range_with_obstacles(
@@ -1033,7 +1048,7 @@ impl PageText {
             return None;
         }
         let occurrence = self.occurrence_at(ids[0], &quote);
-        let (rects, obstacles) =
+        let (rects, obstacles, _) =
             self.compute_geometry_for_ids(&ids, page_w.max(1.0), page_h.max(1.0), true);
         if rects.is_empty() {
             return None;
@@ -1122,7 +1137,7 @@ impl PageText {
             return None;
         }
         let occurrence = self.occurrence_at(ids[0], &quote);
-        let (rects, _) =
+        let (rects, _, _) =
             self.compute_geometry_for_ids(&ids, self.page_dims.0, self.page_dims.1, false);
         if rects.is_empty() {
             return None;
@@ -1207,7 +1222,7 @@ impl PageText {
                 continue;
             }
             let occurrence = self.occurrence_at(seg[0], &quote);
-            let (rects, _) =
+            let (rects, _, _) =
                 self.compute_geometry_for_ids(&seg, self.page_dims.0, self.page_dims.1, false);
             if !rects.is_empty() {
                 remaining.push(Selection {
@@ -1245,7 +1260,7 @@ mod tests {
         vector_ink: Vec<NormRect>,
         has_explicit_spaces: bool,
     ) -> PageText {
-        PageText::from_raw(runs, vector_ink, has_explicit_spaces, (612.0, 792.0))
+        PageText::from_raw(runs, vector_ink, has_explicit_spaces, (612.0, 792.0), false)
     }
 
     // "Hello World" on one line, then "second" on a tightly spaced next line (same paragraph).

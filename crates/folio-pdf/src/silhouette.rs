@@ -25,7 +25,7 @@ pub(crate) fn group_highlight_rects(
     selected: &[HighlightBoxInput],
     page_w: f32,
     page_h: f32,
-    unselected: &[NormRect],
+    obstacle_grid: &ObstacleGrid,
     vertical: bool,
     reference_em_px: Option<f32>,
 ) -> Vec<NormRect> {
@@ -44,13 +44,22 @@ pub(crate) fn group_highlight_rects(
                 block_id: b.block_id,
             })
             .collect();
-        let t_unsel: Vec<NormRect> = unselected.iter().copied().map(transpose).collect();
-        return group_highlight_rects(&t_sel, page_h, page_w, &t_unsel, false, reference_em_px)
+        return group_boxes(&t_sel, page_h, page_w, |r, tol| obstacle_grid.is_clear(transpose(r), tol), reference_em_px)
             .into_iter()
             .map(transpose)
             .collect();
     }
 
+    group_boxes(selected, page_w, page_h, |r, tol| obstacle_grid.is_clear(r, tol), reference_em_px)
+}
+
+fn group_boxes(
+    selected: &[HighlightBoxInput],
+    page_w: f32,
+    page_h: f32,
+    clear: impl Fn(NormRect, f32) -> bool,
+    reference_em_px: Option<f32>,
+) -> Vec<NormRect> {
     if !(page_w > 0.0 && page_h > 0.0) {
         return Vec::new();
     }
@@ -86,12 +95,6 @@ pub(crate) fn group_highlight_rects(
             .then_with(|| a.1.rect.x.total_cmp(&b.1.rect.x))
     });
 
-    let obstacles: Vec<NormRect> = unselected
-        .iter()
-        .copied()
-        .filter(|&r| is_valid_rect(r))
-        .map(to_px)
-        .collect();
 
     let em = if let Some(ref_em) = reference_em_px
         && ref_em.is_finite()
@@ -113,7 +116,6 @@ pub(crate) fn group_highlight_rects(
 
     let tol = (em * 0.08).max(0.25);
     let max_stack_gap = em * 1.25;
-    let obstacle_grid = ObstacleGrid::new(&obstacles, em * 2.0);
 
     #[derive(Clone, Copy)]
     struct Region {
@@ -187,7 +189,7 @@ pub(crate) fn group_highlight_rects(
         }
 
         let merged = union_rect(a, b);
-        if !obstacle_grid.is_clear(merged, tol) {
+        if !clear(merged, tol) {
             return None;
         }
 
@@ -285,10 +287,11 @@ pub(crate) fn group_highlight_rects(
 pub(crate) fn expand_rects_to_vector_ink(
     rects: Vec<NormRect>,
     vector_ink: &[NormRect],
+    ink_bands: &super::layout::Bands,
     page_w: f32,
     page_h: f32,
     median_em: f32,
-    obstacles: &[NormRect],
+    obstacle_grid: &ObstacleGrid,
 ) -> Vec<NormRect> {
     if rects.is_empty() || vector_ink.is_empty() || !(page_w > 0.0 && page_h > 0.0) {
         return rects;
@@ -301,7 +304,9 @@ pub(crate) fn expand_rects_to_vector_ink(
     let bound_leak_tol = (em_px * 0.55).max(5.0) / page_h;
     let cluster_gap = (em_px * 2.0) / page_h;
 
-    let obstacle_grid = ObstacleGrid::new(obstacles, (median_em * 2.0).max(0.02));
+    let clear = |r: NormRect| obstacle_grid.is_clear_xy(NormRect {
+        x: r.x * page_w, y: r.y * page_h, w: r.w * page_w, h: r.h * page_h,
+    }, page_w * 1e-4, page_h * 1e-4);
 
     // Cluster vertically adjacent rects for border-leak bounds.
     let mut cluster_id = vec![usize::MAX; rects.len()];
@@ -343,7 +348,8 @@ pub(crate) fn expand_rects_to_vector_ink(
             let mut new_x = r.x;
             let mut new_right = r.right();
 
-            for &ink in vector_ink {
+            for index in ink_bands.between(r.y, r.bottom()) {
+                let ink = vector_ink[index];
                 // Must vertically cover a meaningful portion of this rect.
                 let y_ov = overlap_1d(r.y, r.bottom(), ink.y, ink.bottom());
                 if y_ov < r.h * 0.42 {
@@ -370,7 +376,7 @@ pub(crate) fn expand_rects_to_vector_ink(
                             w: r.x - cand_x,
                             h: r.h,
                         };
-                        if slice.w > 0.0 && obstacle_grid.is_clear(slice, 1e-4) {
+                        if slice.w > 0.0 && clear(slice) {
                             new_x = new_x.min(cand_x);
                         }
                     }
@@ -388,7 +394,7 @@ pub(crate) fn expand_rects_to_vector_ink(
                             w: cand_right - r.right(),
                             h: r.h,
                         };
-                        if slice.w > 0.0 && obstacle_grid.is_clear(slice, 1e-4) {
+                        if slice.w > 0.0 && clear(slice) {
                             new_right = new_right.max(cand_right);
                         }
                     }
@@ -689,6 +695,17 @@ pub fn build_highlight_silhouette(
     line_em_px: Option<f32>,
     obstacles: &[NormRect],
 ) -> Vec<SilhouetteContour> {
+    let grid = ObstacleGrid::pixels(obstacles, page_w, page_h, 28.);
+    silhouette_with_grid(rects, page_w, page_h, line_em_px, &grid)
+}
+
+pub(crate) fn silhouette_with_grid(
+    rects: &[NormRect],
+    page_w: f32,
+    page_h: f32,
+    line_em_px: Option<f32>,
+    obstacle_grid: &ObstacleGrid,
+) -> Vec<SilhouetteContour> {
     if !(page_w > 0.0 && page_h > 0.0) {
         return Vec::new();
     }
@@ -715,18 +732,6 @@ pub fn build_highlight_silhouette(
     let pad_y = (line_em * 0.14).max(1.75);
     let tight_pad_y = (line_em * 0.06).max(0.75);
 
-    let obstacle_px: Vec<NormRect> = obstacles
-        .iter()
-        .copied()
-        .filter(|&o| is_valid_rect(o))
-        .map(|o| NormRect {
-            x: o.x * page_w,
-            y: o.y * page_h,
-            w: o.w * page_w,
-            h: o.h * page_h,
-        })
-        .collect();
-    let obstacle_grid = ObstacleGrid::new(&obstacle_px, (line_em * 2.0).max(12.0));
     let obstacle_tol = (line_em * 0.06).max(0.5);
 
     let mut boxes: Vec<BoxPx> = valid_rects
@@ -807,8 +812,8 @@ pub fn build_highlight_silhouette(
     }
 
     boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
-    snap_edges(&mut boxes, true, &obstacle_grid);
-    snap_edges(&mut boxes, false, &obstacle_grid);
+    snap_edges(&mut boxes, true, obstacle_grid);
+    snap_edges(&mut boxes, false, obstacle_grid);
     boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
 
     // Bridge only to the first overlapping row below, validated against ObstacleGrid + anti-stilt ratio.
