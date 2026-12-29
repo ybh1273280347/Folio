@@ -16,12 +16,14 @@ fn late_canvas_preparation_cannot_replace_newer_save_or_undo() {
     buffer.set_canvas(old.clone(), gpui_kit::Task::ready(()));
     buffer.set_canvas(next.clone(), gpui_kit::Task::ready(()));
     assert!(buffer.is_dirty());
+    assert_eq!(buffer.saved_canvas().text(), initial.text());
     assert_ne!(old.text(), buffer.text());
     let saved = files::save_document_at(&path, buffer.text(), &buffer.saved().revision).unwrap().unwrap();
     assert!(buffer.apply_save(SaveOutcome::Saved(saved)));
     assert_eq!(files::read_document_at(&path).unwrap().text, next.text());
     buffer.set_canvas(initial, gpui_kit::Task::ready(()));
     assert!(buffer.is_dirty());
+    assert_eq!(buffer.saved_canvas().text(), next.text());
     buffer.set_canvas(next, gpui_kit::Task::ready(()));
     assert!(!buffer.is_dirty());
 }

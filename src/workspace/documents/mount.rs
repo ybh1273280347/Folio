@@ -1231,7 +1231,7 @@ impl Workspace {
         let draft = self.documents.open.get_mut(path).unwrap().buffer.canvas_draft();
         let full = self.documents.open[path].path.clone();
         let math = self.math.clone();
-        let pane = cx.new(|cx| CanvasPane::new(draft.clone(), full, math, window, cx));
+        let pane = cx.new(|cx| CanvasPane::new(draft, full, math, window, cx));
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app
@@ -1319,13 +1319,8 @@ impl Workspace {
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,
         );
-        let buffer = &self.documents.open[path].buffer;
-        if buffer.is_dirty() {
-            let saved = crate::canvas::CanvasDraft::parse(&buffer.saved().text);
-            self.sync_saved_canvas(path, &saved, cx);
-        } else {
-            self.sync_saved_canvas(path, &draft, cx);
-        }
+        let saved = self.documents.open[path].buffer.saved_canvas();
+        self.sync_saved_canvas(path, &saved, cx);
     }
 
     pub(super) fn add_base_pane(
