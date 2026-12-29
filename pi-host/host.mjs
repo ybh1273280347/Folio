@@ -12,6 +12,7 @@ import { compileTools } from './tools/workspace/compile-tools.mjs';
 import { databaseTools } from './tools/workspace/database-tools.mjs';
 import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
+import { pdfTools } from './tools/workspace/pdf-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
 import { nativeLocalTools } from './tools/workspace/native-local-tools.mjs';
@@ -103,6 +104,15 @@ const workspaceToolChannels = new Map([
     timeoutMs: 30_000,
     timeoutMessage: 'Folio 图谱工具在 30 秒内没有响应。',
     retryableForError: (_operation, error) => error.code === 'workspace_tool_timeout',
+  },
+  {
+    channel: 'pdf',
+    factory: pdfTools,
+    timeoutMs: 120_000,
+    timeouts: { info: 30_000 },
+    timeoutMessage: 'Folio PDF 工具在限定时间内没有响应。',
+    retryableForError: (operation, error) =>
+      error.code === 'workspace_tool_timeout' && operation === 'info',
   },
   {
     channel: 'rag',

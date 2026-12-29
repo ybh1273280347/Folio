@@ -61,6 +61,7 @@ pub struct PdfPane {
     drag_row: Option<u64>,
     annotation_comment_input: Entity<TextareaState>,
     drawer_comment_input: Entity<TextareaState>,
+    password_input: Entity<gpui_kit::component::input::InputState>,
     pending_jump_page: Option<usize>,
     pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
@@ -314,6 +315,23 @@ impl PdfPane {
                 }
             },
         );
+        let password_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(crate::i18n::media::PDF_PASSWORD_OPEN.get())
+                .masked(true)
+        });
+        let password_sub = cx.subscribe_in(
+            &password_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let pw = state.read(cx).value().to_string();
+                    if let Some(view) = &this.view {
+                        view.update(cx, |v, cx| v.unlock(pw, cx));
+                    }
+                }
+            },
+        );
         let theme_sub = cx.observe_global::<gpui_kit::base::Theme>(|this, cx| {
             this.drawer_style = None;
             this.sync_annotations_sidebar(cx);
@@ -341,13 +359,14 @@ impl PdfPane {
             drag_row: None,
             annotation_comment_input,
             drawer_comment_input,
+            password_input,
             pending_jump_page: None,
             pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
             ocr: None,
             _math: math,
             md_extensions,
-            _subscriptions: vec![sub, drawer_sub, math_sub, theme_sub],
+            _subscriptions: vec![sub, drawer_sub, math_sub, password_sub, theme_sub],
         };
         this.mount_view(window, cx);
         this
@@ -514,7 +533,15 @@ impl PdfPane {
 
     fn handle_pdf_event(&mut self, event: &PdfEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PdfEvent::LockChanged | PdfEvent::LoadFailed => {}
+            PdfEvent::LockChanged => {
+                if self.view.as_ref().is_some_and(|v| v.read(cx).is_locked()) {
+                    self.password_input.focus_handle(cx).focus(window, cx);
+                }
+                cx.notify();
+            }
+            PdfEvent::LoadFailed => {
+                cx.notify();
+            }
             PdfEvent::CreateAnnotation {
                 page,
                 quote,
@@ -1739,6 +1766,99 @@ impl PdfPane {
             )
             .into_any_element()
     }
+
+    fn render_locked_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.view.as_ref()?;
+        let locked = view.read(cx).is_locked();
+        if !locked {
+            return None;
+        }
+        let unlock_failed = view.read(cx).unlock_failed();
+        let palette = crate::theme::palette();
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("PDF")
+            .to_owned();
+        let view_for_click = view.clone();
+        let input_for_click = self.password_input.clone();
+
+        Some(
+            div()
+                .id("pdf-locked-overlay")
+                .absolute()
+                .inset_0()
+                .bg(palette.island_canvas())
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .child(
+                    div()
+                        .w(px(360.))
+                        .p(ui::SPACING.inset_surface)
+                        .rounded(ui::RADIUS.card)
+                        .bg(palette.elevated_surface())
+                        .border_1()
+                        .border_color(palette.card_border())
+                        .shadow(palette.card_shadow())
+                        .flex()
+                        .flex_col()
+                        .gap(ui::SPACING.stack)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui::SPACING.inline)
+                                .child(
+                                    ui::icon(IconName::Shield)
+                                        .size(px(16.))
+                                        .text_color(gpui_kit::rgb(palette.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .font_semibold()
+                                        .text_size(px(13.5))
+                                        .text_color(gpui_kit::rgb(palette.text))
+                                        .child(crate::i18n::media::PDF_LOCKED_TITLE.get()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .truncate()
+                                .child(file_name),
+                        )
+                        .child(ui::TextField::new(&self.password_input).mask_toggle())
+                        .when(unlock_failed, |card| {
+                            card.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(gpui_kit::rgb(palette.danger))
+                                    .child(crate::i18n::media::PDF_UNLOCK_WRONG_PW.get()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    ui::button_primary(
+                                        "pdf-unlock-submit",
+                                        crate::i18n::media::PDF_UNLOCK_BTN.get(),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let pw = input_for_click.read(cx).value().to_string();
+                                        view_for_click.update(cx, |v, cx| v.unlock(pw, cx));
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for PdfPane {
@@ -1758,6 +1878,7 @@ impl Render for PdfPane {
                     .min_w(px(0.))
                     .h_full()
                     .when_some(self.view.clone(), |area, view| area.child(view))
+                    .when_some(self.render_locked_overlay(cx), |area, overlay| area.child(overlay))
                     .children(self.render_active_annotation_popover(window, cx))
                     .children(self.ocr.clone())
                     .children(self.translate.render(

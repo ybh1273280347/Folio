@@ -339,6 +339,29 @@ pub(crate) fn scan_workspace<S: AsRef<str>>(
                 // A temporarily unreadable file may become readable with the same stamp.
                 BTreeMap::new()
             }
+        } else if file.kind == FileKind::Pdf {
+            let cached = cached_md.remove(&rel);
+            let mut merged = if let Some((c_mtime, c_size, json)) = cached
+                && (c_mtime, c_size) == (mtime_ns, file_size)
+                && let Ok(props) = serde_json::from_str::<BTreeMap<String, CellValue>>(&json)
+            {
+                props
+            } else if let Some(parsed) = read_pdf_metadata_properties(&full) {
+                let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                cache_updates.push((rel.clone(), mtime_ns, file_size, json));
+                parsed
+            } else {
+                BTreeMap::new()
+            };
+            if let Some(overrides) = custom_props.remove(&rel) {
+                for (k, v) in overrides {
+                    // Standard PDF `/Info` keys are owned exclusively by the PDF file itself.
+                    if !v.is_empty() && !folio_pdf::ops::is_standard_metadata_key(&k) {
+                        merged.insert(k, v);
+                    }
+                }
+            }
+            merged
         } else {
             custom_props.remove(&rel).unwrap_or_default()
         };
@@ -471,6 +494,42 @@ pub(crate) fn scan_single_file(
                     BTreeMap::new()
                 }
             } else {
+                let mut map = if file.kind == FileKind::Pdf {
+                    let cached: Option<(i64, i64, String)> = conn
+                        .prepare_cached(
+                            "SELECT mtime_ms, file_size, props_json FROM document_properties_cache WHERE path = ?1",
+                        )
+                        .and_then(|mut stmt| {
+                            stmt.query_row(params![&rel], |row| {
+                                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                            })
+                            .optional()
+                        })
+                        .map_err(|e| e.to_string())?;
+                    if let Some((c_mtime, c_size, json)) = cached
+                        && (c_mtime, c_size) == (mtime_ns, file_size)
+                        && let Ok(parsed) = serde_json::from_str(&json)
+                    {
+                        parsed
+                    } else if let Some(parsed) = read_pdf_metadata_properties(&full) {
+                        let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                        conn.prepare_cached(
+                            "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
+                             VALUES (?1, ?2, ?3, ?4)
+                             ON CONFLICT(path) DO UPDATE SET
+                               mtime_ms = excluded.mtime_ms,
+                               file_size = excluded.file_size,
+                               props_json = excluded.props_json",
+                        )
+                        .and_then(|mut stmt| stmt.execute(params![&rel, mtime_ns, file_size, json]))
+                        .map_err(|e| e.to_string())?;
+                        parsed
+                    } else {
+                        BTreeMap::new()
+                    }
+                } else {
+                    BTreeMap::new()
+                };
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT prop_key, value_json FROM document_custom_properties WHERE path = ?1",
@@ -481,7 +540,6 @@ pub(crate) fn scan_single_file(
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                     })
                     .map_err(|e| e.to_string())?;
-                let mut map = BTreeMap::new();
                 for item in rows {
                     let (prop_key, value_json) = item.map_err(|e| e.to_string())?;
                     if value_json == r#"{"type":"number","value":null}"# {
@@ -489,7 +547,10 @@ pub(crate) fn scan_single_file(
                     }
                     let val: CellValue = serde_json::from_str(&value_json)
                         .map_err(|e| format!("{rel} / {prop_key}: {e}"))?;
-                    if !val.is_empty() {
+                    if !val.is_empty()
+                        && !(file.kind == FileKind::Pdf
+                            && folio_pdf::ops::is_standard_metadata_key(&prop_key))
+                    {
                         map.insert(prop_key, val);
                     }
                 }
@@ -527,6 +588,27 @@ pub(crate) fn scan_single_file(
         properties,
         path: file.path.clone(),
     })
+}
+
+/// Extract non-empty PDF `/Info` metadata (`title`, `author`, `subject`, `keywords`) for
+/// automatic `.base` database population. Returns `None` if the file cannot be read; returns
+/// an empty map for encrypted or metadata-less PDFs so the mtime/size cache avoids repeated reads.
+fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValue>> {
+    let bytes = fs::read(path).ok()?;
+    let mut map = BTreeMap::new();
+    if let Ok(info) = folio_pdf::ops::inspect_info(&bytes, None) {
+        for (key, value) in [
+            ("title", info.metadata.title.trim()),
+            ("author", info.metadata.author.trim()),
+            ("subject", info.metadata.subject.trim()),
+            ("keywords", info.metadata.keywords.trim()),
+        ] {
+            if !value.is_empty() {
+                map.insert(key.to_owned(), CellValue::Text(value.to_owned()));
+            }
+        }
+    }
+    Some(map)
 }
 
 /// Apply all changes for one non-Markdown document in one transaction.
@@ -985,6 +1067,68 @@ mod tests {
         assert_eq!(
             draft_row.properties.get("status"),
             Some(&CellValue::Text("精读中".into()))
+        );
+    }
+
+    #[test]
+    fn scans_pdf_embedded_metadata_automatically_and_respects_custom_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = project_metadata_path(root);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations.pdf");
+        let base_bytes = fs::read(&fixture).unwrap();
+        let with_meta = folio_pdf::ops::update_metadata(
+            &base_bytes,
+            None,
+            &folio_pdf::ops::PdfMetadata {
+                title: "自动读取论文标题".to_owned(),
+                author: "王五".to_owned(),
+                subject: "排版系统".to_owned(),
+                keywords: "rust, pdf".to_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(root.join("paper.pdf"), with_meta).unwrap();
+
+        let files = [ProjectFile {
+            path: "paper.pdf".into(),
+            kind: FileKind::Pdf,
+        }];
+        let tags = TagSnapshot::default();
+        let rows = scan_workspace(root, &db, &files, &BTreeMap::<String, &str>::new(), &tags).unwrap();
+        assert_eq!(
+            rows[0].properties.get("title"),
+            Some(&CellValue::Text("自动读取论文标题".into()))
+        );
+        assert_eq!(
+            rows[0].properties.get("author"),
+            Some(&CellValue::Text("王五".into()))
+        );
+
+        // Custom non-standard columns persist in SQLite alongside PDF `/Info` metadata,
+        // while stale custom rows for standard PDF metadata keys never shadow the PDF file.
+        set_non_md_properties(
+            &db,
+            "paper.pdf",
+            &[
+                ("status", CellValue::Text("精读".into())),
+                ("author", CellValue::Text("不应覆盖PDF本体".into())),
+            ],
+        )
+        .unwrap();
+        let single = scan_single_file(root, &db, &files[0], None, &tags, Some(0)).unwrap();
+        assert_eq!(
+            single.properties.get("title"),
+            Some(&CellValue::Text("自动读取论文标题".into()))
+        );
+        assert_eq!(
+            single.properties.get("author"),
+            Some(&CellValue::Text("王五".into()))
+        );
+        assert_eq!(
+            single.properties.get("status"),
+            Some(&CellValue::Text("精读".into()))
         );
     }
 }

@@ -114,7 +114,13 @@ pub fn sync_project(
             };
             check_cancelled(cancelled)?;
             live_set.insert(rel_path.clone());
-            let content_hash = sha256_hex(&bytes);
+            let content_hash = if kind == "pdf" {
+                let hash = folio_pdf::ops::content_hash_hex(&bytes);
+                ocr::migrate_legacy_cache_if_needed(root, &hash, &bytes);
+                hash
+            } else {
+                sha256_hex(&bytes)
+            };
             if kind == "md"
                 && let Some(export) = derived_markdown.get(rel_path)
                 && export.markdown_hash == content_hash
@@ -709,7 +715,7 @@ mod tests {
         assert!(report.accurate_failed_pdfs.is_empty());
         assert_eq!(report.pending_vectors, 0);
 
-        let pdf_hash = sha256_hex(&fs::read(root.join("adam.pdf")).unwrap());
+        let pdf_hash = folio_pdf::ops::content_hash_hex(&fs::read(root.join("adam.pdf")).unwrap());
         assert!(ocr::cache_dir(root, &pdf_hash).join("full.md").exists());
         assert!(ocr::cache_dir(root, &pdf_hash).join("pages.json").exists());
 

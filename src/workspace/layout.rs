@@ -1230,6 +1230,9 @@ impl Render for Workspace {
             .when_some(self.render_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))
             })
+            .when_some(self.render_pdf_tools_dialog(window, cx), |app, dialog| {
+                app.child(deferred(dialog).with_priority(10))
+            })
             .when_some(self.render_canvas_target_picker(window, cx), |app, picker| {
                 app.child(deferred(picker).with_priority(10))
             })

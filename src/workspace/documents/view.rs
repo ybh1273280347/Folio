@@ -414,6 +414,9 @@ pub(super) fn pdf_toolbar_actions(
     let search_open = pane.read(cx).is_search_open(cx);
     let search_pane = pane.clone();
     let search_id: ElementId = search_id.into();
+    let tools_id = SharedString::from(format!("tools-{search_id}"));
+    let pdf_path = pane.read(cx).path().to_path_buf();
+    let tools_app = cx.entity();
 
     bar.child(with_folio_tooltip(
         SharedString::from(format!("tip-{search_id}")),
@@ -433,6 +436,31 @@ pub(super) fn pdf_toolbar_actions(
                 search_pane.update(cx, |pane, cx| pane.toggle_search(window, cx));
                 cx.notify();
             })),
+    ))
+    .child(with_folio_tooltip(
+        SharedString::from(format!("tip-{tools_id}")),
+        "tab-bar",
+        crate::i18n::media::PDF_TOOLS_MENU.get(),
+        Button::new(tools_id)
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(RADIUS.chip)
+            .icon(
+                crate::ui::icon(IconName::Ellipsis)
+                    .size(px(15.))
+                    .text_color(rgb(palette.muted)),
+            )
+            .accessibility_label(crate::i18n::media::PDF_TOOLS_MENU.get())
+            .folio_dropdown_menu(move |menu, _, _| {
+                crate::workspace::pdf_tools::populate_pdf_tools_menu(
+                    menu,
+                    tools_app.clone(),
+                    pdf_path.clone(),
+                )
+            }),
     ))
 }
 

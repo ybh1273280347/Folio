@@ -61,6 +61,23 @@ pub fn cache_dir(root: &Path, content_hash: &str) -> PathBuf {
     root.join(".folio").join("pdf-cache").join(content_hash)
 }
 
+/// Migrate a legacy whole-file SHA-256 OCR cache directory to the fine-grained page-content
+/// fingerprint directory when needed, preserving existing OCR results without re-uploading.
+pub(crate) fn migrate_legacy_cache_if_needed(root: &Path, content_hash: &str, pdf_bytes: &[u8]) {
+    let target = cache_dir(root, content_hash);
+    if target.exists() {
+        return;
+    }
+    let legacy = sha256_hex(pdf_bytes);
+    if legacy == content_hash {
+        return;
+    }
+    let legacy_dir = cache_dir(root, &legacy);
+    if legacy_dir.is_dir() {
+        let _ = fs::rename(&legacy_dir, &target);
+    }
+}
+
 pub fn resolve_ocr_token(config: &RagConfig) -> String {
     let trimmed = config.paddleocr_token.trim();
     if !trimmed.is_empty() {
@@ -282,7 +299,7 @@ fn ensure_fast_pages_cached(
         None => {
             let path = crate::files::project_path(root, rel_path).map_err(|e| e.to_string())?;
             from_disk = fs::read(path).map_err(|e| format!("读取 PDF 失败 ({rel_path}): {e}"))?;
-            if sha256_hex(&from_disk) != content_hash {
+            if folio_pdf::ops::content_hash_hex(&from_disk) != content_hash {
                 return Err(format!("PDF 已更改，请同步知识库后重试 ({rel_path})"));
             }
             &from_disk
@@ -538,12 +555,13 @@ fn process_single_pdf(
         })?;
     // The hash owns both the per-page cache and the indexed chunks. A queued job may start
     // after the source file has been replaced at the same path.
-    if sha256_hex(&bytes) != hash {
+    if folio_pdf::ops::content_hash_hex(&bytes) != hash {
         return Err(RagError::new(
             "stale_pdf",
             format!("PDF 已更改，请同步知识库后重试 ({rel_path})"),
         ));
     }
+    migrate_legacy_cache_if_needed(root, hash, &bytes);
     // Share the same verified bytes with the PDF parser and multipart sender.
     let bytes = Arc::new(bytes);
 
@@ -589,6 +607,9 @@ fn process_single_pdf(
         total_pages: expected_pages,
     });
 
+    let (upload_payload, effective_page_ranges) =
+        prepare_ocr_upload_payload(bytes, target_pages.as_deref(), page_ranges_arg);
+
     let file_name = Path::new(rel_path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -597,7 +618,7 @@ fn process_single_pdf(
     let boundary = format!("----FolioPaddleOcr{}", &hash[..12.min(hash.len())]);
     let (prefix, suffix) = multipart_envelope(
         &boundary,
-        page_ranges_arg.as_deref(),
+        effective_page_ranges.as_deref(),
         &file_name,
         "application/pdf",
     );
@@ -606,9 +627,9 @@ fn process_single_pdf(
     let job_id = submit_job(
         &auth,
         &content_type,
-        &[prefix.as_bytes(), bytes.as_slice(), suffix.as_bytes()],
+        &[prefix.as_bytes(), upload_payload.as_slice(), suffix.as_bytes()],
     )?;
-    drop(bytes);
+    drop(upload_payload);
 
     store
         .upsert_ocr_job(hash, rel_path, Some(&job_id), "polling", None)
@@ -653,6 +674,37 @@ fn process_single_pdf(
         .map_err(|e| RagError::new("store_error", e))?;
 
     Ok(())
+}
+
+enum OcrUploadPayload {
+    Full(Arc<Vec<u8>>),
+    Subset(Vec<u8>),
+}
+
+impl OcrUploadPayload {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Full(bytes) => bytes.as_slice(),
+            Self::Subset(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+/// When only a subset of pages needs OCR, try extracting those exact pages locally so we
+/// upload a much smaller PDF without `pageRanges`. Falls back transparently to the full
+/// PDF + `pageRanges` if extraction fails or does not shrink the payload.
+fn prepare_ocr_upload_payload(
+    full_bytes: Arc<Vec<u8>>,
+    target_pages: Option<&[usize]>,
+    fallback_page_ranges: Option<String>,
+) -> (OcrUploadPayload, Option<String>) {
+    if let Some(pages) = target_pages.filter(|p| !p.is_empty())
+        && let Ok(subset) = folio_pdf::ops::extract_page_indices(&full_bytes, None, pages)
+        && subset.len() < full_bytes.len()
+    {
+        return (OcrUploadPayload::Subset(subset), None);
+    }
+    (OcrUploadPayload::Full(full_bytes), fallback_page_ranges)
 }
 
 fn multipart_envelope(
@@ -1015,7 +1067,8 @@ pub fn read_pdf_markdown(
     let bytes = fs::read(&abs)
         .map_err(|e| RagError::new("io_error", format!("读取 PDF 失败 ({rel_path}): {e}")))?;
     let norm_rel = rel_path.trim().replace('\\', "/");
-    let content_hash = sha256_hex(&bytes);
+    let content_hash = folio_pdf::ops::content_hash_hex(&bytes);
+    migrate_legacy_cache_if_needed(root, &content_hash, &bytes);
     let cache = cache_dir(root, &content_hash);
     let full_md_path = cache.join("full.md");
     let req_start = start_page.unwrap_or(1).max(1);
@@ -1331,5 +1384,76 @@ mod tests {
         assert!(!read_hybrid.needs_ocr);
         assert_eq!(read_hybrid.pages[1].source.as_deref(), Some("ocr"));
         assert!(export_pdf_markdown_to_sibling(root, "papers/notes.pdf", &hash).is_ok());
+    }
+
+    #[test]
+    fn ocr_subset_upload_shrinks_missing_pages_and_falls_back_on_invalid_input() {
+        // Invalid PDF bytes must gracefully fall back to full upload + pageRanges.
+        let invalid = Arc::new(b"not a pdf".to_vec());
+        let (payload, ranges) =
+            prepare_ocr_upload_payload(invalid.clone(), Some(&[2]), Some("2".to_owned()));
+        assert_eq!(payload.as_slice(), invalid.as_slice());
+        assert_eq!(ranges.as_deref(), Some("2"));
+
+        // Valid multi-page PDF with heavy unused pages shrinks when extracting a single page.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations.pdf");
+        if let Ok(bytes) = fs::read(&fixture) {
+            let repeated = folio_pdf::ops::merge_pdfs(&[
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+                (bytes.as_slice(), None),
+            ])
+            .unwrap();
+            let full_len = repeated.len();
+            let (payload, ranges) =
+                prepare_ocr_upload_payload(Arc::new(repeated), Some(&[2]), Some("2".to_owned()));
+            assert!(payload.as_slice().len() < full_len);
+            assert!(ranges.is_none());
+            assert_eq!(
+                folio_pdf::ops::inspect_info(payload.as_slice(), None)
+                    .unwrap()
+                    .page_count,
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_edit_preserves_pdf_ocr_cache_via_content_hash() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations.pdf");
+        let original = fs::read(&fixture).unwrap();
+        let pdf_path = root.join("paper.pdf");
+        fs::write(&pdf_path, &original).unwrap();
+
+        let original_hash = folio_pdf::ops::content_hash_hex(&original);
+        let out_dir = cache_dir(root, &original_hash);
+        write_ocr_pages_to_cache(
+            vec!["Cached OCR page body.".to_owned()],
+            Some(1),
+            &out_dir,
+        )
+        .unwrap();
+
+        // Update PDF metadata in place (raw file bytes & whole-file SHA-256 change).
+        let updated = folio_pdf::ops::update_metadata(
+            &original,
+            None,
+            &folio_pdf::ops::PdfMetadata {
+                title: "Renamed Title".to_owned(),
+                author: "Author A".to_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(sha256_hex(&original), sha256_hex(&updated));
+        fs::write(&pdf_path, &updated).unwrap();
+
+        // OCR cache lookup still hits the exact same page-content hash!
+        let read_res = read_pdf_markdown(root, "paper.pdf", Some(1), Some(1)).unwrap();
+        assert_eq!(read_res.source, "paddleocr_cache");
+        assert!(read_res.pages[0].markdown.contains("Cached OCR page body."));
     }
 }

@@ -71,7 +71,7 @@ pub fn record_derived_pdf(
         return Ok(());
     };
     let source_rel = project_rel_slash(project_root, source_path).unwrap_or_default();
-    let pdf_hash = sha256_hex(pdf_bytes);
+    let pdf_hash = folio_pdf::ops::content_hash_hex(pdf_bytes);
     let manifest_path = derived_manifest_path(project_root);
 
     let _guard = MANIFEST_WRITES.lock().expect("manifest write lock poisoned");

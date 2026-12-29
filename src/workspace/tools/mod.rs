@@ -6,6 +6,7 @@ mod compile;
 mod database;
 mod drawio;
 mod graph;
+mod pdf;
 mod rag;
 mod tags;
 mod trash;
@@ -68,6 +69,7 @@ pub(super) struct ToolRequests {
     annotation_requests: BTreeSet<String>,
     compile_requests: HashMap<String, Arc<AtomicBool>>,
     drawio_requests: HashMap<String, WorkspaceToolRequest>,
+    pdf_requests: HashMap<String, Arc<AtomicBool>>,
     rag_requests: HashMap<String, Arc<AtomicBool>>,
     tag_proposals: tags::TagProposals,
 }
@@ -113,6 +115,7 @@ impl Workspace {
             "database" => self.database_request(request, window, cx),
             "drawio" => self.drawio_request(request, cx),
             "graph" => self.graph_request(request, cx),
+            "pdf" => self.pdf_request(request, window, cx),
             "rag" => self.rag_request(request, cx),
             "tag" => self.tag_request(request, cx),
             "trash" if request.action == WorkspaceToolAction::Request => {

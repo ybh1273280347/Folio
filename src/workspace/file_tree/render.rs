@@ -335,7 +335,15 @@ impl Workspace {
                                     menu.item(crate::image::clipboard::CopyImage::File(content_path.clone()).menu_item())
                                 })
                                 .when(files::is_text(&content_path), |menu| {
-                                    menu.item(copy_file_contents_item(app.clone(), content_path))
+                                    menu.item(copy_file_contents_item(app.clone(), content_path.clone()))
+                                })
+                                .when(files::is_pdf(&content_path), |menu| {
+                                    menu.separator().item(
+                                        crate::workspace::pdf_tools::pdf_tools_submenu(
+                                            app.clone(),
+                                            content_path.clone(),
+                                        ),
+                                    )
                                 })
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_EDIT_TAGS.get())
@@ -850,7 +858,7 @@ impl Workspace {
                         let rename = rename.clone();
                         let name = name.clone();
                         let delete = delete.clone();
-                        let (batch_selected, selected_count, has_selected_tex, build_busy, build_running) = {
+                        let (batch_selected, selected_count, has_selected_tex, selected_pdfs, build_busy, build_running) = {
                             let app_ref = app.read(cx);
                             let count = app_ref.tree.selected_files.len();
                             let is_sel = app_ref.tree.selected_files.contains(&rename);
@@ -859,10 +867,25 @@ impl Workspace {
                                 .selected_files
                                 .iter()
                                 .any(|path| files::is_tex(Path::new(path)));
+                            let pdfs: Vec<PathBuf> = app_ref
+                                .projects
+                                .directory()
+                                .map(|proj| {
+                                    let root = proj.root_path();
+                                    app_ref
+                                        .tree
+                                        .selected_files
+                                        .iter()
+                                        .filter(|path| files::is_pdf(Path::new(path)))
+                                        .map(|rel| root.join(rel))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
                             (
                                 is_sel && count > 1,
                                 count,
                                 has_tex,
+                                pdfs,
                                 app_ref.build.is_busy(),
                                 app_ref.build.is_running(),
                             )
@@ -873,6 +896,8 @@ impl Workspace {
                             let dup_app = app.clone();
                             let batch_tags_app = app.clone();
                             let batch_compile_app = app.clone();
+                            let batch_merge_app = app.clone();
+                            let selected_pdf_count = selected_pdfs.len();
                             let batch_paths_app = app.clone();
                             let batch_clear_app = app.clone();
                             let batch_delete_app = app.clone();
@@ -961,6 +986,25 @@ impl Workspace {
                                         .on_click(move |_, window, cx| {
                                             batch_compile_app.update(cx, |app, cx| {
                                                 app.compile_selected(window, cx);
+                                            });
+                                        }),
+                                    )
+                                })
+                                .when(selected_pdf_count >= 2, |menu| {
+                                    let merge_paths = selected_pdfs.clone();
+                                    menu.item(
+                                        FolioMenuItem::new(
+                                            crate::i18n::media::pdf_merge_selected(selected_pdf_count),
+                                        )
+                                        .icon(IconName::Files)
+                                        .on_click(move |_, window, cx| {
+                                            batch_merge_app.update(cx, |app, cx| {
+                                                app.open_pdf_tool(
+                                                    crate::workspace::pdf_tools::PdfToolKind::Merge,
+                                                    merge_paths.clone(),
+                                                    window,
+                                                    cx,
+                                                );
                                             });
                                         }),
                                     )
@@ -1061,6 +1105,14 @@ impl Workspace {
                                                 app.set_main_file(&main, cx);
                                             })
                                         }),
+                                )
+                            })
+                            .when(files::is_pdf(&reveal), |menu| {
+                                menu.separator().item(
+                                    crate::workspace::pdf_tools::pdf_tools_submenu(
+                                        app.clone(),
+                                        reveal.clone(),
+                                    ),
                                 )
                             })
                             .separator()
