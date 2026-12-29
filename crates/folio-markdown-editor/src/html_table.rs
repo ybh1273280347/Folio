@@ -454,7 +454,13 @@ fn render_grid(
                 .when(cell.rows.start > 1, |this| this.border_t_1())
                 .when(cell.columns.start > 1, |this| this.border_l_1())
                 .whitespace_normal()
-                .text_align(cell.align)
+                // Align the editable paragraph itself so painting, caret and hit
+                // testing share its origin. Text alignment only shifts paint.
+                .map(|this| match (measured.is_some(), cell.align) {
+                    (true, TextAlign::Center) => this.flex().flex_col().items_center(),
+                    (true, TextAlign::Right) => this.flex().flex_col().items_end(),
+                    _ => this.text_align(cell.align),
+                })
                 .when(cell.header, |this| this.bg(header_fill).font_weight(FontWeight::SEMIBOLD))
                 .children(window.with_id(id, |window| {
                     let nodes: Vec<_> = cell.blocks.iter().collect();
