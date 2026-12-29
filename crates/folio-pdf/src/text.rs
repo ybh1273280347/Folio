@@ -7,18 +7,18 @@
 //! grouping, and clean paragraph text reconstruction are powered by [`super::layout`]
 //! and [`super::silhouette`] (adapted from `textglide`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use kurbo::{BezPath, Point, Rect, Shape};
 
 use super::Document;
-use super::layout::{PageLayout, RawRun, build_page_layout, overlap_1d};
+use super::layout::{ObstacleGrid, PageLayout, RawRun, build_page_layout, overlap_1d};
 use super::silhouette::{HighlightBoxInput, expand_rects_to_vector_ink, group_highlight_rects};
 
 /// A rectangle in normalized page coordinates: each component is a fraction (0..1) of
@@ -72,7 +72,9 @@ pub struct DragCaret {
 /// A device that records every glyph (with its outline bbox and baseline angle)
 /// and every compact vector path (stretched math brackets, radicals, fraction bars)
 /// in one non-rasterizing interpret pass.
-struct Collector {
+struct Collector<'b> {
+    search_only: bool,
+    bounds: &'b mut HashMap<u128, Rect>,
     runs: Vec<RawRun>,
     vector_ink: Vec<NormRect>,
     pending_space: bool,
@@ -81,9 +83,9 @@ struct Collector {
     page_h: f32,
 }
 
-impl<'a> Device<'a> for Collector {
+impl<'a> Device<'a> for Collector<'_> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _draw_mode: &DrawMode) {
-        if self.page_w <= 0.0 || self.page_h <= 0.0 {
+        if self.search_only || self.page_w <= 0.0 || self.page_h <= 0.0 {
             return;
         }
         let pb = path.bounding_box();
@@ -143,7 +145,7 @@ impl<'a> Device<'a> for Collector {
     }
 }
 
-impl Collector {
+impl Collector<'_> {
     fn glyph(&mut self, glyph: &Glyph<'_>, m: kurbo::Affine) {
         let text = match glyph.as_unicode() {
             Some(BfString::Char(c)) => c.to_string(),
@@ -160,7 +162,7 @@ impl Collector {
         }
         let bbox = match glyph {
             Glyph::Outline(o) => {
-                let gb = o.outline().bounding_box();
+                let gb = self.bounds.entry(o.identifier().cache_key()).or_insert_with(|| o.outline().bounding_box());
                 let corners = [
                     m * Point::new(gb.x0, gb.y0),
                     m * Point::new(gb.x1, gb.y0),
@@ -208,32 +210,60 @@ impl Collector {
 /// interpret pass — cheaper than rendering, but still parses the page, so a host
 /// should cache the result. Returns `None` if the page doesn't exist.
 pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
-    let page = doc.pages().get(index)?;
-    let (page_w, page_h) = page.render_dimensions();
-    let initial = page.initial_transform(true).to_kurbo();
-    let cache = InterpreterCache::new();
-    let mut ctx = Context::new(
-        initial,
-        Rect::new(0.0, 0.0, page_w as f64, page_h as f64),
-        &cache,
-        page.xref(),
-        InterpreterSettings::default(),
-    );
-    let mut collector = Collector {
-        runs: Vec::new(),
-        vector_ink: Vec::new(),
-        pending_space: false,
-        has_explicit_spaces: false,
-        page_w,
-        page_h,
-    };
-    interpret_page(page, &mut ctx, &mut collector);
-    Some(PageText::from_raw(
-        collector.runs,
-        collector.vector_ink,
-        collector.has_explicit_spaces,
-        (page_w, page_h),
-    ))
+    TextExtractor::new(doc).extract(index)
+}
+
+/// Interpreter resources reference the document and must never cross a reload.
+pub struct TextExtractor<'a> {
+    doc: &'a Document,
+    cache: InterpreterCache<'a>,
+    bounds: HashMap<u128, Rect>,
+}
+
+impl<'a> TextExtractor<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self { doc, cache: InterpreterCache::new(), bounds: HashMap::new() }
+    }
+
+    pub fn extract(&mut self, index: usize) -> Option<PageText> {
+        self.collect(index, false)
+    }
+
+    /// Preserve layout order and dehyphenation but skip vector paths and byte owners.
+    pub fn search_text(&mut self, index: usize) -> Option<String> {
+        self.collect(index, true).map(|page| page.letters)
+    }
+
+    fn collect(&mut self, index: usize, search_only: bool) -> Option<PageText> {
+        let page = self.doc.pages().get(index)?;
+        let (page_w, page_h) = page.render_dimensions();
+        let initial = page.initial_transform(true).to_kurbo();
+        let mut ctx = Context::new(
+            initial,
+            Rect::new(0.0, 0.0, page_w as f64, page_h as f64),
+            &self.cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut collector = Collector {
+            bounds: &mut self.bounds,
+            search_only,
+            runs: Vec::new(),
+            vector_ink: Vec::new(),
+            pending_space: false,
+            has_explicit_spaces: false,
+            page_w,
+            page_h,
+        };
+        interpret_page(page, &mut ctx, &mut collector);
+        Some(PageText::from_raw(
+            collector.runs,
+            collector.vector_ink,
+            collector.has_explicit_spaces,
+            (page_w, page_h),
+            search_only,
+        ))
+    }
 }
 
 fn expand_ligature(c: char) -> Option<&'static str> {
@@ -509,6 +539,7 @@ impl PageText {
         vector_ink: Vec<NormRect>,
         has_explicit_spaces: bool,
         page_dims: (f32, f32),
+        search_only: bool,
     ) -> Self {
         let layout = build_page_layout(raw_runs, vector_ink, has_explicit_spaces);
 
@@ -538,8 +569,8 @@ impl PageText {
                 for lc in ch.to_lowercase() {
                     let before = letters.len();
                     letters.push(lc);
-                    for _ in before..letters.len() {
-                        owner.push(ri);
+                    if !search_only {
+                        owner.extend(std::iter::repeat_n(ri, letters.len() - before));
                     }
                 }
             }
@@ -596,7 +627,7 @@ impl PageText {
     }
 
     /// The whitespace-stripped, lowercased, ligature-normalized search key for `s`.
-    fn search_key(s: &str) -> String {
+    pub fn search_key(s: &str) -> String {
         normalize_pdf_text(s)
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '\u{00AD}')
@@ -761,14 +792,13 @@ impl PageText {
         page_w: f32,
         page_h: f32,
         expand_ink: bool,
-    ) -> (Vec<NormRect>, Vec<NormRect>) {
+    ) -> (Vec<NormRect>, Vec<NormRect>, ObstacleGrid) {
         if run_ids.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), ObstacleGrid::new(&[], 1.));
         }
 
         let mut horizontal: Vec<HighlightBoxInput> = Vec::new();
         let mut vertical: Vec<HighlightBoxInput> = Vec::new();
-        let mut selected_set: HashSet<usize> = HashSet::with_capacity(run_ids.len());
 
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -777,7 +807,6 @@ impl PageText {
 
         for &ri in run_ids {
             let run = &self.layout.runs[ri];
-            selected_set.insert(ri);
             let r = run.rect;
             min_x = min_x.min(r.x);
             min_y = min_y.min(r.y);
@@ -798,14 +827,15 @@ impl PageText {
             }
         }
 
-        if horizontal.is_empty() && vertical.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-
         let pad = (self.layout.median_em * 2.0).max(0.018);
         let mut obstacles: Vec<NormRect> = Vec::new();
-        for run in &self.layout.runs {
-            if selected_set.contains(&run.run_index) || run.is_background {
+        let mut nearby: Vec<_> = self.layout.run_bands.between(min_y - pad, max_y + pad).collect();
+        nearby.sort_unstable();
+        nearby.dedup();
+        for idx in nearby {
+            let run = &self.layout.runs[idx];
+            if run.is_background || (idx >= run_ids[0] && idx <= run_ids[run_ids.len()-1]
+                && (expand_ink || run_ids.binary_search(&idx).is_ok())) {
                 continue;
             }
             let r = run.rect;
@@ -820,14 +850,15 @@ impl PageText {
         }
 
         let ref_em_px = (self.layout.median_em > 0.0).then_some(self.layout.median_em * page_h);
+        let grid = ObstacleGrid::pixels(&obstacles, page_w, page_h, (pad * page_h).max(8.));
         let mut grouped =
-            group_highlight_rects(&horizontal, page_w, page_h, &obstacles, false, ref_em_px);
+            group_highlight_rects(&horizontal, page_w, page_h, &grid, false, ref_em_px);
         if !vertical.is_empty() {
             grouped.extend(group_highlight_rects(
                 &vertical,
                 page_w,
                 page_h,
-                &obstacles,
+                &grid,
                 true,
                 ref_em_px,
             ));
@@ -836,14 +867,15 @@ impl PageText {
             grouped = expand_rects_to_vector_ink(
                 grouped,
                 &self.layout.vector_ink,
+                &self.layout.ink_bands,
                 page_w,
                 page_h,
                 self.layout.median_em,
-                &obstacles,
+                &grid,
             );
         }
 
-        (grouped, obstacles)
+        (grouped, obstacles, grid)
     }
 
     /// Collect nearby unselected foreground run boxes around an existing highlight's rects
@@ -916,7 +948,7 @@ impl PageText {
         let end = start + key.len();
         let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
         run_ids.dedup();
-        let (rects, _) =
+        let (rects, _, _) =
             self.compute_geometry_for_ids(&run_ids, self.page_dims.0, self.page_dims.1, false);
         rects
     }
@@ -933,14 +965,22 @@ impl PageText {
         while let Some(rel) = self.letters[from..].find(&key) {
             let start = from + rel;
             let end = start + key.len();
-            let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
-            run_ids.dedup();
-            let (rects, _) = self.compute_geometry_for_ids(
-                &run_ids,
-                self.page_dims.0,
-                self.page_dims.1,
-                false,
-            );
+            let mut rects: Vec<NormRect> = Vec::new();
+            let mut line = None;
+            for &id in &self.owner[start..end] {
+                let run = &self.layout.runs[id];
+                let r = run.rect;
+                let key = (run.block_id, run.line_id);
+                if line == Some(key) {
+                    let b = rects.last_mut().unwrap();
+                    let x = b.x.min(r.x);
+                    let y = b.y.min(r.y);
+                    *b = NormRect { x, y, w: b.right().max(r.right()) - x, h: b.bottom().max(r.bottom()) - y };
+                } else {
+                    rects.push(r);
+                    line = Some(key);
+                }
+            }
             out.push(rects);
             from = end;
         }
@@ -977,6 +1017,13 @@ impl PageText {
             .collect()
     }
 
+    /// Paint a live text drag without reconstructing a quote or counting earlier occurrences.
+    pub fn drag_contours(&self, anchor: usize, focus: usize, w: f32, h: f32) -> Vec<super::SilhouetteContour> {
+        let ids = self.range_run_ids(anchor.min(focus), anchor.max(focus));
+        let (rects, _, grid) = self.compute_geometry_for_ids(&ids, w, h, true);
+        super::silhouette::silhouette_with_grid(&rects, w, h, Some(self.median_em() * h), &grid)
+    }
+
     /// Resolve a sticky run-index range (`anchor_run..=focus_run`) into a [`Selection`]
     /// plus nearby unselected `obstacles` for single-contour silhouette painting.
     pub fn select_range_with_obstacles(
@@ -1001,7 +1048,7 @@ impl PageText {
             return None;
         }
         let occurrence = self.occurrence_at(ids[0], &quote);
-        let (rects, obstacles) =
+        let (rects, obstacles, _) =
             self.compute_geometry_for_ids(&ids, page_w.max(1.0), page_h.max(1.0), true);
         if rects.is_empty() {
             return None;
@@ -1090,7 +1137,7 @@ impl PageText {
             return None;
         }
         let occurrence = self.occurrence_at(ids[0], &quote);
-        let (rects, _) =
+        let (rects, _, _) =
             self.compute_geometry_for_ids(&ids, self.page_dims.0, self.page_dims.1, false);
         if rects.is_empty() {
             return None;
@@ -1175,7 +1222,7 @@ impl PageText {
                 continue;
             }
             let occurrence = self.occurrence_at(seg[0], &quote);
-            let (rects, _) =
+            let (rects, _, _) =
                 self.compute_geometry_for_ids(&seg, self.page_dims.0, self.page_dims.1, false);
             if !rects.is_empty() {
                 remaining.push(Selection {
@@ -1213,7 +1260,7 @@ mod tests {
         vector_ink: Vec<NormRect>,
         has_explicit_spaces: bool,
     ) -> PageText {
-        PageText::from_raw(runs, vector_ink, has_explicit_spaces, (612.0, 792.0))
+        PageText::from_raw(runs, vector_ink, has_explicit_spaces, (612.0, 792.0), false)
     }
 
     // "Hello World" on one line, then "second" on a tightly spaced next line (same paragraph).

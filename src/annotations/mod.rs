@@ -1,6 +1,7 @@
 //! Annotation placement and records shared by the editor, PDF viewer, and AI tools.
 
 mod sidecar;
+pub(crate) use sidecar::edit_pdf_marks;
 #[cfg(test)]
 mod tests;
 pub mod ui;

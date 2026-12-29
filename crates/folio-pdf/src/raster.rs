@@ -53,8 +53,9 @@ pub struct Prepared {
 pub fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
     let doc = parse_with_password(bytes, password)?;
     let dims = page_dims(&doc);
-    let toc = outline::outline(&doc);
-    let links = outline::page_links(&doc);
+    let pages = outline::build_page_index(&doc);
+    let toc = outline::outline(&doc, &pages);
+    let links = outline::page_links(&doc, &pages);
     Ok(Prepared {
         doc,
         dims,
@@ -70,30 +71,51 @@ pub fn page_dims(doc: &Document) -> Vec<(f32, f32)> {
 }
 
 /// Render a zero-based page to (width, height, opaque row-major BGRA8 pixels).
-pub fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
-    let pixmaps = hayro::render_pdf(doc, scale, InterpreterSettings::default(), Some(idx..=idx))
-        .ok_or_else(|| format!("render page {idx}"))?;
-    let pixmap = pixmaps
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("no page {idx}"))?;
+pub fn rasterize_page_bgra(
+    doc: &Document,
+    idx: usize,
+    scale: f32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    Rasterizer::new(doc).render(idx, scale)
+}
 
-    let (w, h) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    let src = pixmap.data_as_u8_slice(); // premultiplied RGBA8, row-major
-    let mut bgra = vec![0u8; src.len()];
-    for (out, p) in bgra
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<4>().0)
-    {
-        // Composite premultiplied src over white (out = src + 255-a; src ≤ a so no
-        // overflow), then RGBA→BGRA (gpui's RenderImage is BGRA).
-        let add = 255 - p[3];
-        out[0] = p[2].saturating_add(add); // B
-        out[1] = p[1].saturating_add(add); // G
-        out[2] = p[0].saturating_add(add); // R
-        out[3] = 255;
+/// A cache borrows one document and stays on its rendering thread.
+pub struct Rasterizer<'a> {
+    doc: &'a Document,
+    cache: hayro::RenderCache<'a>,
+}
+
+impl<'a> Rasterizer<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            cache: hayro::RenderCache::new(),
+        }
     }
-    Ok((w, h, bgra))
+
+    pub fn render(&self, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
+        let page = self
+            .doc
+            .pages()
+            .get(idx)
+            .ok_or_else(|| format!("no page {idx}"))?;
+        let pixmap = hayro::render(
+            page,
+            &self.cache,
+            &InterpreterSettings::default(),
+            &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        let (w, h) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+        let mut bgra =
+            pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok((w, h, bgra))
+    }
 }

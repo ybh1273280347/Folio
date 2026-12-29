@@ -3,6 +3,27 @@
 use folio_ui::FolioTooltipExt as _;
 use super::*;
 
+fn thumbnail_range(scroll: &ScrollHandle, len: usize) -> std::ops::Range<usize> {
+    let y = f32::from(-scroll.offset().y).max(0.);
+    let height = f32::from(scroll.bounds().size.height).max(500.);
+    let start = ((y / THUMB_ROW_HEIGHT) as usize).saturating_sub(2).min(len);
+    start..(((y + height) / THUMB_ROW_HEIGHT).ceil() as usize + 2).min(len)
+}
+
+fn scroll_probe(scroll: &ScrollHandle, cx: &Context<PdfView>) -> impl IntoElement + use<> {
+    let scroll = scroll.clone();
+    let rendered = (scroll.offset(), scroll.bounds().size);
+    let view = cx.weak_entity();
+    canvas(move |_, window, _| {
+        if rendered != (scroll.offset(), scroll.bounds().size) {
+            let view = view.clone();
+            window.on_next_frame(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }, |_, _, _, _| {}).absolute().w_0().h_0()
+}
+
 impl PdfView {
     fn effective_outline_mode(&self) -> OutlineMode {
         if self.outline_mode == OutlineMode::Annotations && self.annotations_renderer.is_none() {
@@ -16,13 +37,28 @@ impl PdfView {
         &self,
         nodes: &[PdfOutlineNode],
         depth: usize,
+        visible: std::ops::Range<usize>,
         active_index: Option<usize>,
         style: PdfStyle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
+        let mut cursor = 0;
+        let mut skipped = 0;
         for node in nodes {
+            let count = self.outline_sizes[node.index];
+            let local = visible.start.saturating_sub(cursor + 1)..visible.end.saturating_sub(cursor + 1);
+            let hidden = cursor >= visible.end || cursor + count <= visible.start;
+            cursor += count;
+            if hidden {
+                skipped += count;
+                continue;
+            }
+            if skipped > 0 {
+                out.push(div().h(px(skipped as f32 * 29. - 1.)).flex_shrink_0().into_any_element());
+                skipped = 0;
+            }
             let has_children = !node.children.is_empty();
             let collapsed = has_children && self.collapsed_outline.contains(&node.index);
             let is_active = active_index == Some(node.index)
@@ -60,6 +96,9 @@ impl PdfView {
                         if !this.collapsed_outline.remove(&idx) {
                             this.collapsed_outline.insert(idx);
                         }
+                        for node in &this.outline_tree {
+                            node.measure(&this.collapsed_outline, &mut this.outline_sizes);
+                        }
                         cx.notify();
                     }))
                     .into_any_element()
@@ -71,6 +110,7 @@ impl PdfView {
             let title_truncated = folio_ui::TruncationProbe::new();
             let mut row = div()
                 .id(("pdf-toc", idx))
+                .h(px(28.)).flex_shrink_0()
                 .relative()
                 .w_full()
                 .min_w_0()
@@ -132,13 +172,13 @@ impl PdfView {
                     }));
             }
 
-            let mut group = div().w_full().min_w_0().flex().flex_col().gap(px(1.0)).child(row);
+            let mut group = div().w_full().min_w_0().flex_shrink_0().flex().flex_col().gap(px(1.0)).child(row);
             if let Some(sample) = fold
                 && (!collapsed || sample.open > 0.001)
             {
                 let (ml, pl) = if depth < 3 { (12.0, 4.0) } else { (10.0, 2.0) };
                 let children =
-                    self.render_outline_nodes(&node.children, depth + 1, active_index, style, window, cx);
+                    self.render_outline_nodes(&node.children, depth + 1, local, active_index, style, window, cx);
                 group = group.child(folio_ui::disclosure_body(
                     ("pdf-outline-body", idx),
                     !collapsed,
@@ -159,6 +199,9 @@ impl PdfView {
             }
             out.push(group.into_any_element());
         }
+        if skipped > 0 {
+            out.push(div().h(px(skipped as f32 * 29. - 1.)).flex_shrink_0().into_any_element());
+        }
         out
     }
 
@@ -175,70 +218,42 @@ impl PdfView {
             return;
         }
         let wanted: BTreeSet<usize> = match self.effective_outline_mode() {
-            OutlineMode::Thumbnails => {
-                let offset = f32::from(-self.thumbnail_scroll.offset().y).max(0.0);
-                let viewport_h = f32::from(self.thumbnail_scroll.bounds().size.height).max(500.0);
-                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
-                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
-                    .min(self.dims.len());
-                (start..end).collect()
-            }
+            OutlineMode::Thumbnails => thumbnail_range(&self.thumbnail_scroll, self.dims.len()).collect(),
             OutlineMode::Bookmarks => {
-                let bookmarked: Vec<usize> = self
-                    .bookmarks
-                    .iter()
-                    .copied()
-                    .filter(|&page| page < self.dims.len())
-                    .collect();
-                let offset = f32::from(-self.bookmark_scroll.offset().y).max(0.0);
-                let viewport_h = f32::from(self.bookmark_scroll.bounds().size.height).max(500.0);
-                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
-                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
-                    .min(bookmarked.len());
-                bookmarked[start.min(end)..end].iter().copied().collect()
+                let pages: Vec<_> = self.bookmarks.iter().copied().filter(|&p| p < self.dims.len()).collect();
+                pages[thumbnail_range(&self.bookmark_scroll, pages.len())].iter().copied().collect()
             }
             OutlineMode::Directory | OutlineMode::Annotations => return,
         };
-        for (index, image) in self.thumbnails.iter_mut().enumerate() {
-            if !wanted.contains(&index) {
-                if let Some(image) = image.take() {
-                    self.pending_drops.push(image);
-                }
-            }
+        for (_, image) in self.thumbnails.extract_if(|index, _| !wanted.contains(index)) {
+            self.pending_drops.push(image);
         }
-        let pdf = self
-            .pdf
-            .as_ref()
-            .expect("loaded PDF has a document")
-            .clone();
+        let Some(index) = wanted.into_iter().find(|idx| !self.thumbnails.contains_key(idx)) else {
+            return;
+        };
+        let worker = self.thumbnail_worker.get_or_insert_with(|| {
+            raster::Worker::new(self.pdf.clone().expect("loaded PDF"))
+        });
+        if worker.page.is_some() {
+            return;
+        }
         let generation = self.document_generation;
-        for index in wanted {
-            if self.thumbnails[index].is_some() || self.thumbnail_loading[index] {
-                continue;
-            }
-            self.thumbnail_loading[index] = true;
-            let pdf = pdf.clone();
-            let scale = THUMB_WIDTH / self.dims[index].0.max(1.0);
-            cx.spawn(async move |this, cx| {
-                let thumbnail = cx
-                    .background_executor()
-                    .spawn(async move { render_page(&pdf, index, scale) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.document_generation != generation {
-                        return;
-                    }
-                    this.thumbnail_loading[index] = false;
-                    match thumbnail {
-                        Ok(image) if this.thumbnails_visible() => this.thumbnails[index] = Some(image),
-                        Ok(_) => {}
-                        Err(error) => log::error!("PDF thumbnail: {error}"),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        let job = worker.render(index, THUMB_WIDTH / self.dims[index].0.max(1.0));
+        cx.spawn(async move |this, cx| {
+            let thumbnail = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.document_generation != generation {
+                    return;
+                }
+                this.thumbnail_worker.as_mut().unwrap().page = None;
+                match thumbnail {
+                    Ok(image) if this.thumbnails_visible() => { this.thumbnails.insert(index, image); }
+                    Ok(_) => {}
+                    Err(error) => log::error!("PDF thumbnail: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn render_thumbnail_card(
@@ -255,7 +270,7 @@ impl PdfView {
         let scale = (max_w / width.max(1.0)).min(max_h / height.max(1.0));
         let thumb_w = width * scale;
         let thumb_h = height * scale;
-        let page = self.thumbnails[index].clone();
+        let page = self.thumbnails.get(&index).cloned();
         let is_current = index == current;
         let is_bookmarked = self.bookmarks.contains(&index);
         let group_name = SharedString::from(format!("{id_prefix}-group-{index}"));
@@ -413,14 +428,16 @@ impl PdfView {
                             )
                             .into_any_element()
                     } else {
-                        let tree = build_outline_tree(&self.outline);
+                        let y = f32::from(-self.toc_scroll.offset().y).max(0.);
+                        let height = f32::from(self.toc_scroll.bounds().size.height).max(500.);
+                        let visible = ((y / 29.) as usize).saturating_sub(8)..((y + height) / 29.) as usize + 9;
                         let active_index = self
                             .outline
                             .iter()
                             .enumerate()
                             .rfind(|(_, item)| item.page.is_some_and(|p| p <= current))
                             .map(|(i, _)| i);
-                        let nodes = self.render_outline_nodes(&tree, 0, active_index, style, window, cx);
+                        let nodes = self.render_outline_nodes(&self.outline_tree, 0, visible, active_index, style, window, cx);
                         let toc_scrollbar = self.render_overlay_scrollbar(
                             "pdf-toc-scrollbar-thumb",
                             &style,
@@ -443,6 +460,7 @@ impl PdfView {
                                     .min_w_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.toc_scroll)
+                                    .child(scroll_probe(&self.toc_scroll, cx))
                                     .on_scroll(cx.listener(|_this, _event, _window, cx| {
                                         cx.notify();
                                     }))
@@ -458,7 +476,8 @@ impl PdfView {
                     }
                 }
                 OutlineMode::Thumbnails => {
-                    let rows = (0..total)
+                    let range = thumbnail_range(&self.thumbnail_scroll, total);
+                    let rows = range.clone()
                         .map(|index| self.render_thumbnail_card("pdf-thumb", index, current, style, cx))
                         .collect::<Vec<_>>();
                     let thumbnail_scrollbar = self.render_overlay_scrollbar(
@@ -481,13 +500,16 @@ impl PdfView {
                                 .size_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.thumbnail_scroll)
+                                .child(scroll_probe(&self.thumbnail_scroll, cx))
+                                .child(div().h(px(range.start as f32 * THUMB_ROW_HEIGHT)))
                                 .px(px(8.0))
                                 .py(px(8.0))
                                 .on_scroll(cx.listener(|this, _event, _window, cx| {
                                     this.ensure_thumbnails(cx);
                                     cx.notify();
                                 }))
-                                .children(rows),
+                                .children(rows)
+                                .child(div().h(px((total - range.end) as f32 * THUMB_ROW_HEIGHT))),
                         )
                         .children(thumbnail_scrollbar)
                         .into_any_element()
@@ -518,8 +540,9 @@ impl PdfView {
                             )
                             .into_any_element()
                     } else {
-                        let rows = bookmarked_pages
-                            .into_iter()
+                        let range = thumbnail_range(&self.bookmark_scroll, bookmarked_pages.len());
+                        let rows = bookmarked_pages[range.clone()]
+                            .iter().copied()
                             .map(|index| {
                                 self.render_thumbnail_card("pdf-bm", index, current, style, cx)
                             })
@@ -544,13 +567,16 @@ impl PdfView {
                                     .size_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.bookmark_scroll)
+                                    .child(scroll_probe(&self.bookmark_scroll, cx))
+                                    .child(div().h(px(range.start as f32 * THUMB_ROW_HEIGHT)))
                                     .px(px(8.0))
                                     .py(px(8.0))
                                     .on_scroll(cx.listener(|this, _event, _window, cx| {
                                         this.ensure_thumbnails(cx);
                                         cx.notify();
                                     }))
-                                    .children(rows),
+                                    .children(rows)
+                                    .child(div().h(px((bookmarked_pages.len() - range.end) as f32 * THUMB_ROW_HEIGHT))),
                             )
                             .children(bookmark_scrollbar)
                             .into_any_element()

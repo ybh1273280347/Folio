@@ -34,7 +34,7 @@ impl Render for PdfView {
         if self.thumbnails_visible() {
             self.ensure_thumbnails(cx);
         } else if !outline_rendered {
-            for thumbnail in self.thumbnails.iter_mut().filter_map(Option::take) {
+            for (_, thumbnail) in self.thumbnails.drain() {
                 self.pending_drops.push(thumbnail);
             }
         }
@@ -67,7 +67,7 @@ impl Render for PdfView {
         let paired = self.spread.is_some();
 
         // Page slots are *direct* children of the scroll container (assembled below), so
-        // `ScrollHandle::bounds_for_item(i)` yields page `i`'s real laid-out bounds —
+        // `bounds_for_item` after the leading spacer yields real laid-out bounds —
         // which `point_to_page` maps the cursor against, instead of re-summing
         // `display_height`. That sum drifts from gpui's pixel-snapped layout (~0.18px per
         // Letter page → ~2 text rows off by page 150 of a long PDF).
@@ -80,9 +80,15 @@ impl Render for PdfView {
         } else if paired {
             current..current + 2
         } else {
-            0..total
+            let (first, last) = self.raster_window();
+            first..last + 1
         };
-        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len());
+        self.mounted = visible.clone();
+        let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len() + 2);
+        if !paired && visible.start > 0 {
+            let height = self.page_tops.0[visible.start] - PAGE_PAD_Y - PAGE_GAP;
+            slots.push(div().flex_shrink_0().h(px(height)).into_any_element());
+        }
         for i in visible {
             let disp_h = display_height(self.dims[i], page_width);
             let slot = div()
@@ -131,12 +137,12 @@ impl Render for PdfView {
 
                 // Collect single-contour silhouettes for all text highlights on this page
                 // and paint them in one GPU canvas pass underneath clickable hit targets.
-                let mut hl_silhouettes: Vec<(Vec<SilhouetteContour>, Hsla, Option<Hsla>)> =
+                let mut hl_silhouettes: Vec<(Arc<Vec<SilhouetteContour>>, Hsla, Option<Hsla>)> =
                     Vec::new();
                 let mut resolved_highlights: Vec<(&Highlight, Vec<NormRect>, bool, Hsla, Option<Hsla>)> =
                     Vec::new();
 
-                for h in self.highlights.iter().filter(|h| h.page == i) {
+                for h in self.highlights.get(&i).into_iter().flatten() {
                     let fill = Hsla {
                         a: h.color.a * if flashing { 0.6 } else { 0.35 },
                         ..h.color
@@ -177,18 +183,17 @@ impl Render for PdfView {
                         continue;
                     }
                     if !is_region {
-                        let obstacles = page_text_ready
-                            .map(|pt| pt.obstacles_around(&rects))
-                            .unwrap_or_default();
-                        let contours = build_highlight_silhouette(
-                            &rects,
-                            page_width,
-                            disp_h,
-                            page_line_em_px,
-                            &obstacles,
-                        );
+                        if page_text_ready.is_some() && self.contours.get(&h.id).is_some_and(|c| !c.0) {
+                            self.contours.remove(&h.id);
+                        }
+                        let (_, contours) = self.contours.entry(h.id).or_insert_with(|| {
+                            let obstacles = page_text_ready.map(|pt| pt.obstacles_around(&rects)).unwrap_or_default();
+                            (page_text_ready.is_some(), Arc::new(build_highlight_silhouette(
+                                &rects, page_width, disp_h, page_line_em_px, &obstacles,
+                            )))
+                        });
                         if !contours.is_empty() {
-                            hl_silhouettes.push((contours, paint_fill, paint_ring));
+                            hl_silhouettes.push((contours.clone(), paint_fill, paint_ring));
                         }
                     }
                     resolved_highlights.push((h, rects, is_region, paint_fill, paint_ring));
@@ -312,8 +317,7 @@ impl Render for PdfView {
                         }
                     }
                 }
-                for q in &self.questions {
-                    if q.page != i + 1 { continue; }
+                for q in self.questions.get(&(i + 1)).into_iter().flatten() {
                     let index = q.index;
                     for r in &q.rects {
                         slot = slot.child(div().absolute().left(px(r.x * page_width)).top(px(r.y * disp_h))
@@ -350,7 +354,10 @@ impl Render for PdfView {
                 {
                     let is_box = sel_state.is_box;
                     let box_rect = norm_rect_between(sel_state.start_pt, sel_state.end_pt);
-                    let resolved = self.resolve_selection(sel_state, page_width, disp_h);
+                    let live = is_dragging && !is_box;
+                    let resolved = if live { None } else {
+                        self.resolve_selection(sel_state, page_width, disp_h)
+                    };
                     let has_text = resolved
                         .as_ref()
                         .is_some_and(|(selected, _)| !selected.quote.trim().is_empty());
@@ -389,14 +396,18 @@ impl Render for PdfView {
                                     .bg(hsla(0.58, 0.9, 0.55, 0.32)),
                             );
                         }
-                    } else if !rects.is_empty() {
-                        let contours = Arc::new(build_highlight_silhouette(
+                    } else if live || !rects.is_empty() {
+                        let contours = Arc::new(if live {
+                            page_text_ready.zip(sel_state.run_range).map_or_else(Vec::new, |(pt, (a, b))| {
+                                pt.drag_contours(a, b, page_width, disp_h)
+                            })
+                        } else { build_highlight_silhouette(
                             &rects,
                             page_width,
                             disp_h,
                             page_line_em_px,
                             &obstacles,
-                        ));
+                        ) });
                         let sel_fill = hsla(0.58, 0.9, 0.55, 0.32);
                         slot = slot.child(
                             canvas(
@@ -763,26 +774,23 @@ impl Render for PdfView {
                     }
                 }
                 // Find-in-PDF: box every match on this page; emphasize the focused one.
-                for (mi, m) in self.matches.iter().enumerate() {
-                    if m.page != i {
-                        continue;
-                    }
-                    let current = self.current_match == Some(mi);
-                    let fill = hsla(0.09, 0.95, 0.5, if current { 0.55 } else { 0.3 });
-                    for r in &m.rects {
-                        let mut b = div()
-                            .absolute()
-                            .left(px(r.x * page_width))
-                            .top(px(r.y * disp_h))
-                            .w(px(r.w * page_width))
-                            .h(px(r.h * disp_h))
-                            .rounded(px(1.0))
-                            .bg(fill);
-                        if current {
-                            b = b.border_1().border_color(hsla(0.09, 0.95, 0.4, 0.95));
+                if let Some(hits) = self.matches.rects.get(&i).cloned() {
+                    let start = self.matches.start(i);
+                    let focused = self.current_match;
+                    slot = slot.child(canvas(|_, _, _| {}, move |bounds, (), window, _| {
+                        for (local, rects) in hits.iter().enumerate() {
+                            let current = focused == Some(start + local);
+                            let fill = hsla(0.09, 0.95, 0.5, if current { 0.55 } else { 0.3 });
+                            for r in rects {
+                                window.paint_quad(gpui::quad(
+                                    Bounds::new(bounds.origin + point(px(r.x * page_width), px(r.y * disp_h)),
+                                        size(px(r.w * page_width), px(r.h * disp_h))),
+                                    px(1.), fill, px(if current { 1. } else { 0. }),
+                                    hsla(0.09, 0.95, 0.4, 0.95), gpui::BorderStyle::Solid,
+                                ));
+                            }
                         }
-                        slot = slot.child(b);
-                    }
+                    }).absolute().inset_0());
                 }
                 // SyncTeX forward-search highlight pulse (supports multi-line wrapped boxes).
                 if let Some((sync_page, rects)) = self.synctex_highlight.as_ref()
@@ -853,6 +861,10 @@ impl Render for PdfView {
                 slot
             };
             slots.push(slot.into_any_element());
+        }
+        if !paired && self.mounted.end < total {
+            let height = self.page_tops.0[total] - self.page_tops.0[self.mounted.end] - PAGE_GAP;
+            slots.push(div().flex_shrink_0().h(px(height)).into_any_element());
         }
         // Clip the moving strip to the spread, including on very wide screens.
         if slide_position.is_some() {
@@ -1267,6 +1279,7 @@ impl Render for PdfView {
                         return;
                     };
                     if let Some(n) = this.point_to_page_clamped(ev.position, drag.page) {
+                        let previous = drag.focus_run;
                         drag.current_pt = n;
                         drag.current_screen = ev.position;
                         if !this.box_drag
@@ -1288,7 +1301,9 @@ impl Render for PdfView {
                             }
                         }
                         this.sel_drag = Some(drag);
-                        cx.notify();
+                        if this.box_drag || previous != drag.focus_run {
+                            cx.notify();
+                        }
                     }
                 }
             }))
@@ -1366,11 +1381,7 @@ impl Render for PdfView {
             let query_empty = self.search_query.trim().is_empty();
             let status: Option<SharedString> = if query_empty {
                 None
-            } else if self
-                .page_text
-                .values()
-                .any(|s| matches!(s, TextSlot::Loading))
-            {
+            } else if self.searching {
                 Some(self.strings.searching.into())
             } else if self.matches.is_empty() {
                 Some("0/0".into())

@@ -213,9 +213,10 @@ fn pdf_note_can_share_a_highlight_without_owning_its_color() {
     annotations::save_annotations(&path, &items).unwrap();
     assert_eq!(annotations::list(&path).unwrap()["annotations"][0]["id"], 1);
 
-    let mut items = annotations::try_load_annotations(&path).unwrap();
-    annotations::delete_pdf_note(&mut items, 1).unwrap();
-    annotations::save_annotations(&path, &items).unwrap();
+    let sibling = dir.path().join("sibling.pdf");
+    annotations::save_annotations(&sibling, &items).unwrap();
+    annotations::edit_pdf_marks(&path, |items| annotations::delete_pdf_note(items, 1)).unwrap();
+    assert_eq!(annotations::try_load_annotations(&sibling).unwrap()[0].comment, items[0].comment);
     assert_eq!(annotations::try_load_annotations(&path).unwrap()[0].color, highlight.color);
     assert_eq!(annotations::list(&path).unwrap()["annotations"], serde_json::json!([]));
 }

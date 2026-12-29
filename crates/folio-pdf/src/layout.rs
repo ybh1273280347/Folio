@@ -96,6 +96,13 @@ pub(crate) struct ObstacleGrid {
 }
 
 impl ObstacleGrid {
+    pub(crate) fn pixels(rects: &[NormRect], w: f32, h: f32, bucket: f32) -> Self {
+        let pixels: Vec<_> = rects.iter().map(|r| NormRect {
+            x: r.x * w, y: r.y * h, w: r.w * w, h: r.h * h,
+        }).collect();
+        Self::new(&pixels, bucket)
+    }
+
     pub(crate) fn new(obstacles: &[NormRect], bucket_size: f32) -> Self {
         let bucket_size = bucket_size.max(1e-4);
         let mut buckets: HashMap<i32, Vec<NormRect>> = HashMap::new();
@@ -117,6 +124,10 @@ impl ObstacleGrid {
 
     /// True if `r` overlaps zero obstacles beyond `tol` on both axes.
     pub(crate) fn is_clear(&self, r: NormRect, tol: f32) -> bool {
+        self.is_clear_xy(r, tol, tol)
+    }
+
+    pub(crate) fn is_clear_xy(&self, r: NormRect, tx: f32, ty: f32) -> bool {
         if self.buckets.is_empty() {
             return true;
         }
@@ -127,7 +138,7 @@ impl ObstacleGrid {
                 continue;
             };
             for &o in list {
-                if overlap_len(r.x, r.w, o.x, o.w) > tol && overlap_len(r.y, r.h, o.y, o.h) > tol {
+                if overlap_len(r.x, r.w, o.x, o.w) > tx && overlap_len(r.y, r.h, o.y, o.h) > ty {
                     return false;
                 }
             }
@@ -187,8 +198,39 @@ pub(crate) struct LayoutBlock {
     pub(crate) is_background: bool,
 }
 
+/// Normalized Y intervals, in reading order within each band.
+#[derive(Clone, Debug)]
+pub(crate) struct Bands(Vec<Vec<usize>>);
+
+impl Bands {
+    fn bucket(y: f32) -> usize {
+        ((y * 64.) as usize).min(63)
+    }
+
+    fn new(rects: impl Iterator<Item = NormRect>, pad: f32) -> Self {
+        let mut bands = vec![Vec::new(); 64];
+        for (id, r) in rects.enumerate() {
+            for band in &mut bands[Self::bucket(r.y - pad)..=Self::bucket(r.bottom() + pad)] {
+                band.push(id);
+            }
+        }
+        Self(bands)
+    }
+
+    pub(crate) fn at(&self, y: f32) -> &[usize] {
+        &self.0[Self::bucket(y)]
+    }
+
+    pub(crate) fn between(&self, top: f32, bottom: f32) -> impl Iterator<Item = usize> + '_ {
+        self.0[Self::bucket(top)..=Self::bucket(bottom)].iter().flatten().copied()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PageLayout {
+    pub(crate) run_bands: Bands,
+    pub(crate) ink_bands: Bands,
+    line_bands: Bands,
     pub(crate) runs: Vec<LayoutRun>,
     pub(crate) lines: Vec<LogicalLine>,
     pub(crate) blocks: Vec<LayoutBlock>,
@@ -1564,6 +1606,9 @@ pub(crate) fn build_page_layout(
     }
 
     PageLayout {
+        run_bands: Bands::new(final_runs.iter().map(|r| r.rect), 0.),
+        ink_bands: Bands::new(vector_ink.iter().copied(), 0.),
+        line_bands: Bands::new(lines.iter().map(|line| line.rect), median_em * 0.25),
         runs: final_runs,
         lines,
         blocks,
@@ -1750,7 +1795,8 @@ impl PageLayout {
         // 1. Direct hit inside any foreground tight glyph box wins immediately.
         let mut direct_run: Option<usize> = None;
         let mut direct_area = f32::INFINITY;
-        for run in &self.runs {
+        for &idx in self.run_bands.at(local.y) {
+            let run = &self.runs[idx];
             if run.is_background {
                 continue;
             }
@@ -1786,12 +1832,13 @@ impl PageLayout {
         let mut level: Vec<usize> = Vec::new();
         for &bid in &blocks {
             let block = &self.blocks[bid];
-            if block.is_background && !allow_background {
+            if (block.is_background && !allow_background)
+                || local.y < block.rect.y - band_pad || local.y > block.rect.bottom() + band_pad {
                 continue;
             }
-            for &lid in &block.line_ids {
+            for &lid in self.line_bands.at(local.y) {
                 let line = &self.lines[lid];
-                if line.vertical || line.run_indices.is_empty() {
+                if line.vertical || line.run_indices.is_empty() || block.line_ids.binary_search(&lid).is_err() {
                     continue;
                 }
                 if local.y >= line.rect.y - band_pad && local.y <= line.rect.bottom() + band_pad {

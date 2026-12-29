@@ -137,66 +137,36 @@ fn display_height((w, h): (f32, f32), page_width: f32) -> f32 {
     }
 }
 
-/// The inclusive page-index range `(start, end)` to keep rasterized for the given
-/// scroll position: the pages intersecting the viewport, padded by [`MARGIN`]. Pure
-/// (mirrors [`PdfView`]'s slot layout) so it's unit-testable. `page_width` is the
-/// on-screen column width (base × zoom); `scroll_y` is how far the content is
-/// scrolled down (px ≥ 0); `viewport_h` is the visible height (px).
-pub fn keep_window(
-    dims: &[(f32, f32)],
-    page_width: f32,
-    scroll_y: f32,
-    viewport_h: f32,
-) -> (usize, usize) {
-    if dims.is_empty() {
-        return (0, 0);
-    }
-    // Before the first paint the viewport height is unknown (0); assume a page or so
-    // high so the first pages still render.
-    let vh = if viewport_h > 1.0 { viewport_h } else { 900.0 };
-    let top = scroll_y.max(0.0);
-    let bottom = top + vh;
+/// Pixel positions at the current zoom, including one sentinel after the last gap.
+#[derive(Default)]
+pub struct PageTops(Vec<f32>);
 
-    let mut y = PAGE_PAD_Y;
-    let mut first: Option<usize> = None;
-    let mut last = 0usize;
-    for (i, dim) in dims.iter().enumerate() {
-        let page_top = y;
-        let page_bottom = y + display_height(*dim, page_width);
-        if page_bottom > top && page_top < bottom {
-            first.get_or_insert(i);
-            last = i;
+impl PageTops {
+    pub fn new(dims: &[(f32, f32)], width: f32) -> Self {
+        let mut tops = Vec::with_capacity(dims.len() + 1);
+        let mut y = PAGE_PAD_Y as f64;
+        tops.push(PAGE_PAD_Y);
+        for &dim in dims {
+            y += f64::from(display_height(dim, width)) + f64::from(PAGE_GAP);
+            tops.push(y as f32);
         }
-        y = page_bottom + PAGE_GAP;
+        Self(tops)
     }
-    let first = first.unwrap_or(0);
-    let start = first.saturating_sub(MARGIN);
-    let end = (last + MARGIN).min(dims.len() - 1);
-    (start, end)
+
+    fn current(&self, y: f32) -> usize {
+        self.0.partition_point(|&top| top <= y + PAGE_GAP)
+            .saturating_sub(1).min(self.0.len().saturating_sub(2))
+    }
+
+    pub fn window(&self, y: f32, height: f32) -> (usize, usize) {
+        let bottom = y.max(0.) + if height > 1. { height } else { 900. };
+        let last = self.0.partition_point(|&top| top < bottom).saturating_sub(1);
+        (self.current(y).saturating_sub(MARGIN), (last + MARGIN).min(self.0.len().saturating_sub(2)))
+    }
 }
 
-/// The index of the topmost page intersecting the viewport top — the "current" page
-/// for a page counter. Pure; mirrors the slot layout.
-fn current_page(dims: &[(f32, f32)], page_width: f32, scroll_y: f32) -> usize {
-    let top = scroll_y.max(0.0);
-    let mut y = PAGE_PAD_Y;
-    for (i, dim) in dims.iter().enumerate() {
-        let page_bottom = y + display_height(*dim, page_width);
-        if page_bottom > top {
-            return i;
-        }
-        y = page_bottom + PAGE_GAP;
-    }
-    dims.len().saturating_sub(1)
-}
-
-/// The y offset (px) of page `index`'s top in the laid-out column. Pure.
-fn page_top_y(dims: &[(f32, f32)], page_width: f32, index: usize) -> f32 {
-    let mut y = PAGE_PAD_Y;
-    for dim in dims.iter().take(index) {
-        y += display_height(*dim, page_width) + PAGE_GAP;
-    }
-    y
+pub fn keep_window(dims: &[(f32, f32)], width: f32, y: f32, height: f32) -> (usize, usize) {
+    PageTops::new(dims, width).window(y, height)
 }
 
 /// The rasterization scale for one page: enough pixels to fill its on-screen size at
@@ -263,6 +233,12 @@ struct PdfOutlineNode {
 }
 
 impl PdfOutlineNode {
+    fn measure(&self, collapsed: &BTreeSet<usize>, sizes: &mut [usize]) -> usize {
+        let children: usize = self.children.iter().map(|child| child.measure(collapsed, sizes)).sum();
+        sizes[self.index] = if collapsed.contains(&self.index) { 1 } else { children + 1 };
+        sizes[self.index]
+    }
+
     fn contains_index(&self, target: usize) -> bool {
         self.index == target || self.children.iter().any(|c| c.contains_index(target))
     }
@@ -431,10 +407,30 @@ enum TextSlot {
     Failed,
 }
 
-/// One find-in-PDF match: the page it's on and one normalized rect per line it spans.
-struct SearchMatch {
-    page: usize,
-    rects: Vec<NormRect>,
+#[derive(Default)]
+struct SearchResults {
+    // Cumulative end offsets in document order. No per-hit allocation off screen.
+    ends: Vec<usize>,
+    rects: std::collections::HashMap<usize, Arc<Vec<Vec<NormRect>>>>,
+    pending_jump: Option<usize>,
+}
+
+impl SearchResults {
+    fn len(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn start(&self, page: usize) -> usize {
+        if page == 0 { 0 } else { self.ends[page - 1] }
+    }
+
+    fn page(&self, index: usize) -> usize {
+        self.ends.partition_point(|&end| end <= index)
+    }
 }
 
 /// A question on this document. The index is in the host's full question list.
@@ -560,7 +556,7 @@ pub enum PdfEvent {
 /// [`release`](PdfView::release) before dropping it (e.g. when its tab closes) to
 /// free the atlas textures gpui won't free on plain drop.
 pub struct PdfView {
-    questions: Vec<QuestionMark>,
+    questions: std::collections::HashMap<usize, Vec<QuestionMark>>,
     style: fn() -> PdfStyle,
     strings: PdfStrings,
     /// The parsed PDF (shared with the background render tasks); `None` until the
@@ -580,13 +576,16 @@ pub struct PdfView {
     load_error: Option<SharedString>,
     /// `(width, height)` in points per page — drives page-slot sizing.
     dims: Vec<(f32, f32)>,
+    page_tops: PageTops,
+    mounted: std::ops::Range<usize>,
+    text_lru: std::collections::VecDeque<usize>,
     /// Per-page render state; only pages near the viewport hold a bitmap.
     pages: Vec<Slot>,
-    /// One page job per view, including jobs for a previous viewport or document.
-    page_rendering: bool,
+    workers: Vec<raster::Worker>,
+    resident_pages: std::ops::Range<usize>,
     /// Low-resolution page previews are generated only for visible thumbnail rows.
-    thumbnails: Vec<Option<Arc<RenderImage>>>,
-    thumbnail_loading: Vec<bool>,
+    thumbnails: std::collections::HashMap<usize, Arc<RenderImage>>,
+    thumbnail_worker: Option<raster::Worker>,
     thumbnail_scroll: ScrollHandle,
     thumbnail_scrollbar_drag: Option<f32>,
     /// Bookmarked 0-based page indices, persisted by the host.
@@ -634,6 +633,8 @@ pub struct PdfView {
     /// The document outline (bookmarks), extracted once on load; empty if the PDF
     /// has none. Drives the collapsible tree view inside the left outline panel.
     outline: Vec<OutlineItem>,
+    outline_tree: Vec<PdfOutlineNode>,
+    outline_sizes: Vec<usize>,
     /// Whether the unified left-hand outline panel (directory + thumbnails) is open.
     outline_open: bool,
     /// Active sub-view inside the left-hand outline panel.
@@ -652,7 +653,8 @@ pub struct PdfView {
     /// extracted once on load. Overlaid as transparent click targets on each page.
     links: Vec<Vec<PdfLink>>,
     /// Highlights to draw, provided by the host.
-    highlights: Vec<Highlight>,
+    highlights: std::collections::HashMap<usize, Vec<Highlight>>,
+    contours: std::collections::HashMap<u64, (bool, Arc<Vec<SilhouetteContour>>)>,
     /// Per-page extracted text layer, built lazily for pages with highlights.
     page_text: std::collections::HashMap<usize, TextSlot>,
     /// In-progress drag selection (with sticky column/line tracking).
@@ -685,7 +687,10 @@ pub struct PdfView {
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
     /// Matches across the document, in reading order (page, then top-to-bottom).
-    matches: Vec<SearchMatch>,
+    matches: SearchResults,
+    search_text: Vec<Option<Arc<str>>>,
+    search_task: Option<gpui::Task<()>>,
+    searching: bool,
     /// Index into `matches` of the focused match (the one ↑/↓/Enter cycle through).
     current_match: Option<usize>,
 }
@@ -769,10 +774,14 @@ impl PdfView {
             unlock_failed: false,
             load_error: None,
             dims: Vec::new(),
+            page_tops: PageTops::default(),
+            mounted: 0..0,
+            text_lru: Default::default(),
             pages: Vec::new(),
-            page_rendering: false,
-            thumbnails: Vec::new(),
-            thumbnail_loading: Vec::new(),
+            workers: Vec::new(),
+            resident_pages: 0..0,
+            thumbnails: Default::default(),
+            thumbnail_worker: None,
             thumbnail_scroll: ScrollHandle::new(),
             thumbnail_scrollbar_drag: None,
             bookmarks: BTreeSet::new(),
@@ -797,6 +806,8 @@ impl PdfView {
             page_wheel_accum: 0.0,
             focus: cx.focus_handle(),
             outline: Vec::new(),
+            outline_tree: Vec::new(),
+            outline_sizes: Vec::new(),
             outline_open: false,
             outline_mode: OutlineMode::from_stored(LAST_OUTLINE_MODE.load(Ordering::Relaxed)),
             collapsed_outline: std::collections::BTreeSet::new(),
@@ -805,7 +816,8 @@ impl PdfView {
             toc_width: 244.0,
             toc_drag: None,
             links: Vec::new(),
-            highlights: Vec::new(),
+            highlights: Default::default(),
+            contours: Default::default(),
             page_text: std::collections::HashMap::new(),
             text_sel: None,
             sel_drag: None,
@@ -823,13 +835,19 @@ impl PdfView {
             search_query: String::new(),
             search_input,
             _search_subscription: search_subscription,
-            matches: Vec::new(),
+            matches: SearchResults::default(),
+            search_text: Vec::new(),
+            search_task: None,
+            searching: false,
             current_match: None,
         }
     }
 
     pub fn set_questions(&mut self, questions: Vec<QuestionMark>, cx: &mut Context<Self>) {
-        self.questions = questions;
+        self.questions.clear();
+        for q in questions {
+            self.questions.entry(q.page).or_default().push(q);
+        }
         cx.notify();
     }
 
@@ -875,15 +893,23 @@ impl PdfView {
         self.document_generation = self.document_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
+        self.workers.clear();
         self.dims = prepared.dims;
+        self.page_tops = PageTops::new(&self.dims, self.page_width());
+        self.contours.clear();
+        self.text_lru.clear();
         self.spread = resolve_spread(self.spread, self.default_two_page, initial_load, n);
         self.turn = None;
         self.outline = prepared.toc;
+        self.outline_tree = build_outline_tree(&self.outline);
+        self.outline_sizes.resize(self.outline.len(), 0);
+        for node in &self.outline_tree {
+            node.measure(&self.collapsed_outline, &mut self.outline_sizes);
+        }
         self.links = prepared.links;
         self.pending_drops
-            .extend(std::mem::take(&mut self.thumbnails).into_iter().flatten());
-        self.thumbnails = vec![None; n];
-        self.thumbnail_loading = vec![false; n];
+            .extend(self.thumbnails.drain().map(|(_, image)| image));
+        self.thumbnail_worker = None;
         // Page slots: on the initial load, empty ones (the next render's
         // `ensure_window` rasterizes the visible window). On a replace_bytes
         // reload, KEEP the old bitmaps and bump the generation instead — the
@@ -891,6 +917,7 @@ impl PdfView {
         // no-blanking swap zoom and quality changes use (blanking every slot
         // flashed the whole viewer black on each form-field write).
         if self.pages.len() != n {
+            self.resident_pages = 0..0;
             for slot in std::mem::replace(&mut self.pages, vec![Slot::default(); n]) {
                 if let Some(arc) = slot.image {
                     self.pending_drops.push(arc);
@@ -903,10 +930,8 @@ impl PdfView {
             self.sel_drag = None;
             self.text_sel = None;
         }
-        if self.search_open && !self.search_query.trim().is_empty() {
-            self.ensure_all_text(cx);
-            self.recompute_matches(true, cx);
-        }
+        self.search_text = vec![None; n];
+        self.on_search_query_changed(cx);
         // Raw bytes are only needed to retry password decryption while locked.
         self.bytes = None;
         self.locked = false;
@@ -1009,6 +1034,10 @@ impl PdfView {
     }
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.document_generation = self.document_generation.wrapping_add(1);
+        self.search_task = None;
+        self.workers.clear();
+        self.resident_pages = 0..0;
         for arc in std::mem::take(&mut self.pending_drops) {
             cx.drop_image(arc, Some(window));
         }
@@ -1017,7 +1046,8 @@ impl PdfView {
                 cx.drop_image(arc, Some(window));
             }
         }
-        for thumbnail in std::mem::take(&mut self.thumbnails).into_iter().flatten() {
+        self.thumbnail_worker = None;
+        for (_, thumbnail) in self.thumbnails.drain() {
             cx.drop_image(thumbnail, Some(window));
         }
     }
@@ -1057,6 +1087,8 @@ impl PdfView {
         }
         let anchor = self.current_page_index();
         self.zoom = z;
+        self.page_tops = PageTops::new(&self.dims, self.page_width());
+        self.contours.clear();
         self.generation = self.generation.wrapping_add(1);
         if self.spread.is_none() {
             self.go_to_page(anchor, cx);
@@ -1132,8 +1164,8 @@ impl PdfView {
             return;
         }
         let i = index.min(self.dims.len() - 1);
-        // ScrollHandle uses laid-out child bounds, avoiding page-height rounding drift
-        // on long PDFs and keeping outline, link, thumbnail, and page-number jumps aligned.
+        // The destination may not be mounted. Match ScrollStrategy::Top in
+        // content coordinates, retaining the outer padding on the first page.
         if self.spread.is_some() {
             let next = i.min(self.dims.len() - 2);
             self.turn = None;
@@ -1141,7 +1173,8 @@ impl PdfView {
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.apply_fit(next, cx);
         } else {
-            self.scroll.scroll_to_top_of_item(i);
+            let top = if i == 0 { 0. } else { self.page_tops.0[i] };
+            self.scroll.set_offset(point(px(0.), px(-top)));
         }
         cx.notify();
     }
@@ -1432,16 +1465,7 @@ impl PdfView {
         if viewport_h < 1.0 {
             return None; // not laid out yet (first frame)
         }
-        let page_width = self.page_width();
-        // Mirror the page column's layout: `py(PAGE_PAD_Y)` top + bottom, each page's
-        // display height, and `PAGE_GAP` between pages.
-        let content_h = 2.0 * PAGE_PAD_Y
-            + self
-                .dims
-                .iter()
-                .map(|d| display_height(*d, page_width))
-                .sum::<f32>()
-            + (self.dims.len().saturating_sub(1)) as f32 * PAGE_GAP;
+        let content_h = self.page_tops.0[self.dims.len()] + PAGE_PAD_Y - PAGE_GAP;
         if content_h <= viewport_h + 1.0 {
             return None; // everything fits — no scrollbar
         }
@@ -1595,13 +1619,14 @@ impl PdfView {
         )
     }
 
-    /// The topmost visible page index for the current scroll position.
+    /// Ignore the sliver above the reading inset after a fit or annotation jump.
+    /// The raster window still covers the entire viewport, including this edge.
     fn current_page_index(&self) -> usize {
         if let Some(left) = self.spread {
             return left;
         }
         let scroll_y = f32::from(-self.scroll.offset().y);
-        current_page(&self.dims, self.page_width(), scroll_y)
+        self.page_tops.current(scroll_y + PAGE_PAD_Y)
     }
 
     fn raster_window(&self) -> (usize, usize) {
@@ -1611,9 +1636,7 @@ impl PdfView {
             let end = (left + MARGIN).max(from.ceil() as usize) + 1;
             return (start, end.min(self.dims.len() - 1));
         }
-        keep_window(
-            &self.dims,
-            self.page_width(),
+        self.page_tops.window(
             f32::from(-self.scroll.offset().y),
             f32::from(self.scroll.bounds().size.height),
         )
@@ -1638,85 +1661,82 @@ impl PdfView {
         let (start, end) = self.raster_window();
         let generation = self.generation;
 
-        // Extract the text layer (off-thread, cached) for visible pages that need it:
-        // pages with highlights, so they can be located + drawn — and, while in
-        // highlight mode, *every* visible page, so a drag can select text even on a
-        // page that has no highlights yet. Before the early-out below, so an
-        // already-rendered page still gets its text extracted.
-        {
-            let keep_text_start = start.saturating_sub(2);
-            let keep_text_end = end.saturating_add(2);
-            let keep_all_text = self.search_open && !self.search_query.trim().is_empty();
-            if !keep_all_text {
-                let selected = self.text_sel.map(|s| s.page);
-                let dragging = self.sel_drag.map(|d| d.page);
-                self.page_text.retain(|&page, slot| {
-                    matches!(slot, TextSlot::Loading)
-                        || (keep_text_start..=keep_text_end).contains(&page)
-                        || selected == Some(page)
-                        || dragging == Some(page)
-                });
+        // Keep a small recent working set. A fast fling can queue at most two
+        // speculative text jobs; explicit selection and find jumps take priority.
+        let focus = self.current_page_index();
+        for page in (focus..=end).chain((start..focus).rev()) {
+            self.text_lru.retain(|&p| p != page);
+            self.text_lru.push_front(page);
+            if self.page_text.values().filter(|s| matches!(s, TextSlot::Loading)).count() < 2 {
+                self.ensure_page_text(page, cx);
             }
-            for p in start..=end {
-                self.ensure_page_text(p, cx);
-            }
+            self.ensure_match_rects(page);
         }
+        self.text_lru.truncate(8.max(end - start + 1));
+        self.page_text.retain(|&page, slot| {
+            matches!(slot, TextSlot::Loading) || self.text_lru.contains(&page)
+                || self.text_sel.is_some_and(|s| s.page == page)
+                || self.sel_drag.is_some_and(|s| s.page == page)
+        });
+        self.matches.rects.retain(|page, _| self.text_lru.contains(page));
 
         // Decide what to (re-)render and what to evict. A visible page renders if it
         // has no bitmap or a stale-generation one; it keeps showing the old bitmap
         // meanwhile. An off-window page drops its bitmap.
         let focus_page = self.current_page_index();
-        let mut to_render: Option<usize> = None;
-        for (i, slot) in self.pages.iter_mut().enumerate() {
-            if (start..=end).contains(&i) {
-                if !self.page_rendering
-                    && slot.failed_gen != Some(generation)
-                    && (slot.image.is_none() || slot.image_gen != generation)
-                    && to_render.is_none_or(|other| i.abs_diff(focus_page) < other.abs_diff(focus_page))
-                {
-                    to_render = Some(i);
-                }
-            } else if let Some(arc) = slot.image.take() {
+        for i in self.resident_pages.clone() {
+            if !(start..=end).contains(&i) && let Some(arc) = self.pages[i].image.take() {
                 cx.drop_image(arc, Some(window));
             }
         }
-        let Some(i) = to_render else {
-            return;
-        };
-        self.page_rendering = true;
-        let pdf = self.pdf.clone().expect("loaded PDF");
-        let scale = render_scale(page_width, scale_factor, 1.0, self.dims[i].0);
-        cx.spawn(async move |this, cx| {
-            let page = cx
-                .background_executor()
-                .spawn(async move { render_page(&pdf, i, scale) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.page_rendering = false;
-                cx.notify();
-                if this.generation != generation {
-                    return;
-                }
-                let (s, e) = this.raster_window();
-                let Some(slot) = this.pages.get_mut(i) else {
-                    return; // The view released its page slots.
-                };
-                match page {
-                    Ok(img) if (s..=e).contains(&i) => {
-                        if let Some(old) = slot.image.replace(img) {
-                            this.pending_drops.push(old);
+        self.resident_pages = start..end + 1;
+        let document = self.document_generation;
+        for worker in 0..2 {
+            if self.workers.get(worker).is_some_and(|w| w.page.is_some()) {
+                continue;
+            }
+            let Some(i) = (start..=end).filter(|&i| {
+                let slot = &self.pages[i];
+                slot.failed_gen != Some(generation)
+                    && (slot.image.is_none() || slot.image_gen != generation)
+                    && !self.workers.iter().any(|w| w.page == Some(i))
+            }).min_by_key(|&i| i.abs_diff(focus_page)) else {
+                break;
+            };
+            if worker == self.workers.len() {
+                self.workers.push(raster::Worker::new(self.pdf.clone().expect("loaded PDF")));
+            }
+            let scale = render_scale(page_width, scale_factor, 1.0, self.dims[i].0);
+            let job = self.workers[worker].render(i, scale);
+            cx.spawn(async move |this, cx| {
+                let page = job.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.document_generation != document {
+                        return;
+                    }
+                    this.workers[worker].page = None;
+                    cx.notify();
+                    if this.generation != generation {
+                        return;
+                    }
+                    let (s, e) = this.raster_window();
+                    let slot = &mut this.pages[i];
+                    match page {
+                        Ok(img) if (s..=e).contains(&i) => {
+                            if let Some(old) = slot.image.replace(img) {
+                                this.pending_drops.push(old);
+                            }
+                            slot.image_gen = generation;
                         }
-                        slot.image_gen = generation;
+                        Ok(_) => {}
+                        Err(error) => {
+                            log::error!("PDF page {i}: {error}");
+                            slot.failed_gen = Some(generation);
+                        }
                     }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log::error!("PDF page {i}: {error}");
-                        slot.failed_gen = Some(generation);
-                    }
-                }
-            });
-        })
-        .detach();
+                });
+            }).detach();
+        }
     }
 
     /// Compact Lucide icon button matching Folio's toolbar controls.
@@ -1879,26 +1899,26 @@ mod tests {
     #[test]
     fn current_page_tracks_scroll() {
         let dims = letter_pages(10);
-        assert_eq!(current_page(&dims, PAGE_WIDTH, 0.0), 0);
+        assert_eq!(PageTops::new(&dims, PAGE_WIDTH).current(0.0), 0);
         // Page tops ≈ 16, 1087, 2158; scrolled to 2200 sits in page 2.
-        assert_eq!(current_page(&dims, PAGE_WIDTH, 2200.0), 2);
+        assert_eq!(PageTops::new(&dims, PAGE_WIDTH).current(2200.0), 2);
     }
 
     #[test]
     fn page_top_y_accumulates() {
         let dims = letter_pages(10);
-        assert_eq!(page_top_y(&dims, PAGE_WIDTH, 0), PAGE_PAD_Y);
+        assert_eq!(PageTops::new(&dims, PAGE_WIDTH).0[0], PAGE_PAD_Y);
         // page 1 top = pad + one page height + gap.
         let expected = PAGE_PAD_Y + display_height((8.5, 11.0), PAGE_WIDTH) + PAGE_GAP;
-        assert!((page_top_y(&dims, PAGE_WIDTH, 1) - expected).abs() < 0.01);
+        assert!((PageTops::new(&dims, PAGE_WIDTH).0[1] - expected).abs() < 0.01);
     }
 
     #[test]
     fn zoom_widens_layout() {
         let dims = letter_pages(3);
         // A wider column pushes later pages further down.
-        let one = page_top_y(&dims, PAGE_WIDTH, 2);
-        let two = page_top_y(&dims, PAGE_WIDTH * 2.0, 2);
+        let one = PageTops::new(&dims, PAGE_WIDTH).0[2];
+        let two = PageTops::new(&dims, PAGE_WIDTH * 2.0).0[2];
         assert!(two > one);
     }
 

@@ -3,8 +3,8 @@
 //! Walks the document's `/Outlines` tree through hayro-syntax's low-level object
 //! API and flattens it to `(title, nesting depth, target page index)`. Pure Rust,
 //! no extra deps. Destinations given as an explicit `[pageRef /XYZ …]` array (and
-//! `/A` GoTo actions wrapping one) resolve to a page index; named destinations are
-//! left unresolved for now (the title still shows). Malformed trees are bounded by
+//! `/A` GoTo actions wrapping one) and named destinations resolve to a page index.
+//! Malformed trees are bounded by
 //! a visited-set + item/-depth caps so a cyclic or huge outline can't hang us.
 
 use std::collections::{HashMap, HashSet};
@@ -32,7 +32,7 @@ const MAX_DEPTH: usize = 32;
 
 /// Extract the document outline (bookmarks), flattened depth-first. Returns an
 /// empty vec when the PDF has no `/Outlines`.
-pub fn outline(doc: &Pdf) -> Vec<OutlineItem> {
+pub fn outline(doc: &Pdf, page_index: &HashMap<ObjRef, usize>) -> Vec<OutlineItem> {
     let xref = doc.xref();
     let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
         return Vec::new();
@@ -44,10 +44,13 @@ pub fn outline(doc: &Pdf) -> Vec<OutlineItem> {
         return Vec::new();
     };
 
-    let page_index = build_page_index(doc);
+    let mut named = HashMap::new();
+    if let Some(root) = catalog.get::<Dict>("Names").and_then(|n| n.get::<Dict>("Dests")) {
+        collect_destinations(doc, &root, page_index, &mut named, 0, &mut HashSet::new());
+    }
     let mut out = Vec::new();
     let mut visited = HashSet::new();
-    walk_items(doc, first, 0, &page_index, &mut visited, &mut out);
+    walk_items(doc, first, 0, page_index, &named, &mut visited, &mut out);
     out
 }
 
@@ -57,6 +60,7 @@ fn walk_items(
     start: ObjRef,
     level: usize,
     page_index: &HashMap<ObjRef, usize>,
+    named: &HashMap<String, usize>,
     visited: &mut HashSet<ObjRef>,
     out: &mut Vec<OutlineItem>,
 ) {
@@ -76,24 +80,35 @@ fn walk_items(
             out.push(OutlineItem {
                 title: decode_pdf_string(title.as_bytes()),
                 level,
-                page: resolve_dest_page(doc, &item, page_index),
+                page: resolve_dest_page(doc, &item, page_index, named),
             });
         }
         if let Some(child) = item.get_ref("First") {
-            walk_items(doc, child, level + 1, page_index, visited, out);
+            walk_items(doc, child, level + 1, page_index, named, visited, out);
         }
         cur = item.get_ref("Next");
     }
 }
 
 /// Resolve explicit and named `/Dest` values, including GoTo actions and name trees.
-fn resolve_dest_page(doc: &Pdf, item: &Dict, page_index: &HashMap<ObjRef, usize>) -> Option<usize> {
+fn resolve_dest_page(doc: &Pdf, item: &Dict, page_index: &HashMap<ObjRef, usize>, named: &HashMap<String, usize>) -> Option<usize> {
     let action = item.get::<Dict>("A");
     let dest = item
         .get::<Object>("Dest")
         .or_else(|| action.as_ref().and_then(|a| a.get::<Object>("D")))?;
-    resolve_destination(&dest, page_index)
-        .or_else(|| named_destination_page(doc, &dest, page_index))
+    if let Some(page) = resolve_destination(&dest, page_index) {
+        return Some(page);
+    }
+    let key = match &dest {
+        Object::Name(name) => std::str::from_utf8(name.as_ref()).ok()?.to_owned(),
+        Object::String(name) => decode_pdf_string(name.as_bytes()),
+        _ => return None,
+    };
+    let xref = doc.xref();
+    xref.get::<Dict>(xref.root_id())?.get::<Dict>("Dests")
+        .and_then(|legacy| legacy.get::<Object>(key.as_bytes()))
+        .and_then(|value| resolve_destination(&value, page_index))
+        .or_else(|| named.get(&key).copied())
 }
 
 fn resolve_destination(dest: &Object, page_index: &HashMap<ObjRef, usize>) -> Option<usize> {
@@ -106,33 +121,17 @@ fn resolve_destination(dest: &Object, page_index: &HashMap<ObjRef, usize>) -> Op
     }
 }
 
-fn named_destination_page(
+fn collect_destinations(
     doc: &Pdf,
-    dest: &Object,
-    page_index: &HashMap<ObjRef, usize>,
-) -> Option<usize> {
-    let key = match dest {
-        Object::Name(name) => std::str::from_utf8(name.as_ref()).ok()?.to_owned(),
-        Object::String(name) => decode_pdf_string(name.as_bytes()),
-        _ => return None,
-    };
-    let xref = doc.xref();
-    let catalog = xref.get::<Dict>(xref.root_id())?;
-    if let Some(legacy) = catalog.get::<Dict>("Dests")
-        && let Some(value) = legacy.get::<Object>(key.as_bytes())
-        && let Some(page) = resolve_destination(&value, page_index)
-    {
-        return Some(page);
-    }
-    let names = catalog.get::<Dict>("Names")?.get::<Dict>("Dests")?;
-    name_tree_destination(&names, &key, page_index)
-}
-
-fn name_tree_destination(
     node: &Dict,
-    target: &str,
     page_index: &HashMap<ObjRef, usize>,
-) -> Option<usize> {
+    named: &mut HashMap<String, usize>,
+    depth: usize,
+    visited: &mut HashSet<ObjRef>,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     if let Some(names) = node.get::<Array>("Names") {
         let values: Vec<Object> = names.iter().collect();
         for pair in values.chunks_exact(2) {
@@ -141,14 +140,23 @@ fn name_tree_destination(
                 Object::Name(name) => name.as_str().to_owned(),
                 _ => continue,
             };
-            if name == target {
-                return resolve_destination(&pair[1], page_index);
+            if let Some(page) = resolve_destination(&pair[1], page_index) {
+                named.entry(name).or_insert(page);
             }
         }
     }
-    node.get::<Array>("Kids")?
-        .iter::<Dict>()
-        .find_map(|child| name_tree_destination(&child, target, page_index))
+    if let Some(kids) = node.get::<Array>("Kids") {
+        for kid in kids.raw_iter() {
+            let child = match kid {
+                MaybeRef::Ref(id) if visited.insert(id) => doc.xref().get::<Dict>(id.into()),
+                MaybeRef::NotRef(Object::Dict(child)) => Some(child),
+                _ => None,
+            };
+            if let Some(child) = child {
+                collect_destinations(doc, &child, page_index, named, depth + 1, visited);
+            }
+        }
+    }
 }
 
 /// The page index an explicit destination array (`[pageRef /XYZ …]`) points to —
@@ -183,8 +191,7 @@ pub struct PdfLink {
 /// Extract the clickable `/Link` annotations for every page, indexed by page;
 /// pages with none get an empty vec. Rotated pages are skipped for now (their
 /// annotation rectangles would need rotating to line up with the render).
-pub fn page_links(doc: &Pdf) -> Vec<Vec<PdfLink>> {
-    let page_index = build_page_index(doc);
+pub fn page_links(doc: &Pdf, page_index: &HashMap<ObjRef, usize>) -> Vec<Vec<PdfLink>> {
     let mut out = Vec::with_capacity(doc.pages().len());
     for page in doc.pages().iter() {
         let mut links = Vec::new();
@@ -203,7 +210,7 @@ pub fn page_links(doc: &Pdf) -> Vec<Vec<PdfLink>> {
                     continue;
                 }
                 let (Some(target), Some(r)) =
-                    (link_target(&annot, &page_index), annot.get::<Rect>("Rect"))
+                    (link_target(&annot, page_index), annot.get::<Rect>("Rect"))
                 else {
                     continue;
                 };
@@ -274,7 +281,7 @@ fn link_target(annot: &Dict, page_index: &HashMap<ObjRef, usize>) -> Option<Link
 
 /// Map every page's object reference to its 0-based index by walking the page
 /// tree, so destinations (which reference a page by object ref) can be resolved.
-fn build_page_index(doc: &Pdf) -> HashMap<ObjRef, usize> {
+pub fn build_page_index(doc: &Pdf) -> HashMap<ObjRef, usize> {
     let xref = doc.xref();
     let mut map = HashMap::new();
     let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
