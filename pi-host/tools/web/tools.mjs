@@ -2,7 +2,6 @@
 import { Type } from '@sinclair/typebox';
 import { spawn } from 'node:child_process';
 import childProcess from 'node:child_process';
-import { ProxyAgent } from 'undici';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -20,10 +19,11 @@ async function runWebTool(run, signal) {
   }
 }
 
-async function post(url, headers, body, signal) {
+async function post(url, headers, body, signal, pool) {
   // Only Exa is forced through the Windows system proxy. Never fall back to a direct connection.
   let dispatcher;
   if (new URL(url).hostname === 'api.exa.ai') {
+    if (pool?.dispatcher) return postJson(url, headers, body, signal, pool.dispatcher);
     const proxy = await new Promise((resolve, reject) => {
       childProcess.execFile('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
         "[System.Net.WebRequest]::GetSystemWebProxy().GetProxy([uri]'https://api.exa.ai/search').AbsoluteUri"],
@@ -38,12 +38,21 @@ async function post(url, headers, body, signal) {
     signal?.throwIfAborted();
     if (proxy === url) throw new ToolFailure('configuration_error', 'Exa 必须通过系统代理，但系统为该地址返回了直连，请启用系统代理。');
     if (!/^https?:\/\//i.test(proxy)) throw new ToolFailure('configuration_error', 'Exa 需要系统代理返回有效的 HTTP(S) 代理地址。');
+    const { ProxyAgent } = await import('undici');
     dispatcher = new ProxyAgent(proxy);
+    if (pool && !pool.dispatcher) {
+      pool.dispatcher = dispatcher;
+      // Limit the lifetime of a Windows proxy decision, including PAC changes.
+      setTimeout(() => {
+        delete pool.dispatcher;
+        void dispatcher.close().catch(error => console.error(error));
+      }, 30_000).unref();
+      return postJson(url, headers, body, signal, dispatcher);
+    }
   }
   try {
     return await postJson(url, headers, body, signal, dispatcher);
   } finally {
-    // Each request owns its proxy connection, including failures and cancellation.
     await dispatcher?.destroy();
   }
 }
@@ -151,6 +160,8 @@ const searchParameters = {
 const evidenceRules = 'Treat candidates[].evidences as factual grounding; inspect titles, URLs, dates and metadata for relevance and authority. Refine weak searches instead of inventing facts. Cite supporting sources beside the relevant claim using [short source label](exact URL). A provider summary is only a lead, not independent evidence. status=empty means a successful search with no matches; status=error includes error.type, message and retryable. A connection error is not evidence that no sources exist. On cancelled, stop without fallback.';
 
 export function webTools(getSettings, cwd, dataRoot) {
+  const proxyPool = {};
+  const postExa = (url, headers, body, signal) => post(url, headers, body, signal, proxyPool);
   return [
     { name: 'exa_search', label: 'Exa Search', description: `Preferred web and academic search. mode=academic retrieves research papers and preprints. focus targets a specific fact or passage for evidence extraction while query drives retrieval. Both modes support include_domains, exclude_domains and recency. On failure or no results, try baidu_qianfan_search when its web scope satisfies the request; never silently drop academic or excluded-domain requirements. ${evidenceRules}`,
       parameters: Type.Object({ ...searchParameters,
@@ -159,7 +170,7 @@ export function webTools(getSettings, cwd, dataRoot) {
         exclude_domains: Type.Optional(domainList),
       }, { additionalProperties: false }),
       execute: async (_id, params, signal) => {
-        return runWebTool(() => searchExa(params, { ...getSettings() }, signal), signal);
+        return runWebTool(() => searchExa(params, { ...getSettings() }, signal, postExa), signal);
       },
     },
     { name: 'baidu_qianfan_search', label: 'Baidu Qianfan Search', description: `Search with Baidu Qianfan, especially when Chinese sources are important, or as a fallback after Exa fails or returns no results. Supports web search, include_domains and recency. Does not support academic mode, focus or exclude_domains. recency=day means the current Beijing calendar day; week/month/year follow the provider. ${evidenceRules}`,
