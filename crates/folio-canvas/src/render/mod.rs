@@ -156,11 +156,15 @@ pub fn shape_text(
 ) -> (Vec<ShapedTextLine>, Pixels) {
     shape_with_breaks(
         text, font_size_world, camera, color, wrap_width_world, font_family, font_cfg,
-        window, &Default::default(),
+        window, &Default::default(), 0..usize::MAX,
     )
 }
 
 type LineBreaks = std::cell::OnceCell<Vec<std::ops::Range<usize>>>;
+
+fn screen_font_size(camera: &Camera, world: f64) -> Pixels {
+    camera.scale(world).max(px(1.0))
+}
 
 #[allow(clippy::too_many_arguments)]
 fn shape_with_breaks(
@@ -173,8 +177,9 @@ fn shape_with_breaks(
     font_cfg: &CanvasFontConfig,
     window: &Window,
     breaks: &LineBreaks,
+    rows: std::ops::Range<usize>,
 ) -> (Vec<ShapedTextLine>, Pixels) {
-    let font_size = camera.scale(font_size_world).max(px(1.0));
+    let font_size = screen_font_size(camera, font_size_world);
     let line_height = font_size * LINE_HEIGHT as f32;
     let wrap_px = wrap_width_world.map(|w| px(w as f32).max(px(1.0)));
     let font = canvas_font_with(font_family, font_cfg);
@@ -220,7 +225,8 @@ fn shape_with_breaks(
         }
         ranges
     });
-    let lines = ranges.iter().map(|range| {
+    let visible = &ranges[rows.start.min(ranges.len())..rows.end.min(ranges.len())];
+    let lines = visible.iter().map(|range| {
         let line = shape_one(&text[range.clone()], font_size);
         ShapedTextLine { width: line.width, line, byte_range: range.clone() }
     }).collect();

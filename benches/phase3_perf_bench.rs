@@ -53,7 +53,8 @@ impl Render for Bench {
 
 fn main() {
     let stage = std::env::args().nth(1).unwrap_or_default();
-    let audit = stage == "audit";
+    let view = stage == "audit-view";
+    let audit = stage == "audit" || view;
     let mut scene = Scene::new();
     for i in 0..500 {
         let mut e = Element::new(
@@ -267,8 +268,25 @@ fn main() {
                         measure("zoom_layout", 40, |i| shape(1.01 + i as f64 * 0.01));
                         measure("repeat_layout", 40, |_| shape(1.));
                         let unique = (0..n).map(|i| format!("画布 Folio {i:03} e\u{301} 🖊️ ")).collect::<String>();
-                        measure("unique_layout", 20, |i| cache.shaped(&unique, 16., render::SYSTEM_FONT,
-                            &cfg, Some(480.), black(), &Camera { zoom: 1. + i as f64 * 0.01, ..Default::default() }, window));
+                        measure(if view { "unique_view" } else { "unique_layout" }, 20, |i| {
+                            cache.shaped_in_view(&unique, 16., render::SYSTEM_FONT, &cfg, Some(480.),
+                                black(), &Camera { zoom: 1. + i as f64 * 0.01, ..Default::default() },
+                                window, view.then_some(px(0.)..px(640.)))
+                        });
+                        if view && n == 256 {
+                            let cam = Camera { zoom: 1.125, ..Default::default() };
+                            let middle = cache.shaped_in_view(&unique, 16., render::SYSTEM_FONT,
+                                &cfg, Some(480.), black(), &cam, window, Some(px(900.)..px(1540.)));
+                            let all = cache.shaped(&unique, 16., render::SYSTEM_FONT,
+                                &cfg, Some(480.), black(), &cam, window);
+                            let end = middle.first_line + middle.lines.len();
+                            assert!(middle.first_line > 0 && end < all.lines.len());
+                            assert!(middle.line_height * middle.first_line as f32 <= px(900.));
+                            assert!(middle.line_height * end as f32 >= px(1540.));
+                            assert!(middle.lines.iter().map(|l| (&l.byte_range, l.width))
+                                .eq(all.lines[middle.first_line..end].iter().map(|l| (&l.byte_range, l.width))));
+                            println!("middle={}..{end} full={}", middle.first_line, all.lines.len());
+                        }
                         continue;
                     }
                     measure("wrap", 10, |i| {

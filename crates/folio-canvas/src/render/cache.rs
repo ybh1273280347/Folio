@@ -319,7 +319,9 @@ impl RenderCache {
     }
 }
 
+#[derive(Clone)]
 pub struct ShapedText {
+    pub first_line: usize,
     pub lines: Arc<Vec<super::ShapedTextLine>>,
     pub line_height: Pixels,
 }
@@ -351,7 +353,7 @@ fn painted_ribbon_tracks_translation_camera_and_changed_tip() {
 
 #[derive(Default)]
 pub struct TextCache {
-    entries: RefCell<HashMap<u64, ShapedText>>,
+    entries: RefCell<HashMap<(u64, std::ops::Range<usize>), ShapedText>>,
     breaks: RefCell<HashMap<u64, super::LineBreaks>>,
 }
 
@@ -377,6 +379,25 @@ impl TextCache {
         camera: &Camera,
         window: &gpui::Window,
     ) -> ShapedText {
+        self.shaped_in_view(text, font_size_world, font_family, font_cfg, wrap_width_world,
+            color, camera, window, None)
+    }
+
+    /// Vertical clip is relative to the text origin in logical pixels. Editors
+    /// request all rows so selection and caret math keep full document indices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shaped_in_view(
+        &self,
+        text: &str,
+        font_size_world: f64,
+        font_family: &str,
+        font_cfg: &super::CanvasFontConfig,
+        wrap_width_world: Option<f64>,
+        color: gpui::Hsla,
+        camera: &Camera,
+        window: &gpui::Window,
+        clip: Option<std::ops::Range<Pixels>>,
+    ) -> ShapedText {
         let (layout, fp) = text_fingerprint(
             text,
             font_size_world,
@@ -386,15 +407,24 @@ impl TextCache {
             color,
             camera,
         );
-        if let Some(hit) = self.entries.borrow().get(&fp) {
-            return ShapedText {
-                lines: hit.lines.clone(),
-                line_height: hit.line_height,
-            };
-        }
         let mut breaks = self.breaks.borrow_mut();
         if breaks.len() >= MAX_ENTRIES && !breaks.contains_key(&layout) {
             breaks.clear();
+        }
+        let breaks = breaks.entry(layout).or_default();
+        // Include one extra row for glyph overhang, then align to groups of
+        // eight so a small pan doesn't invalidate all visible lines.
+        let rows = clip.map_or(0..usize::MAX, |clip| {
+            let height = super::screen_font_size(camera, font_size_world) * crate::scene::LINE_HEIGHT as f32;
+            let start = ((clip.start / height - 1.) / 8.).floor() * 8.;
+            let end = ((clip.end / height + 1.) / 8.).ceil() * 8.;
+            start as usize..end as usize
+        });
+        let key = |count: usize| (fp, rows.start.min(count)..rows.end.min(count));
+        if let Some(ranges) = breaks.get()
+            && let Some(hit) = self.entries.borrow().get(&key(ranges.len()))
+        {
+            return hit.clone();
         }
         let (lines, line_height) = super::shape_with_breaks(
             text,
@@ -405,9 +435,12 @@ impl TextCache {
             font_family,
             font_cfg,
             window,
-            breaks.entry(layout).or_default(),
+            breaks,
+            rows.clone(),
         );
+        let key = key(breaks.get().unwrap().len());
         let shaped = ShapedText {
+            first_line: key.1.start,
             lines: Arc::new(lines),
             line_height,
         };
@@ -415,13 +448,7 @@ impl TextCache {
         if entries.len() >= MAX_ENTRIES {
             entries.clear();
         }
-        entries.insert(
-            fp,
-            ShapedText {
-                lines: shaped.lines.clone(),
-                line_height: shaped.line_height,
-            },
-        );
+        entries.insert(key, shaped.clone());
         shaped
     }
 }
