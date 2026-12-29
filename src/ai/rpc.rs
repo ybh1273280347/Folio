@@ -95,6 +95,16 @@ struct Route {
     project: String,
     session: Option<String>,
     sender: mpsc::Sender<RpcInbound>,
+    wake: async_channel::Sender<()>,
+}
+
+impl Route {
+    fn deliver(&self, message: RpcInbound) {
+        if self.sender.send(message).is_ok() {
+            // One pending wake drains every route belonging to this pane.
+            let _ = self.wake.try_send(());
+        }
+    }
 }
 
 pub struct Host {
@@ -153,6 +163,8 @@ impl Host {
         let mut command = Command::new("node");
         command
             .arg(script)
+            .env("NODE_COMPILE_CACHE", crate::storage::data_directory()
+                .map_err(|e| e.to_string())?.join("ai/node-cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -194,46 +206,53 @@ impl Host {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                let value: Value = match serde_json::from_str(&line) {
+                let mut value: Value = match serde_json::from_str(&line) {
                     Ok(value) => value,
                     Err(error) => {
                         for route in dispatch.lock().expect("routes lock").values() {
-                            let _ = route
-                                .sender
-                                .send(RpcInbound::Stderr(crate::i18n::ai::err_rpc_protocol(&error)));
+                            route.deliver(RpcInbound::Stderr(crate::i18n::ai::err_rpc_protocol(&error)));
                         }
                         continue;
                     }
                 };
-                let message = match value["type"].as_str().unwrap_or("") {
-                    "response" => RpcInbound::Response {
-                        command: value["command"].as_str().unwrap_or("").into(),
-                        success: value["success"].as_bool() == Some(true),
-                        data: value.get("data").cloned(),
-                        error: value["error"].as_str().map(str::to_owned),
-                    },
-                    "extension_ui_request" => RpcInbound::ExtensionUiRequest(value.clone()),
-                    "workspace_tool_request"
-                    | "workspace_tool_cancel" => {
-                        match WorkspaceToolRequest::from_host_message(value.clone()) {
-                            Ok(request) => RpcInbound::WorkspaceTool(request),
-                            Err(error) => RpcInbound::Stderr(crate::i18n::ai::err_rpc_protocol(&error)),
-                        }
-                    }
-                    _ => RpcInbound::Event(value.clone()),
-                };
-                for (id, route) in dispatch.lock().expect("routes lock").iter() {
+                let kind = value["type"].as_str().unwrap_or("");
+                let routes = dispatch.lock().expect("routes lock");
+                let targets: Vec<_> = routes.iter().filter_map(|(id, route)| {
                     let addressed = if let Some(target) = value["routeId"].as_str() {
                         target == id
                     } else {
                         value["projectKey"].as_str() == Some(route.project.as_str())
-                            && (route.session.is_none()
-                                || value["sessionId"].as_str() == route.session.as_deref())
+                            && match &route.session {
+                                Some(session) => value["sessionId"].as_str() == Some(session.as_str()),
+                                None => matches!(kind, "session_status" | "session_info_changed"
+                                    | "agent_settled" | "title_error" | "workspace_tool_request"
+                                    | "workspace_tool_cancel"),
+                            }
                     };
-                    if addressed {
-                        let _ = route.sender.send(message.clone());
+                    addressed.then_some(route)
+                }).collect();
+                let Some((first, others)) = targets.split_first() else { continue };
+                let message = match kind {
+                    "response" => RpcInbound::Response {
+                        command: value["command"].as_str().unwrap_or("").into(),
+                        success: value["success"].as_bool() == Some(true),
+                        data: value.get_mut("data").map(Value::take),
+                        error: value["error"].as_str().map(str::to_owned),
+                    },
+                    "extension_ui_request" => RpcInbound::ExtensionUiRequest(value),
+                    "workspace_tool_request"
+                    | "workspace_tool_cancel" => {
+                        match WorkspaceToolRequest::from_host_message(value) {
+                            Ok(request) => RpcInbound::WorkspaceTool(request),
+                            Err(error) => RpcInbound::Stderr(crate::i18n::ai::err_rpc_protocol(&error)),
+                        }
                     }
+                    _ => RpcInbound::Event(value),
+                };
+                for route in others {
+                    route.deliver(message.clone());
                 }
+                first.deliver(message);
             }
         });
         let diagnostic_routes = Arc::clone(&routes);
@@ -247,7 +266,7 @@ impl Host {
                     .filter(|route| route.session.is_none())
                 {
                     // Request errors are routed in responses; a different session's stderr is not a chat error.
-                    let _ = route.sender.send(RpcInbound::Stderr(line.clone()));
+                    route.deliver(RpcInbound::Stderr(line.clone()));
                 }
             }
         });
@@ -267,7 +286,7 @@ impl Host {
                         let _ = exited_tx.send(());
                         let code = status.ok().flatten().and_then(|status| status.code());
                         for route in wait_routes.lock().expect("routes lock").values() {
-                            let _ = route.sender.send(RpcInbound::Exited(code));
+                            route.deliver(RpcInbound::Exited(code));
                         }
                         break;
                     }
@@ -371,18 +390,21 @@ impl Drop for Host {
 pub struct RpcClient {
     host: Arc<Host>,
     route: String,
+    project: String,
     cwd: PathBuf,
     session: Option<String>,
     pub inbound: mpsc::Receiver<RpcInbound>,
 }
 impl RpcClient {
-    pub fn connect(host: Arc<Host>, cwd: &Path, session: Option<String>) -> Self {
+    pub fn connect(host: Arc<Host>, cwd: &Path, session: Option<String>, wake: async_channel::Sender<()>) -> Self {
+        let project = project_key(cwd);
         let route = uuid::Uuid::new_v4().to_string();
         let (sender, inbound) = mpsc::channel();
         host.routes.lock().expect("routes lock").insert(
             route.clone(),
             Route {
-                project: project_key(cwd),
+                project: project.clone(),
+                wake,
                 session: session.clone(),
                 sender,
             },
@@ -390,6 +412,7 @@ impl RpcClient {
         Self {
             host,
             route,
+            project,
             cwd: cwd.into(),
             session,
             inbound,
@@ -401,7 +424,7 @@ impl RpcClient {
         obj.insert("requestId".into(), json!(id));
         obj.insert("routeId".into(), json!(self.route));
         obj.insert("cwd".into(), json!(self.cwd));
-        obj.insert("projectKey".into(), json!(project_key(&self.cwd)));
+        obj.insert("projectKey".into(), json!(self.project));
         obj.entry("sessionId")
             .or_insert_with(|| json!(self.session));
         if !self.host.alive.load(Ordering::Acquire) {

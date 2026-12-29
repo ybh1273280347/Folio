@@ -67,6 +67,7 @@ pub(super) struct SessionChanges {
 
 pub(super) struct Session {
     pub(super) host: Arc<rpc::Host>,
+    wake: async_channel::Sender<()>,
     pub(super) runtime_id: String,
     pub(super) last_sequence: u64,
     pub(super) cwd: PathBuf,
@@ -97,8 +98,9 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn new(host: Arc<rpc::Host>, cwd: PathBuf, runtime_id: String) -> Self {
+    pub(super) fn new(host: Arc<rpc::Host>, cwd: PathBuf, runtime_id: String, wake: async_channel::Sender<()>) -> Self {
         Self {
+            wake,
             host,
             runtime_id,
             last_sequence: 0,
@@ -134,7 +136,7 @@ impl Session {
             return;
         }
         self.startup_error = None;
-        let client = RpcClient::connect(self.host.clone(), &self.cwd, Some(self.runtime_id.clone()));
+        let client = RpcClient::connect(self.host.clone(), &self.cwd, Some(self.runtime_id.clone()), self.wake.clone());
         match client.send(serde_json::json!({"type":"snapshot"})) {
             Ok(_) => {
                 let _ = client.get_available_models();
@@ -363,6 +365,7 @@ impl Session {
                     self.handle_assistant_delta(event);
                 }
             }
+            RpcInbound::Event(ev) if ev["type"] == "message_update" => self.handle_session_event(&ev),
             RpcInbound::Event(ev) => match serde_json::from_value::<SessionEvent>(ev) {
                 Ok(event) => {
                     let event = serde_json::to_value(event).expect("typed session event is serializable");

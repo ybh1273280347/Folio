@@ -5,7 +5,6 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { format } from 'node:util';
-import OpenAI from 'openai';
 import { createAgentSession, SessionManager, ModelRuntime, initTheme,
   createCodemodeExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
 import { folioResources, folioMcp } from './sessions/resources.mjs';
@@ -325,6 +324,12 @@ async function createRecord(cwd, manager, replacement) {
       record.partialLog.record(manager.getSessionFile(), record.partialParentId, assistantMessageEvent, partial);
       // Reconnects use the cumulative snapshot; the live panel needs only deltas and the active tool call.
       if (assistantMessageEvent.type.startsWith('toolcall_')) {
+        if (assistantMessageEvent.type === 'toolcall_start') record.nextPreview = 0;
+        if (assistantMessageEvent.type === 'toolcall_delta') {
+          const now = performance.now();
+          if (now < record.nextPreview) return;
+          record.nextPreview = now + 100;
+        }
         assistantMessageEvent.toolCall ??= partial.content[assistantMessageEvent.contentIndex];
       }
       event = { type: event.type, assistantMessageEvent };
@@ -412,6 +417,7 @@ async function generateTitle(record, text) {
   const controller = new AbortController();
   record.titleController = controller;
   try {
+    const { default: OpenAI } = await import('openai');
     const client = new OpenAI({ baseURL: `${settings.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`,
       apiKey: 'magpie', timeout: 30000, maxRetries: 0 });
     const response = await client.chat.completions.create({ model: settings.titleModelId,

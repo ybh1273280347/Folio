@@ -55,6 +55,7 @@ path = "benches/windows_frames.rs"
 required-features = ["frame-bench"]
 
 [dependencies]
+async-channel = "2.5"
 base64 = "0.22.1"
 comrak = { version = "0.59.0", default-features = false, features = ["cli"] }
 dirs = "6.0.0"

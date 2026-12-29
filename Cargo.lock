@@ -2623,6 +2623,7 @@ name = "folio-gpui-prototype"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "async-channel",
  "base64 0.22.1",
  "chrono",
  "comrak",
