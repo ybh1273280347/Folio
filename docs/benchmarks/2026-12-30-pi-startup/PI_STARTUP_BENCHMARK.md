@@ -78,3 +78,14 @@ node scripts/pi-host-startup-benchmark.mjs --cold-runs 3 --warm-runs 3 --models-
    - `ModelRuntime.create()` 首次 46–57 ms、每次新会话 10–12 ms；
    - `configureModels` 在 HTTP 模式下每次新会话重复拉取 `/v1/models`（未按配置版本去重缓存），首轮 26.5 ms、次轮 4.3 ms（真实远程网关下代价更高）；
    - `resources_reload` 首次 20 ms、每次新会话 ~8 ms（其中 `resources_extend` 重复扫描内置与用户技能目录占 5.5–13.6 ms）。
+
+## 优化阶段 1：模型发现按配置版本缓存与在途合并
+
+- **改动**：[pi-host/host.mjs](../../../pi-host/host.mjs) 按 `modelsConfigVersion + baseUrl` 合并在途 `/v1/models` 请求并缓存结果；`configure` 递增版本号并清空缓存，所有活动会话共享单次刷新；失败时立即清理缓存允许重试；本地 `models.json` 按文件 `stat` 签名复用解析结果；同步修补 `configure` 遇到已移除模型时传 `undefined` 给 `session.setModel` 的问题。
+- **验证**：[startup-opt.test.mjs](../../../pi-host/test/startup-opt.test.mjs) 覆盖失败重试、并发在途合并、后续复用、`configure` 失效刷新与 `models.json` 覆盖；回环 HTTP 热缓存复测见 [opt1-models-http-warm.json](opt1-models-http-warm.json)。
+
+| 指标（http / warm，3 轮中位数） | 基线 | 阶段 1 后 | 变化 |
+|---|---:|---:|---:|
+| 宿主生命周期内 `/v1/models` 请求次数（2 会话） | 2 | **1** | -50%（并发/后续 0 重复请求） |
+| 第 2 会话 `configure_models` | 4.32 ms | **1.23 ms** | -71.5%（真实远程网关省去整次 RTT） |
+

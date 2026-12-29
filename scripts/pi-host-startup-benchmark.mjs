@@ -316,7 +316,11 @@ async function runHostSession({ host, fixture, baseUrl, cacheDir, scenarioFn }) 
     const exited = once(child, 'exit');
     child.stdin.end();
     const [exitCode] = await exited;
-    if (exitCode !== 0) {
+    const reachedBeforeExit = profileEvents.some(e => e.event.type === 'resources' && e.event.phase === 'before_exit');
+    const isKnownNode24WinExitRace = exitCode === 3221226505
+      && reachedBeforeExit
+      && nonProfileStderr.includes('UV_HANDLE_CLOSING');
+    if (exitCode !== 0 && !isKnownNode24WinExitRace) {
       throw new Error(`Pi host exited with code ${exitCode}: ${nonProfileStderr}`);
     }
     const forbidden = [

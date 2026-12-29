@@ -141,6 +141,9 @@ const listedSessionFiles = new Map();
 const historyDirectories = new Map();
 const key = (project, id) => sessions.identity(project, id);
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
+let modelsConfigVersion = 0;
+let localModelsCache;
+let remoteModelsCache;
 let exiting = false;
 
 function saveMetadata(snapshot = metadata) {
@@ -234,28 +237,57 @@ function uiContext(record) {
 
 async function configureModels(record) {
   const startMs = profileEnabled ? performance.now() : 0;
+  const version = modelsConfigVersion;
   const baseUrl = `${settings.baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
   const modelsFile = path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi', 'agent'), 'models.json');
-  const configured = measureSync('configure_models_read_json', () =>
-    (fs.existsSync(modelsFile) ? JSON.parse(fs.readFileSync(modelsFile, 'utf8')).providers?.magpie : undefined));
+  const stat = fs.statSync(modelsFile, { throwIfNoEntry: false });
+  const localStamp = stat ? `${modelsFile}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}` : `${modelsFile}\0missing`;
+  let localCacheHit = false;
+  let configured;
+  if (localModelsCache?.stamp === localStamp) {
+    configured = localModelsCache.configured;
+    localCacheHit = true;
+  } else {
+    configured = measureSync('configure_models_read_json', () =>
+      (stat ? JSON.parse(fs.readFileSync(modelsFile, 'utf8')).providers?.magpie : undefined));
+    localModelsCache = { stamp: localStamp, configured };
+  }
   let models = configured?.models;
   const source = models?.length ? 'models.json' : 'http';
+  let cacheHit = localCacheHit;
   if (!models?.length) {
-    models = await measureAsync('configure_models_http_fetch', async () => {
-      const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(20000) });
-      if (!response.ok) throw new Error(`Magpie models: HTTP ${response.status}`);
-      return (await response.json()).data.map(m => ({ id: m.id, name: m.name ?? m.id,
-        reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32768,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
-    });
+    const remoteKey = `${version}\0${baseUrl}`;
+    cacheHit = remoteModelsCache?.key === remoteKey;
+    if (!cacheHit) {
+      const entry = {
+        key: remoteKey,
+        promise: measureAsync('configure_models_http_fetch', async () => {
+          const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(20000) });
+          if (!response.ok) throw new Error(`Magpie models: HTTP ${response.status}`);
+          return (await response.json()).data.map(m => ({ id: m.id, name: m.name ?? m.id,
+            reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32768,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
+        }),
+      };
+      remoteModelsCache = entry;
+      try {
+        models = await entry.promise;
+      } catch (error) {
+        if (remoteModelsCache === entry) remoteModelsCache = undefined;
+        throw error;
+      }
+    } else {
+      models = await remoteModelsCache.promise;
+    }
   }
   if (record.disposal) return;
   measureSync('configure_models_register_provider', () =>
-    record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models }));
+    record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models: models.map(m => ({ ...m })) }));
   if (record.session?.model?.provider === 'magpie' && !record.running) {
-    await record.session.setModel(record.models.getModel('magpie', record.session.model.id));
+    const updated = record.models.getModel('magpie', record.session.model.id);
+    if (updated) await record.session.setModel(updated);
   }
-  if (profileEnabled) recordSpan('configure_models', startMs, performance.now(), { source, modelCount: models.length });
+  if (profileEnabled) recordSpan('configure_models', startMs, performance.now(), { source, cacheHit, modelCount: models.length });
 }
 
 async function createRecord(cwd, manager, replacement) {
@@ -579,6 +611,8 @@ async function dispatch(command) {
     projectKey: command.projectKey, sessionId: command.sessionId, command: command.type, success: true, data: data ?? {} });
   if (command.type === 'configure') {
     settings = command.settings;
+    modelsConfigVersion += 1;
+    remoteModelsCache = undefined;
     await Promise.all([...sessions.records()].map(configureModels));
     return response();
   }
