@@ -134,7 +134,12 @@ pub(super) fn split_injected_prompt(
     if let Some(first) = lines.peek()
         && let Some(rest) = first.strip_prefix('@')
         && !rest.trim().is_empty()
-        && !rest.contains(' ')
+        // A spaced @mention is ordinary prose unless the attachment separator
+        // and the annotation header identify a generated prompt.
+        && (!rest.contains(' ') || {
+            let mut after = lines.clone().skip(1);
+            after.next() == Some("") && super::questions::HEADER.lines().all(|line| after.next() == Some(line))
+        })
     {
         attached_file = Some(rest.trim().to_owned());
         lines.next();
