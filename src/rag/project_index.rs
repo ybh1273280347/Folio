@@ -92,12 +92,13 @@ impl<'a> ProjectIndex<'a> {
         drafts: &[DirtyDocument],
         allowed: Option<&HashSet<String>>,
         cancelled: &AtomicBool,
-    ) -> Result<SearchResponse, RagError> {
+    ) -> Result<(SearchResponse, bool), RagError> {
         if cancelled.load(Ordering::Relaxed) {
             return Err(RagError::cancelled());
         }
         let embed = EmbeddingClient::from_config(self.config).ok();
         let rerank = RerankClient::from_config(self.config).ok();
+        let mut did_initial_sync = false;
         if !eligible.is_empty() && !self.store.has_indexed_documents().map_err(store_error)? {
             self.sync(
                 eligible,
@@ -105,9 +106,10 @@ impl<'a> ProjectIndex<'a> {
                 embed.as_ref(),
                 cancelled,
             )?;
+            did_initial_sync = true;
         }
         let derived = load_derived_markdown_entries(self.root);
-        search_project(
+        let response = search_project(
             &mut self.store,
             request,
             drafts,
@@ -123,7 +125,8 @@ impl<'a> ProjectIndex<'a> {
                     .map(|entry| entry.source_pdf_path.as_str())
             },
             cancelled,
-        )
+        )?;
+        Ok((response, did_initial_sync))
     }
 
     pub(crate) fn upgrade_pdf(
@@ -318,7 +321,7 @@ mod tests {
             text: "# Working\n\ntransientdraft".into(),
         }];
         let running = AtomicBool::new(false);
-        let response = index
+        let (response, did_sync) = index
             .search(
                 &request("transientdraft"),
                 &eligible,
@@ -327,6 +330,7 @@ mod tests {
                 &running,
             )
             .unwrap();
+        assert!(did_sync);
         assert_eq!(response.indexed_files, 1);
         assert!(
             response
@@ -348,9 +352,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "cancelled");
         assert_eq!(index.snapshot().unwrap().0.indexed_files, 1);
-        let response = index
+        let (response, did_sync_second) = index
             .search(&request("transientdraft"), &eligible, &[], None, &running)
             .unwrap();
+        assert!(!did_sync_second);
         assert!(
             response.results.is_empty(),
             "the draft must not leak into storage"

@@ -205,14 +205,14 @@ impl Workspace {
                         under_directory: params.under_directory,
                         limit: params.limit,
                     };
-                    let response = index.search(
+                    let (response, did_initial_sync) = index.search(
                         &search_req,
                         &eligible_paths,
                         &dirty_docs,
                         allowed_paths.as_ref(),
                         &cancelled,
                     )?;
-                    let snapshot = index.snapshot().ok();
+                    let snapshot = did_initial_sync.then(|| index.snapshot().ok()).flatten();
                     Ok((
                         json!({
                             "status": "ok",

@@ -29,6 +29,7 @@ use std::{
 };
 
 const EMBED_SYNC_PAGE: usize = 64;
+const SYNC_COMMIT_BATCH: usize = 64;
 
 pub struct SyncOptions<'a> {
     pub config: &'a RagConfig,
@@ -61,205 +62,217 @@ pub fn sync_project(
     let mut updated_files = 0usize;
     let mut skipped_unchanged = 0usize;
 
-    for rel_path in eligible_paths {
-        check_cancelled(cancelled)?;
+    for path_chunk in eligible_paths.chunks(SYNC_COMMIT_BATCH) {
+        let mut batch = store
+            .begin_batch()
+            .map_err(|e| RagError::new("store_error", e))?;
 
-        let Some(kind) = doc_kind(rel_path) else {
-            continue;
-        };
-        let abs_path = root.join(rel_path);
-        let meta = match fs::metadata(&abs_path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => {
-                return Err(RagError::new(
-                    "io_error",
-                    format!("读取文件属性失败 ({rel_path}): {err}"),
-                ));
-            }
-        };
-        let file_size = meta.len() as i64;
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos() as i64);
+        for rel_path in path_chunk {
+            check_cancelled(cancelled)?;
 
-        if let Some(prev) = existing.get(rel_path)
-            && prev.mtime_ns == mtime_ns
-            && prev.file_size == file_size
-            && derived_markdown.get(rel_path).is_none_or(|entry| {
-                fs::read(&abs_path)
-                    .is_ok_and(|bytes| sha256_hex(&bytes) == entry.markdown_hash)
-            })
-        {
-            live_set.insert(rel_path.clone());
-            skipped_unchanged += 1;
-            continue;
-        }
+            let Some(kind) = doc_kind(rel_path) else {
+                continue;
+            };
+            let abs_path = root.join(rel_path);
+            let meta = match fs::metadata(&abs_path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(RagError::new(
+                        "io_error",
+                        format!("读取文件属性失败 ({rel_path}): {err}"),
+                    ));
+                }
+            };
+            let file_size = meta.len() as i64;
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i64);
 
-        // Deactivate only confirmed missing paths, including a removal between stat and read.
-        let bytes = match fs::read(&abs_path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => {
-                return Err(RagError::new("io_error", format!("读取文件失败 ({rel_path}): {err}")));
-            }
-        };
-        check_cancelled(cancelled)?;
-        live_set.insert(rel_path.clone());
-        let content_hash = sha256_hex(&bytes);
-        if kind == "md"
-            && let Some(export) = derived_markdown.get(rel_path)
-            && export.markdown_hash == content_hash
-            && rel_path
-                .strip_suffix("_folio-parse.md")
-                .is_some_and(|stem| {
-                    Path::new(&export.source_pdf_path)
-                        .file_stem()
-                        .is_some_and(|source_stem| source_stem.to_string_lossy().eq_ignore_ascii_case(stem.rsplit('/').next().unwrap_or(stem)))
+            if let Some(prev) = existing.get(rel_path)
+                && prev.mtime_ns == mtime_ns
+                && prev.file_size == file_size
+                && derived_markdown.get(rel_path).is_none_or(|entry| {
+                    fs::read(&abs_path)
+                        .is_ok_and(|bytes| sha256_hex(&bytes) == entry.markdown_hash)
                 })
-        {
-            let source_is_indexed = store
-                .active_documents()
-                .map_err(|err| RagError::new("store_error", err))?
-                .get(&export.source_pdf_path)
-                .is_some_and(|source| source.content_hash == export.source_pdf_hash)
-                || store.indexed_content_status(&export.source_pdf_hash)
-                    .map_err(|err| RagError::new("store_error", err))?
-                    .is_some();
-            if source_is_indexed {
-                // Reverting an edited export removes its independent Markdown index. The PDF
-                // remains live and owns the shared content chunks for the original export.
-                live_set.remove(rel_path);
-                updated_files += 1;
+            {
+                live_set.insert(rel_path.clone());
+                skipped_unchanged += 1;
                 continue;
             }
-        }
-        if kind == "pdf"
-            && (derived_hashes.contains(&content_hash) || has_folio_pdf_fingerprint(&bytes))
-        {
-            let derived_key = format!("derived:{content_hash}");
-            store
-                .upsert_document(
-                    rel_path,
-                    kind,
-                    &derived_key,
-                    mtime_ns,
-                    file_size,
-                    "derived",
-                    Some(""),
-                    Some("derived"),
-                    Some(&[]),
-                )
-                .map_err(|e| RagError::new("store_error", e))?;
-            updated_files += 1;
-            continue;
-        }
 
-        if let Some(status) = store
-            .indexed_content_status(&content_hash)
-            .map_err(|e| RagError::new("store_error", e))?
-        {
-            store
-                .upsert_document(
-                    rel_path,
-                    kind,
-                    &content_hash,
-                    mtime_ns,
-                    file_size,
-                    &status,
-                    None,
-                    None,
-                    None,
-                )
-                .map_err(|e| RagError::new("store_error", e))?;
-            updated_files += 1;
-            continue;
-        }
-
-        if kind == "pdf" {
-            if let Some(cached) = ocr::load_cached_pdf(root, rel_path, &content_hash) {
-                let status = if cached.needs_ocr {
-                    "needs_ocr"
-                } else {
-                    "indexed"
-                };
-                store
-                    .upsert_document(
+            // Deactivate only confirmed missing paths, including a removal between stat and read.
+            let bytes = match fs::read(&abs_path) {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(RagError::new("io_error", format!("读取文件失败 ({rel_path}): {err}")));
+                }
+            };
+            check_cancelled(cancelled)?;
+            live_set.insert(rel_path.clone());
+            let content_hash = sha256_hex(&bytes);
+            if kind == "md"
+                && let Some(export) = derived_markdown.get(rel_path)
+                && export.markdown_hash == content_hash
+                && rel_path
+                    .strip_suffix("_folio-parse.md")
+                    .is_some_and(|stem| {
+                        Path::new(&export.source_pdf_path)
+                            .file_stem()
+                            .is_some_and(|source_stem| source_stem.to_string_lossy().eq_ignore_ascii_case(stem.rsplit('/').next().unwrap_or(stem)))
+                    })
+            {
+                let source_is_indexed = existing
+                    .get(&export.source_pdf_path)
+                    .is_some_and(|source| source.content_hash == export.source_pdf_hash)
+                    || batch
+                        .has_active_document_hash(&export.source_pdf_path, &export.source_pdf_hash)
+                        .map_err(|err| RagError::new("store_error", err))?
+                    || batch
+                        .indexed_content_status(&export.source_pdf_hash)
+                        .map_err(|err| RagError::new("store_error", err))?
+                        .is_some();
+                if source_is_indexed {
+                    // Reverting an edited export removes its independent Markdown index. The PDF
+                    // remains live and owns the shared content chunks for the original export.
+                    live_set.remove(rel_path);
+                    updated_files += 1;
+                    continue;
+                }
+            }
+            if kind == "pdf"
+                && (derived_hashes.contains(&content_hash) || has_folio_pdf_fingerprint(&bytes))
+            {
+                let derived_key = format!("derived:{content_hash}");
+                batch
+                    .upsert_document_meta(
+                        rel_path,
+                        kind,
+                        &derived_key,
+                        mtime_ns,
+                        file_size,
+                        "derived",
+                        Some(0),
+                        Some("derived"),
+                        None,
+                        Some(&[]),
+                    )
+                    .map_err(|e| RagError::new("store_error", e))?;
+                updated_files += 1;
+            } else if let Some(status) = batch
+                .indexed_content_status(&content_hash)
+                .map_err(|e| RagError::new("store_error", e))?
+            {
+                batch
+                    .upsert_document_meta(
                         rel_path,
                         kind,
                         &content_hash,
                         mtime_ns,
                         file_size,
-                        status,
-                        Some(&cached.raw_text),
-                        Some(cached.parse_tier),
-                        Some(&cached.chunks),
+                        &status,
+                        None,
+                        None,
+                        None,
+                        None,
                     )
                     .map_err(|e| RagError::new("store_error", e))?;
                 updated_files += 1;
-            } else {
-                match super::extract::extract_and_chunk_pdf_with_pages(rel_path, &bytes) {
-                    Ok((extracted, pages)) => {
-                        ocr::write_pages_cache(&ocr::cache_dir(root, &content_hash), &pages, None)
-                            .map_err(|e| RagError::new("io_error", e))?;
-                        let status = if extracted.needs_ocr {
-                            "needs_ocr"
-                        } else {
-                            "indexed"
-                        };
-                        store
-                            .upsert_document(
-                                rel_path,
-                                kind,
-                                &content_hash,
-                                mtime_ns,
-                                file_size,
-                                status,
-                                Some(&extracted.raw_text),
-                                Some(extracted.parse_tier),
-                                Some(&extracted.chunks),
-                            )
-                            .map_err(|e| RagError::new("store_error", e))?;
-                        updated_files += 1;
-                    }
-                    Err(_) => {
-                        store
-                            .upsert_document(
-                                rel_path,
-                                kind,
-                                &content_hash,
-                                mtime_ns,
-                                file_size,
-                                "needs_ocr",
-                                Some(""),
-                                Some("fast_pdf"),
-                                Some(&[]),
-                            )
-                            .map_err(|e| RagError::new("store_error", e))?;
-                        updated_files += 1;
+            } else if kind == "pdf" {
+                if let Some(cached) = ocr::load_cached_pdf(root, rel_path, &content_hash) {
+                    let status = if cached.needs_ocr {
+                        "needs_ocr"
+                    } else {
+                        "indexed"
+                    };
+                    batch
+                        .upsert_document_meta(
+                            rel_path,
+                            kind,
+                            &content_hash,
+                            mtime_ns,
+                            file_size,
+                            status,
+                            Some(cached.byte_len),
+                            Some(cached.parse_tier),
+                            cached.total_pages.zip(cached.missing_pages),
+                            Some(&cached.chunks),
+                        )
+                        .map_err(|e| RagError::new("store_error", e))?;
+                    updated_files += 1;
+                } else {
+                    match super::extract::extract_and_chunk_pdf_with_pages(rel_path, &bytes) {
+                        Ok((extracted, pages)) => {
+                            ocr::write_pages_cache(&ocr::cache_dir(root, &content_hash), &pages, None)
+                                .map_err(|e| RagError::new("io_error", e))?;
+                            let status = if extracted.needs_ocr {
+                                "needs_ocr"
+                            } else {
+                                "indexed"
+                            };
+                            batch
+                                .upsert_document_meta(
+                                    rel_path,
+                                    kind,
+                                    &content_hash,
+                                    mtime_ns,
+                                    file_size,
+                                    status,
+                                    Some(extracted.byte_len),
+                                    Some(extracted.parse_tier),
+                                    extracted.total_pages.zip(extracted.missing_pages),
+                                    Some(&extracted.chunks),
+                                )
+                                .map_err(|e| RagError::new("store_error", e))?;
+                            updated_files += 1;
+                        }
+                        Err(_) => {
+                            batch
+                                .upsert_document_meta(
+                                    rel_path,
+                                    kind,
+                                    &content_hash,
+                                    mtime_ns,
+                                    file_size,
+                                    "needs_ocr",
+                                    Some(0),
+                                    Some("fast_pdf"),
+                                    None,
+                                    Some(&[]),
+                                )
+                                .map_err(|e| RagError::new("store_error", e))?;
+                            updated_files += 1;
+                        }
                     }
                 }
+            } else {
+                let text = String::from_utf8_lossy(&bytes);
+                let extracted = chunk_text_document(rel_path, kind, &text);
+                batch
+                    .upsert_document_meta(
+                        rel_path,
+                        kind,
+                        &content_hash,
+                        mtime_ns,
+                        file_size,
+                        "indexed",
+                        Some(extracted.byte_len),
+                        Some(extracted.parse_tier),
+                        None,
+                        Some(&extracted.chunks),
+                    )
+                    .map_err(|e| RagError::new("store_error", e))?;
+                updated_files += 1;
             }
-        } else {
-            let text = String::from_utf8_lossy(&bytes);
-            let extracted = chunk_text_document(rel_path, kind, &text);
-            store
-                .upsert_document(
-                    rel_path,
-                    kind,
-                    &content_hash,
-                    mtime_ns,
-                    file_size,
-                    "indexed",
-                    Some(&extracted.raw_text),
-                    Some(extracted.parse_tier),
-                    Some(&extracted.chunks),
-                )
-                .map_err(|e| RagError::new("store_error", e))?;
-            updated_files += 1;
         }
+
+        batch
+            .commit()
+            .map_err(|e| RagError::new("store_error", e))?;
     }
 
     for (markdown_path, export) in &derived_markdown {
@@ -364,6 +377,9 @@ fn sync_annotations(
     }
 
     let mut updated = 0usize;
+    let mut batch = store
+        .begin_batch()
+        .map_err(|e| RagError::new("store_error", e))?;
     for (dir, sidecar, pdf) in sidecars {
         let meta = match fs::metadata(&sidecar) {
             Ok(meta) => meta,
@@ -388,7 +404,7 @@ fn sync_annotations(
 
         let mut grouped: BTreeMap<String, Vec<AnnotationItem>> = BTreeMap::new();
         for item in items {
-        let item_is_pdf = crate::files::is_pdf(Path::new(&item.file));
+            let item_is_pdf = crate::files::is_pdf(Path::new(&item.file));
             if item_is_pdf != pdf || pdf && item.comment.is_empty() {
                 continue;
             }
@@ -418,22 +434,26 @@ fn sync_annotations(
                 continue;
             }
             live_set.insert(syn_path.clone());
-            store
-                .upsert_document(
+            batch
+                .upsert_document_meta(
                     &syn_path,
                     "annotation",
                     &hash,
                     mtime_ns,
                     source.len() as i64,
                     "indexed",
-                    Some(&extracted.raw_text),
+                    Some(extracted.byte_len),
                     Some(extracted.parse_tier),
+                    None,
                     Some(&extracted.chunks),
                 )
                 .map_err(|e| RagError::new("store_error", e))?;
             updated += 1;
         }
     }
+    batch
+        .commit()
+        .map_err(|e| RagError::new("store_error", e))?;
     Ok(updated)
 }
 

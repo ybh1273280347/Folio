@@ -10,10 +10,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
+const LEGACY_SCHEMA_VERSION: &str = "1";
 const CHUNKER_VERSION: &str = "2";
 const FTS_TOKENIZER: &str = "trigram";
 const KB_SEARCH_REVISION: &str = "kb_search_revision";
+const VEC_REVISION: &str = "vec_revision";
 
 static REGISTER_VEC: Once = Once::new();
 
@@ -90,7 +92,14 @@ pub struct StoreStats {
 
 pub struct RagStore {
     conn: Connection,
+    db_path: PathBuf,
     embed_dim: usize,
+}
+
+pub struct RagWriteBatch<'a> {
+    tx: Transaction<'a>,
+    lexical_changed: bool,
+    vec_changed: bool,
 }
 
 impl RagStore {
@@ -113,7 +122,11 @@ impl RagStore {
         )
         .map_err(|e| format!("配置 SQLite PRAGMA 失败: {e}"))?;
 
-        let mut store = Self { conn, embed_dim };
+        let mut store = Self {
+            conn,
+            db_path: db_path.to_path_buf(),
+            embed_dim,
+        };
         store.ensure_schema(embed_model, embed_dim, false)?;
         Ok(store)
     }
@@ -139,7 +152,11 @@ impl RagStore {
                 == Some(dim_str.as_str())
             && Self::get_meta(&conn, "embed_model").ok().flatten().as_deref() == Some(embed_model);
         if schema_ok {
-            return Ok(Self { conn, embed_dim });
+            return Ok(Self {
+                conn,
+                db_path: db_path.to_path_buf(),
+                embed_dim,
+            });
         }
         drop(conn);
         Self::open(db_path, embed_model, embed_dim)
@@ -173,8 +190,12 @@ impl RagStore {
         if !has_tables {
             return Ok(None);
         }
-        let schema_ok = Self::get_meta(&conn, "schema_version")?.as_deref() == Some(SCHEMA_VERSION)
-            && Self::get_meta(&conn, "chunker_version")?.as_deref() == Some(CHUNKER_VERSION);
+        let schema = Self::get_meta(&conn, "schema_version")?;
+        let chunker_ok = Self::get_meta(&conn, "chunker_version")?.as_deref() == Some(CHUNKER_VERSION);
+        let schema_ok = matches!(
+            schema.as_deref(),
+            Some(SCHEMA_VERSION) | Some(LEGACY_SCHEMA_VERSION)
+        ) && chunker_ok;
         if !schema_ok {
             return Ok(None);
         }
@@ -182,14 +203,56 @@ impl RagStore {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(0);
 
-        let mut store = Self { conn, embed_dim };
-        let tx = store
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        Self::ensure_documents_trash_column(&tx)?;
-        tx.commit().map_err(|e| e.to_string())?;
+        let mut store = Self {
+            conn,
+            db_path: db_path.to_path_buf(),
+            embed_dim,
+        };
+        if schema.as_deref() == Some(LEGACY_SCHEMA_VERSION) {
+            store.run_with_foreign_keys_off(|conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| e.to_string())?;
+                if Self::get_meta(&tx, "schema_version")?.as_deref() == Some(LEGACY_SCHEMA_VERSION) {
+                    Self::migrate_v1_to_v2(&tx, false)?;
+                    Self::set_meta(&tx, "schema_version", SCHEMA_VERSION)?;
+                } else {
+                    Self::ensure_documents_trash_column(&tx)?;
+                }
+                tx.commit().map_err(|e| e.to_string())
+            })?;
+        } else {
+            let tx = store
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            Self::ensure_documents_trash_column(&tx)?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         Ok(Some(store))
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    fn run_with_foreign_keys_off<T>(
+        &mut self,
+        f: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.conn
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| e.to_string())?;
+        let result = f(&mut self.conn);
+        let restore = self
+            .conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| e.to_string());
+        match (result, restore) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err),
+        }
     }
 
     pub fn with_read_snapshot<T>(
@@ -221,13 +284,42 @@ impl RagStore {
         embed_dim: usize,
         force_reset: bool,
     ) -> Result<(), String> {
-        // The background sync and search can open the same cache concurrently during a migration.
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        tx
-            .execute_batch(
+        // Fast path: already on current schema and embedding config without forced reset.
+        if !force_reset {
+            let dim_str = embed_dim.to_string();
+            let already_ready = Self::get_meta(&self.conn, "schema_version")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(SCHEMA_VERSION)
+                && Self::get_meta(&self.conn, "chunker_version")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(CHUNKER_VERSION)
+                && Self::get_meta(&self.conn, "embed_dim")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(dim_str.as_str())
+                && Self::get_meta(&self.conn, "embed_model")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(embed_model);
+            if already_ready {
+                return Ok(());
+            }
+        }
+
+        // Disable foreign keys before starting the migration transaction so
+        // recreating `contents` without `raw_text` keeps `documents` intact.
+        self.run_with_foreign_keys_off(|conn| {
+            // The background sync and search can open the same cache concurrently during a migration.
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS meta (
                     key   TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -235,28 +327,30 @@ impl RagStore {
             )
             .map_err(|e| e.to_string())?;
 
-        let prev_schema = Self::get_meta(&tx, "schema_version")?;
-        let prev_dim = Self::get_meta(&tx, "embed_dim")?;
-        let prev_model = Self::get_meta(&tx, "embed_model")?;
-        let prev_chunker = Self::get_meta(&tx, "chunker_version")?;
+            let prev_schema = Self::get_meta(&tx, "schema_version")?;
+            let prev_dim = Self::get_meta(&tx, "embed_dim")?;
+            let prev_model = Self::get_meta(&tx, "embed_model")?;
+            let prev_chunker = Self::get_meta(&tx, "chunker_version")?;
 
-        let rebuild_all = force_reset
-            || prev_schema.as_deref().is_some_and(|v| v != SCHEMA_VERSION)
-            || prev_chunker.as_deref().is_some_and(|v| v != CHUNKER_VERSION);
+            let rebuild_all = force_reset
+                || prev_chunker.as_deref().is_some_and(|v| v != CHUNKER_VERSION)
+                || prev_schema
+                    .as_deref()
+                    .is_some_and(|v| v != SCHEMA_VERSION && v != LEGACY_SCHEMA_VERSION);
 
-        let rebuild_vectors = rebuild_all
-            || prev_dim
-                .as_deref()
-                .and_then(|v| v.parse::<usize>().ok())
-                .is_some_and(|d| d != embed_dim)
-            || prev_model.as_deref().is_some_and(|m| m != embed_model);
+            let rebuild_vectors = rebuild_all
+                || prev_dim
+                    .as_deref()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .is_some_and(|d| d != embed_dim)
+                || prev_model.as_deref().is_some_and(|m| m != embed_model);
 
-        if rebuild_all {
-            tx
-                .execute_batch(
+            if rebuild_all {
+                tx.execute_batch(
                     "DROP TRIGGER IF EXISTS chunks_ai;
                      DROP TRIGGER IF EXISTS chunks_ad;
                      DROP TRIGGER IF EXISTS chunks_au;
+                     DROP TABLE IF EXISTS chunks_short_fts;
                      DROP TABLE IF EXISTS chunks_vec;
                      DROP TABLE IF EXISTS chunks_fts;
                      DROP TABLE IF EXISTS chunks;
@@ -265,98 +359,240 @@ impl RagStore {
                      DROP TABLE IF EXISTS rerank_cache;",
                 )
                 .map_err(|e| e.to_string())?;
-        } else if rebuild_vectors {
-            tx
-                .execute_batch("DROP TABLE IF EXISTS chunks_vec;")
-                .map_err(|e| e.to_string())?;
+            } else if prev_schema.as_deref() == Some(LEGACY_SCHEMA_VERSION) {
+                Self::migrate_v1_to_v2(&tx, rebuild_vectors)?;
+            }
+
+            if !rebuild_all && rebuild_vectors {
+                tx.execute_batch("DROP TABLE IF EXISTS chunks_vec;")
+                    .map_err(|e| e.to_string())?;
+                if table_exists(&tx, "chunks")? && table_has_column(&tx, "chunks", "has_vector")? {
+                    tx.execute("UPDATE chunks SET has_vector = 0 WHERE has_vector != 0", [])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+
+            let sql = format!(
+                "CREATE TABLE IF NOT EXISTS contents (
+                    content_hash  TEXT PRIMARY KEY,
+                    parse_tier    TEXT NOT NULL,
+                    byte_len      INTEGER NOT NULL,
+                    created_at    INTEGER NOT NULL,
+                    total_pages   INTEGER,
+                    missing_pages INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS documents (
+                    id           INTEGER PRIMARY KEY,
+                    docid        TEXT NOT NULL UNIQUE,
+                    rel_path     TEXT NOT NULL UNIQUE,
+                    kind         TEXT NOT NULL,
+                    content_hash TEXT NOT NULL REFERENCES contents(content_hash),
+                    mtime_ns     INTEGER NOT NULL,
+                    file_size    INTEGER NOT NULL,
+                    status       TEXT NOT NULL DEFAULT 'indexed',
+                    active       INTEGER NOT NULL DEFAULT 1,
+                    trash_id     TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_documents_content ON documents(content_hash, active);
+                CREATE TABLE IF NOT EXISTS chunks (
+                    id           INTEGER PRIMARY KEY,
+                    content_hash TEXT NOT NULL,
+                    seq          INTEGER NOT NULL,
+                    heading_path TEXT NOT NULL,
+                    line_start   INTEGER,
+                    line_end     INTEGER,
+                    page_num     INTEGER,
+                    chunk_text   TEXT NOT NULL,
+                    has_vector   INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(content_hash, seq)
+                );
+                CREATE INDEX IF NOT EXISTS idx_chunks_hash ON chunks(content_hash, has_vector);
+                CREATE INDEX IF NOT EXISTS idx_chunks_pending ON chunks(id) WHERE has_vector = 0;
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                    chunk_text,
+                    heading_path,
+                    content='chunks',
+                    content_rowid='id',
+                    tokenize='trigram'
+                );
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_short_fts USING fts5(
+                    cjk_grams,
+                    content='',
+                    contentless_delete=1,
+                    tokenize='unicode61'
+                );
+                CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
+                    VALUES (new.id, new.chunk_text, new.heading_path);
+                END;
+                CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
+                    VALUES ('delete', old.id, old.chunk_text, old.heading_path);
+                END;
+                CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE OF chunk_text, heading_path ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
+                    VALUES ('delete', old.id, old.chunk_text, old.heading_path);
+                    INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
+                    VALUES (new.id, new.chunk_text, new.heading_path);
+                END;
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0(
+                    chunk_id INTEGER PRIMARY KEY,
+                    embedding float[{embed_dim}] distance_metric=cosine
+                );
+                CREATE TABLE IF NOT EXISTS rerank_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    score     REAL NOT NULL,
+                    ts        INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ocr_jobs (
+                    content_hash TEXT PRIMARY KEY,
+                    rel_path     TEXT NOT NULL,
+                    batch_id     TEXT,
+                    state        TEXT NOT NULL,
+                    err_msg      TEXT,
+                    updated_at   INTEGER NOT NULL
+                );"
+            );
+            tx.execute_batch(&sql)
+                .map_err(|e| format!("初始化 RAG 表结构失败: {e}"))?;
+
+            Self::ensure_documents_trash_column(&tx)?;
+            Self::set_meta(&tx, "schema_version", SCHEMA_VERSION)?;
+            Self::set_meta(&tx, "chunker_version", CHUNKER_VERSION)?;
+            Self::set_meta(&tx, "fts_tokenizer", FTS_TOKENIZER)?;
+            Self::set_meta(&tx, "embed_model", embed_model)?;
+            Self::set_meta(&tx, "embed_dim", &embed_dim.to_string())?;
+            if rebuild_all {
+                Self::bump_kb_search_revision(&tx)?;
+            }
+            if rebuild_all || rebuild_vectors {
+                Self::bump_vec_revision(&tx)?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })
+    }
+
+    /// In-place lossless migration from schema v1 to v2 preserving existing `chunks_vec` embeddings.
+    fn migrate_v1_to_v2(tx: &Transaction<'_>, rebuild_vectors: bool) -> Result<(), String> {
+        // 1. Narrow `chunks_au` before updating `has_vector` so FTS5 is not touched.
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS chunks_au;
+             CREATE TRIGGER chunks_au AFTER UPDATE OF chunk_text, heading_path ON chunks BEGIN
+                 INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
+                 VALUES ('delete', old.id, old.chunk_text, old.heading_path);
+                 INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
+                 VALUES (new.id, new.chunk_text, new.heading_path);
+             END;",
+        )
+        .map_err(|e| format!("迁移 RAG chunks_au 触发器失败: {e}"))?;
+
+        // 2. Add `chunks.has_vector` and backfill from `chunks_vec` in a single sequential scan.
+        if table_exists(tx, "chunks")? {
+            if !table_has_column(tx, "chunks", "has_vector")? {
+                tx.execute(
+                    "ALTER TABLE chunks ADD COLUMN has_vector INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|e| format!("迁移 RAG chunks.has_vector 失败: {e}"))?;
+                if !rebuild_vectors && table_exists(tx, "chunks_vec")? {
+                    let mut read_ids = tx
+                        .prepare("SELECT chunk_id FROM chunks_vec")
+                        .map_err(|e| e.to_string())?;
+                    let ids = read_ids
+                        .query_map([], |row| row.get::<_, i64>(0))
+                        .map_err(|e| e.to_string())?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string())?;
+                    drop(read_ids);
+                    let mut mark = tx
+                        .prepare("UPDATE chunks SET has_vector = 1 WHERE id = ?1")
+                        .map_err(|e| e.to_string())?;
+                    for id in ids {
+                        mark.execute([id]).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            tx.execute_batch(
+                "DROP INDEX IF EXISTS idx_chunks_hash;
+                 CREATE INDEX IF NOT EXISTS idx_chunks_hash ON chunks(content_hash, has_vector);
+                 CREATE INDEX IF NOT EXISTS idx_chunks_pending ON chunks(id) WHERE has_vector = 0;",
+            )
+            .map_err(|e| e.to_string())?;
         }
 
-        let sql = format!(
-            "CREATE TABLE IF NOT EXISTS contents (
-                content_hash TEXT PRIMARY KEY,
-                raw_text     TEXT NOT NULL,
-                parse_tier   TEXT NOT NULL,
-                byte_len     INTEGER NOT NULL,
-                created_at   INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS documents (
-                id           INTEGER PRIMARY KEY,
-                docid        TEXT NOT NULL UNIQUE,
-                rel_path     TEXT NOT NULL UNIQUE,
-                kind         TEXT NOT NULL,
-                content_hash TEXT NOT NULL REFERENCES contents(content_hash),
-                mtime_ns     INTEGER NOT NULL,
-                file_size    INTEGER NOT NULL,
-                status       TEXT NOT NULL DEFAULT 'indexed',
-                active       INTEGER NOT NULL DEFAULT 1,
-                trash_id     TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_documents_content ON documents(content_hash, active);
-            CREATE TABLE IF NOT EXISTS chunks (
-                id           INTEGER PRIMARY KEY,
-                content_hash TEXT NOT NULL,
-                seq          INTEGER NOT NULL,
-                heading_path TEXT NOT NULL,
-                line_start   INTEGER,
-                line_end     INTEGER,
-                page_num     INTEGER,
-                chunk_text   TEXT NOT NULL,
-                UNIQUE(content_hash, seq)
-            );
-            CREATE INDEX IF NOT EXISTS idx_chunks_hash ON chunks(content_hash);
-            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-                chunk_text,
-                heading_path,
-                content='chunks',
-                content_rowid='id',
-                tokenize='trigram'
-            );
-            CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-                INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
-                VALUES (new.id, new.chunk_text, new.heading_path);
-            END;
-            CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-                INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
-                VALUES ('delete', old.id, old.chunk_text, old.heading_path);
-            END;
-            CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
-                INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
-                VALUES ('delete', old.id, old.chunk_text, old.heading_path);
-                INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
-                VALUES (new.id, new.chunk_text, new.heading_path);
-            END;
-            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0(
-                chunk_id INTEGER PRIMARY KEY,
-                embedding float[{embed_dim}] distance_metric=cosine
-            );
-            CREATE TABLE IF NOT EXISTS rerank_cache (
-                cache_key TEXT PRIMARY KEY,
-                score     REAL NOT NULL,
-                ts        INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS ocr_jobs (
-                content_hash TEXT PRIMARY KEY,
-                rel_path     TEXT NOT NULL,
-                batch_id     TEXT,
-                state        TEXT NOT NULL,
-                err_msg      TEXT,
-                updated_at   INTEGER NOT NULL
-            );"
-        );
-        tx
-            .execute_batch(&sql)
-            .map_err(|e| format!("初始化 RAG 表结构失败: {e}"))?;
-
-        Self::ensure_documents_trash_column(&tx)?;
-        Self::set_meta(&tx, "schema_version", SCHEMA_VERSION)?;
-        Self::set_meta(&tx, "chunker_version", CHUNKER_VERSION)?;
-        Self::set_meta(&tx, "fts_tokenizer", FTS_TOKENIZER)?;
-        Self::set_meta(&tx, "embed_model", embed_model)?;
-        Self::set_meta(&tx, "embed_dim", &embed_dim.to_string())?;
-        if rebuild_all {
-            Self::bump_kb_search_revision(&tx)?;
+        // 3. Rebuild `contents` without dead `raw_text` column and add PDF page summary columns.
+        if table_exists(tx, "contents")? {
+            if table_has_column(tx, "contents", "raw_text")? {
+                tx.execute_batch(
+                    "CREATE TABLE contents_v2 (
+                         content_hash  TEXT PRIMARY KEY,
+                         parse_tier    TEXT NOT NULL,
+                         byte_len      INTEGER NOT NULL,
+                         created_at    INTEGER NOT NULL,
+                         total_pages   INTEGER,
+                         missing_pages INTEGER
+                     );
+                     INSERT INTO contents_v2(content_hash, parse_tier, byte_len, created_at)
+                     SELECT content_hash, parse_tier, byte_len, created_at FROM contents;
+                     DROP TABLE contents;
+                     ALTER TABLE contents_v2 RENAME TO contents;",
+                )
+                .map_err(|e| format!("迁移 RAG contents 表失败: {e}"))?;
+            } else {
+                if !table_has_column(tx, "contents", "total_pages")? {
+                    tx.execute("ALTER TABLE contents ADD COLUMN total_pages INTEGER", [])
+                        .map_err(|e| e.to_string())?;
+                }
+                if !table_has_column(tx, "contents", "missing_pages")? {
+                    tx.execute("ALTER TABLE contents ADD COLUMN missing_pages INTEGER", [])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
         }
-        tx.commit().map_err(|e| e.to_string())
+
+        // 4. Create and populate CJK 1-2 char contentless FTS5 index.
+        if !table_exists(tx, "chunks_short_fts")? {
+            tx.execute_batch(
+                "CREATE VIRTUAL TABLE chunks_short_fts USING fts5(
+                     cjk_grams,
+                     content='',
+                     contentless_delete=1,
+                     tokenize='unicode61'
+                 );",
+            )
+            .map_err(|e| format!("创建 RAG 短词索引表失败: {e}"))?;
+            if table_exists(tx, "chunks")? {
+                let mut read_chunks = tx
+                    .prepare("SELECT id, heading_path, chunk_text FROM chunks")
+                    .map_err(|e| e.to_string())?;
+                let rows = read_chunks
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                drop(read_chunks);
+                let mut insert_short = tx
+                    .prepare("INSERT INTO chunks_short_fts(rowid, cjk_grams) VALUES (?1, ?2)")
+                    .map_err(|e| e.to_string())?;
+                for (id, heading, text) in rows {
+                    let grams = extract_cjk_short_grams(&heading, &text);
+                    if !grams.is_empty() {
+                        insert_short
+                            .execute(params![id, grams])
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+
+        Self::ensure_documents_trash_column(tx)?;
+        Ok(())
     }
 
     fn ensure_documents_trash_column(conn: &Connection) -> Result<(), String> {
@@ -388,8 +624,16 @@ impl RagStore {
         Self::get_meta(&self.conn, KB_SEARCH_REVISION)
     }
 
+    pub fn vec_revision(&self) -> Result<Option<String>, String> {
+        Self::get_meta(&self.conn, VEC_REVISION)
+    }
+
     fn bump_kb_search_revision(tx: &Transaction<'_>) -> Result<(), String> {
         Self::set_meta(tx, KB_SEARCH_REVISION, &uuid::Uuid::new_v4().to_string())
+    }
+
+    fn bump_vec_revision(tx: &Transaction<'_>) -> Result<(), String> {
+        Self::set_meta(tx, VEC_REVISION, &uuid::Uuid::new_v4().to_string())
     }
 
     fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, String> {
@@ -451,6 +695,15 @@ impl RagStore {
             .map_err(|e| e.to_string())
     }
 
+    pub fn begin_batch(&mut self) -> Result<RagWriteBatch<'_>, String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        Ok(RagWriteBatch {
+            tx,
+            lexical_changed: false,
+            vec_changed: false,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_document(
         &mut self,
@@ -464,77 +717,35 @@ impl RagStore {
         parse_tier: Option<&str>,
         chunks: Option<&[ChunkDraft]>,
     ) -> Result<(), String> {
-        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        let mut chunks_changed = false;
-        if let (Some(raw), Some(tier), Some(chunk_list)) = (raw_text, parse_tier, chunks) {
-            let now = unix_secs();
-            tx.execute(
-                "INSERT OR IGNORE INTO contents(content_hash, raw_text, parse_tier, byte_len, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![content_hash, raw, tier, raw.len() as i64, now],
+        let mut batch = self.begin_batch()?;
+        batch.upsert_document_meta(
+            rel_path,
+            kind,
+            content_hash,
+            mtime_ns,
+            file_size,
+            status,
+            raw_text.map(str::len),
+            parse_tier,
+            None,
+            chunks,
+        )?;
+        batch.commit()
+    }
+
+    pub fn set_pdf_page_summary(
+        &mut self,
+        content_hash: &str,
+        total_pages: usize,
+        missing_pages: usize,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE contents SET total_pages = ?2, missing_pages = ?3 WHERE content_hash = ?1",
+                params![content_hash, total_pages as i64, missing_pages as i64],
             )
             .map_err(|e| e.to_string())?;
-
-            let existing_chunks: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM chunks WHERE content_hash = ?1",
-                    [content_hash],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            if existing_chunks == 0 {
-                chunks_changed = !chunk_list.is_empty();
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO chunks(content_hash, seq, heading_path, line_start, line_end, page_num, chunk_text)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    )
-                    .map_err(|e| e.to_string())?;
-                for chunk in chunk_list {
-                    stmt.execute(params![
-                        content_hash,
-                        chunk.seq as i64,
-                        chunk.heading_path,
-                        chunk.line_start.map(|v| v as i64),
-                        chunk.line_end.map(|v| v as i64),
-                        chunk.page_num.map(|v| v as i64),
-                        chunk.chunk_text,
-                    ])
-                    .map_err(|e| e.to_string())?;
-                }
-            }
-        }
-
-        let lexical_changed = chunks_changed
-            || !tx
-                .query_row(
-                    "SELECT EXISTS (
-                        SELECT 1 FROM documents
-                        WHERE rel_path = ?1 AND kind = ?2 AND content_hash = ?3 AND active = 1
-                    )",
-                    params![rel_path, kind, content_hash],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(|e| e.to_string())?;
-        let docid = allocate_docid(&tx, rel_path, content_hash)?;
-        tx.execute(
-            "INSERT INTO documents(docid, rel_path, kind, content_hash, mtime_ns, file_size, status, active)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
-             ON CONFLICT(rel_path) DO UPDATE SET
-                kind = excluded.kind,
-                content_hash = excluded.content_hash,
-                mtime_ns = excluded.mtime_ns,
-                file_size = excluded.file_size,
-                status = excluded.status,
-                active = 1",
-            params![docid, rel_path, kind, content_hash, mtime_ns, file_size, status],
-        )
-        .map_err(|e| e.to_string())?;
-
-        if lexical_changed {
-            Self::bump_kb_search_revision(&tx)?;
-        }
-        tx.commit().map_err(|e| e.to_string())
+        Ok(())
     }
 
     pub fn deactivate_missing(&mut self, live_paths: &HashSet<String>) -> Result<usize, String> {
@@ -566,8 +777,12 @@ impl RagStore {
         }
         // A save can orphan the previous hash without removing a path. Sweep after every
         // document has been linked so a rename or another copy can still reuse its chunks.
-        if prune_orphans(&tx)? || !missing.is_empty() {
+        let (pruned_chunks, pruned_vecs) = prune_orphans(&tx)?;
+        if pruned_chunks || !missing.is_empty() {
             Self::bump_kb_search_revision(&tx)?;
+        }
+        if pruned_vecs || !missing.is_empty() {
+            Self::bump_vec_revision(&tx)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(missing.len())
@@ -596,6 +811,7 @@ impl RagStore {
         }
         if updated > 0 {
             Self::bump_kb_search_revision(&tx)?;
+            Self::bump_vec_revision(&tx)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(updated)
@@ -686,9 +902,16 @@ impl RagStore {
             restored += 1;
         }
 
-        let pruned = if removed_stale { prune_orphans(&tx)? } else { false };
-        if restored > 0 || pruned {
+        let (pruned_chunks, pruned_vecs) = if removed_stale {
+            prune_orphans(&tx)?
+        } else {
+            (false, false)
+        };
+        if restored > 0 || pruned_chunks {
             Self::bump_kb_search_revision(&tx)?;
+        }
+        if restored > 0 || pruned_vecs {
+            Self::bump_vec_revision(&tx)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(restored)
@@ -703,9 +926,12 @@ impl RagStore {
         let deleted = tx
             .execute("DELETE FROM documents WHERE trash_id = ?1", [trash_id])
             .map_err(|e| e.to_string())?;
-        let pruned = prune_orphans(&tx)?;
-        if deleted > 0 || pruned {
+        let (pruned_chunks, pruned_vecs) = prune_orphans(&tx)?;
+        if deleted > 0 || pruned_chunks {
             Self::bump_kb_search_revision(&tx)?;
+        }
+        if pruned_vecs {
+            Self::bump_vec_revision(&tx)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(deleted)
@@ -717,9 +943,9 @@ impl RagStore {
             .prepare(
                 "SELECT c.id, c.chunk_text
                  FROM chunks c
-                 WHERE c.id > ?1
+                 WHERE c.has_vector = 0
+                   AND c.id > ?1
                    AND EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash AND d.active = 1)
-                   AND NOT EXISTS (SELECT 1 FROM chunks_vec v WHERE v.chunk_id = c.id)
                  ORDER BY c.id
                  LIMIT ?2",
             )
@@ -740,8 +966,11 @@ impl RagStore {
             return Ok(());
         }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        let mut stmt = tx
+        let mut insert_vec = tx
             .prepare("INSERT OR REPLACE INTO chunks_vec(chunk_id, embedding) VALUES (?1, ?2)")
+            .map_err(|e| e.to_string())?;
+        let mut mark_vec = tx
+            .prepare("UPDATE chunks SET has_vector = 1 WHERE id = ?1")
             .map_err(|e| e.to_string())?;
         for (chunk_id, vec) in pairs {
             if vec.len() != self.embed_dim {
@@ -752,10 +981,14 @@ impl RagStore {
                 ));
             }
             let bytes = f32_slice_to_le_bytes(vec);
-            stmt.execute(params![chunk_id, bytes])
+            insert_vec
+                .execute(params![chunk_id, bytes])
                 .map_err(|e| e.to_string())?;
+            mark_vec.execute([chunk_id]).map_err(|e| e.to_string())?;
         }
-        drop(stmt);
+        drop(mark_vec);
+        drop(insert_vec);
+        Self::bump_vec_revision(&tx)?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -776,17 +1009,12 @@ impl RagStore {
                 |r| r.get::<_, i64>(0),
             )
             .map_err(|e| e.to_string())? as usize;
-        // Scan the vector IDs once. A LEFT JOIN from chunks makes vec0 load each
-        // embedding through its point lookup, even for a count.
         let (total_chunks, vector_chunks): (i64, i64) = self
             .conn
             .query_row(
-                "SELECT
-                    (SELECT COUNT(*) FROM chunks c
-                     WHERE EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash AND d.active = 1)),
-                    (SELECT COUNT(*) FROM chunks_vec v
-                     CROSS JOIN chunks c ON c.id = v.chunk_id
-                     WHERE EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash AND d.active = 1))",
+                "SELECT COUNT(*), COALESCE(SUM(c.has_vector), 0)
+                 FROM chunks c
+                 WHERE EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash AND d.active = 1)",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -951,57 +1179,156 @@ impl RagStore {
             }
         }
 
-        // FTS5 trigram skips tokens shorter than 3 chars (e.g. 1-2 char CJK words);
-        // scan active chunks without premature LIMIT so large earlier PDFs cannot starve notes.
+        // FTS5 trigram skips tokens shorter than 3 chars. Pure 1-2 char CJK terms hit the
+        // dedicated contentless FTS5 unigram/bigram index (+ tiny `documents.rel_path` scan);
+        // rare non-CJK 1-2 char terms keep exact LIKE fallback semantics.
         if !short_terms.is_empty() {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT c.id, d.docid, d.rel_path, d.kind, ct.parse_tier, c.heading_path,
-                            c.line_start, c.line_end, c.page_num, c.chunk_text, d.content_hash
-                     FROM chunks c
-                     JOIN documents d ON d.content_hash = c.content_hash AND d.active = 1
-                     JOIN contents ct ON ct.content_hash = c.content_hash
-                     WHERE (
-                         c.chunk_text LIKE ?1 ESCAPE '\\'
-                         OR d.rel_path LIKE ?1 ESCAPE '\\'
-                         OR c.heading_path LIKE ?1 ESCAPE '\\'
-                     ) AND (?2 IS NULL OR d.rel_path IN (SELECT value FROM json_each(?2)))",
-                )
-                .map_err(|e| e.to_string())?;
+            let mut cjk_fts_stmt = None;
+            let mut cjk_path_stmt = None;
+            let mut like_stmt = None;
+
+            let map_short_row = |row: &rusqlite::Row<'_>| {
+                Ok(ScoredChunk {
+                    chunk_id: row.get(0)?,
+                    docid: row.get(1)?,
+                    rel_path: row.get(2)?,
+                    kind: row.get(3)?,
+                    parse_tier: row.get(4)?,
+                    heading_path: row.get(5)?,
+                    line_start: row.get::<_, Option<i64>>(6)?.map(|v| v as usize),
+                    line_end: row.get::<_, Option<i64>>(7)?.map(|v| v as usize),
+                    page_num: row.get::<_, Option<i64>>(8)?.map(|v| v as usize),
+                    chunk_text: row.get(9)?,
+                    raw_score: 0.0,
+                    content_hash: row.get(10)?,
+                })
+            };
+
             for term in short_terms {
-                let pattern = format!("%{}%", escape_like(term));
-                let rows = stmt
-                    .query_map(params![pattern, matching_paths], |row| {
-                        Ok(ScoredChunk {
-                            chunk_id: row.get(0)?,
-                            docid: row.get(1)?,
-                            rel_path: row.get(2)?,
-                            kind: row.get(3)?,
-                            parse_tier: row.get(4)?,
-                            heading_path: row.get(5)?,
-                            line_start: row.get::<_, Option<i64>>(6)?.map(|v| v as usize),
-                            line_end: row.get::<_, Option<i64>>(7)?.map(|v| v as usize),
-                            page_num: row.get::<_, Option<i64>>(8)?.map(|v| v as usize),
-                            chunk_text: row.get(9)?,
-                            raw_score: 0.0,
-                            content_hash: row.get(10)?,
-                        })
-                    })
-                    .map_err(|e| e.to_string())?;
-                for row in rows {
-                    let mut hit = row.map_err(|e| e.to_string())?;
-                    let term_score = score_short_term_hit(
-                        term,
-                        &hit.rel_path,
-                        &hit.heading_path,
-                        &hit.chunk_text,
-                    );
-                    hit.raw_score = term_score;
-                    merged
-                        .entry(hit.chunk_id)
-                        .and_modify(|existing| existing.raw_score += term_score)
-                        .or_insert(hit);
+                if is_pure_cjk_short_term(term) {
+                    let fts_stmt = match cjk_fts_stmt.as_mut() {
+                        Some(stmt) => stmt,
+                        None => {
+                            let stmt = self
+                                .conn
+                                .prepare(
+                                    "SELECT c.id, d.docid, d.rel_path, d.kind, ct.parse_tier, c.heading_path,
+                                            c.line_start, c.line_end, c.page_num, c.chunk_text, d.content_hash
+                                     FROM chunks_short_fts
+                                     JOIN chunks c ON c.id = chunks_short_fts.rowid
+                                     JOIN documents d ON d.content_hash = c.content_hash AND d.active = 1
+                                     JOIN contents ct ON ct.content_hash = c.content_hash
+                                     WHERE chunks_short_fts MATCH ?1
+                                       AND (?2 IS NULL OR d.rel_path IN (SELECT value FROM json_each(?2)))",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            cjk_fts_stmt.insert(stmt)
+                        }
+                    };
+                    let path_stmt = match cjk_path_stmt.as_mut() {
+                        Some(stmt) => stmt,
+                        None => {
+                            let stmt = self
+                                .conn
+                                .prepare(
+                                    "SELECT c.id, d.docid, d.rel_path, d.kind, ct.parse_tier, c.heading_path,
+                                            c.line_start, c.line_end, c.page_num, c.chunk_text, d.content_hash
+                                     FROM documents d
+                                     JOIN chunks c ON c.content_hash = d.content_hash
+                                     JOIN contents ct ON ct.content_hash = d.content_hash
+                                     WHERE d.active = 1
+                                       AND d.rel_path LIKE ?1 ESCAPE '\\'
+                                       AND (?2 IS NULL OR d.rel_path IN (SELECT value FROM json_each(?2)))",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            cjk_path_stmt.insert(stmt)
+                        }
+                    };
+
+                    let mut seen_for_term: HashSet<i64> = HashSet::new();
+                    let match_expr = format!("\"{term}\"");
+                    let fts_rows = fts_stmt
+                        .query_map(params![match_expr, matching_paths], map_short_row)
+                        .map_err(|e| e.to_string())?;
+                    for row in fts_rows {
+                        let mut hit = row.map_err(|e| e.to_string())?;
+                        if !seen_for_term.insert(hit.chunk_id) {
+                            continue;
+                        }
+                        let term_score = score_short_term_hit(
+                            term,
+                            &hit.rel_path,
+                            &hit.heading_path,
+                            &hit.chunk_text,
+                        );
+                        hit.raw_score = term_score;
+                        merged
+                            .entry(hit.chunk_id)
+                            .and_modify(|existing| existing.raw_score += term_score)
+                            .or_insert(hit);
+                    }
+
+                    let pattern = format!("%{}%", escape_like(term));
+                    let path_rows = path_stmt
+                        .query_map(params![pattern, matching_paths], map_short_row)
+                        .map_err(|e| e.to_string())?;
+                    for row in path_rows {
+                        let mut hit = row.map_err(|e| e.to_string())?;
+                        if !seen_for_term.insert(hit.chunk_id) {
+                            continue;
+                        }
+                        let term_score = score_short_term_hit(
+                            term,
+                            &hit.rel_path,
+                            &hit.heading_path,
+                            &hit.chunk_text,
+                        );
+                        hit.raw_score = term_score;
+                        merged
+                            .entry(hit.chunk_id)
+                            .and_modify(|existing| existing.raw_score += term_score)
+                            .or_insert(hit);
+                    }
+                } else {
+                    let stmt = match like_stmt.as_mut() {
+                        Some(stmt) => stmt,
+                        None => {
+                            let stmt = self
+                                .conn
+                                .prepare(
+                                    "SELECT c.id, d.docid, d.rel_path, d.kind, ct.parse_tier, c.heading_path,
+                                            c.line_start, c.line_end, c.page_num, c.chunk_text, d.content_hash
+                                     FROM chunks c
+                                     JOIN documents d ON d.content_hash = c.content_hash AND d.active = 1
+                                     JOIN contents ct ON ct.content_hash = c.content_hash
+                                     WHERE (
+                                         c.chunk_text LIKE ?1 ESCAPE '\\'
+                                         OR d.rel_path LIKE ?1 ESCAPE '\\'
+                                         OR c.heading_path LIKE ?1 ESCAPE '\\'
+                                     ) AND (?2 IS NULL OR d.rel_path IN (SELECT value FROM json_each(?2)))",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            like_stmt.insert(stmt)
+                        }
+                    };
+                    let pattern = format!("%{}%", escape_like(term));
+                    let rows = stmt
+                        .query_map(params![pattern, matching_paths], map_short_row)
+                        .map_err(|e| e.to_string())?;
+                    for row in rows {
+                        let mut hit = row.map_err(|e| e.to_string())?;
+                        let term_score = score_short_term_hit(
+                            term,
+                            &hit.rel_path,
+                            &hit.heading_path,
+                            &hit.chunk_text,
+                        );
+                        hit.raw_score = term_score;
+                        merged
+                            .entry(hit.chunk_id)
+                            .and_modify(|existing| existing.raw_score += term_score)
+                            .or_insert(hit);
+                    }
                 }
             }
         }
@@ -1219,17 +1546,39 @@ impl RagStore {
         status: &str,
         chunks: &[ChunkDraft],
     ) -> Result<(), String> {
-        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM chunks_vec WHERE chunk_id IN (SELECT id FROM chunks WHERE content_hash = ?1)",
-            [content_hash],
+        self.upgrade_pdf_content_with_pages(
+            content_hash,
+            raw_text.len(),
+            parse_tier,
+            status,
+            None,
+            chunks,
         )
-        .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM chunks WHERE content_hash = ?1", [content_hash])
-            .map_err(|e| e.to_string())?;
+    }
+
+    pub fn upgrade_pdf_content_with_pages(
+        &mut self,
+        content_hash: &str,
+        byte_len: usize,
+        parse_tier: &str,
+        status: &str,
+        pdf_pages: Option<(usize, usize)>,
+        chunks: &[ChunkDraft],
+    ) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let (_, deleted_vecs) = delete_chunks_for_hash(&tx, content_hash)?;
+        let (total_pages, missing_pages) = match pdf_pages {
+            Some((total, missing)) => (Some(total as i64), Some(missing as i64)),
+            None => (None, None),
+        };
         tx.execute(
-            "UPDATE contents SET raw_text = ?2, parse_tier = ?3, byte_len = ?4 WHERE content_hash = ?1",
-            params![content_hash, raw_text, parse_tier, raw_text.len() as i64],
+            "UPDATE contents
+             SET parse_tier = ?2,
+                 byte_len = ?3,
+                 total_pages = COALESCE(?4, total_pages),
+                 missing_pages = COALESCE(?5, missing_pages)
+             WHERE content_hash = ?1",
+            params![content_hash, parse_tier, byte_len as i64, total_pages, missing_pages],
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
@@ -1238,26 +1587,11 @@ impl RagStore {
         )
         .map_err(|e| e.to_string())?;
 
-        let mut stmt = tx
-            .prepare(
-                "INSERT INTO chunks(content_hash, seq, heading_path, line_start, line_end, page_num, chunk_text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )
-            .map_err(|e| e.to_string())?;
-        for chunk in chunks {
-            stmt.execute(params![
-                content_hash,
-                chunk.seq as i64,
-                chunk.heading_path,
-                chunk.line_start.map(|v| v as i64),
-                chunk.line_end.map(|v| v as i64),
-                chunk.page_num.map(|v| v as i64),
-                chunk.chunk_text,
-            ])
-            .map_err(|e| e.to_string())?;
-        }
-        drop(stmt);
+        insert_chunks_for_hash(&tx, content_hash, chunks)?;
         Self::bump_kb_search_revision(&tx)?;
+        if deleted_vecs {
+            Self::bump_vec_revision(&tx)?;
+        }
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -1266,7 +1600,8 @@ impl RagStore {
             .conn
             .prepare(
                 "SELECT d.rel_path, d.content_hash, d.status, c.parse_tier,
-                        CASE WHEN j.state = 'failed' THEN j.err_msg ELSE NULL END
+                        CASE WHEN j.state = 'failed' THEN j.err_msg ELSE NULL END,
+                        c.total_pages, c.missing_pages
                  FROM documents d
                  JOIN contents c ON c.content_hash = d.content_hash
                  LEFT JOIN ocr_jobs j ON j.content_hash = d.content_hash
@@ -1278,15 +1613,21 @@ impl RagStore {
             .query_map([], |row| {
                 let status: String = row.get(2)?;
                 let parse_tier: String = row.get(3)?;
-                let is_complete = status != "needs_ocr";
+                let total_pages = row.get::<_, Option<i64>>(5)?.map(|v| v as usize);
+                let stored_missing = row.get::<_, Option<i64>>(6)?.map(|v| v as usize);
+                let is_complete = match (total_pages, stored_missing) {
+                    (Some(total), Some(missing)) if total > 0 => missing == 0,
+                    _ => status != "needs_ocr",
+                };
+                let missing_pages = stored_missing.unwrap_or_else(|| usize::from(!is_complete));
                 Ok(PdfLibraryItem {
                     rel_path: row.get(0)?,
                     content_hash: row.get(1)?,
                     status,
                     parse_tier,
                     last_error: row.get(4)?,
-                    total_pages: None,
-                    missing_pages: usize::from(!is_complete),
+                    total_pages,
+                    missing_pages,
                     is_complete,
                 })
             })
@@ -1363,32 +1704,343 @@ fn allocate_docid(tx: &Transaction<'_>, rel_path: &str, content_hash: &str) -> R
     Ok(crate::sha256_hex(rel_path.as_bytes())[..12].to_owned())
 }
 
-fn prune_orphans(tx: &Transaction<'_>) -> Result<bool, String> {
-    let mut stmt = tx.prepare(
-        "SELECT content_hash FROM contents c
-         WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash)",
-    ).map_err(|e| e.to_string())?;
-    let orphan_hashes = stmt.query_map([], |row| row.get::<_, String>(0))
+fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    if orphan_hashes.is_empty() {
-        return Ok(false);
+    Ok(cols.iter().any(|name| name == column))
+}
+
+impl RagWriteBatch<'_> {
+    pub fn indexed_content_status(&self, content_hash: &str) -> Result<Option<String>, String> {
+        self.tx
+            .query_row(
+                "SELECT status FROM documents WHERE content_hash = ?1 AND active = 1
+                 ORDER BY (status = 'needs_ocr') DESC LIMIT 1",
+                [content_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
     }
-    let mut delete_vectors = tx.prepare_cached(
-        "DELETE FROM chunks_vec WHERE chunk_id IN (SELECT id FROM chunks WHERE content_hash = ?1)",
-    ).map_err(|e| e.to_string())?;
-    let mut delete_chunks = tx.prepare_cached("DELETE FROM chunks WHERE content_hash = ?1")
+
+    pub fn has_active_document_hash(
+        &self,
+        rel_path: &str,
+        content_hash: &str,
+    ) -> Result<bool, String> {
+        self.tx
+            .query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM documents
+                    WHERE rel_path = ?1 AND content_hash = ?2 AND active = 1
+                )",
+                params![rel_path, content_hash],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_document_meta(
+        &mut self,
+        rel_path: &str,
+        kind: &str,
+        content_hash: &str,
+        mtime_ns: i64,
+        file_size: i64,
+        status: &str,
+        byte_len: Option<usize>,
+        parse_tier: Option<&str>,
+        pdf_pages: Option<(usize, usize)>,
+        chunks: Option<&[ChunkDraft]>,
+    ) -> Result<(), String> {
+        let mut chunks_changed = false;
+        if let (Some(bytes), Some(tier), Some(chunk_list)) = (byte_len, parse_tier, chunks) {
+            let now = unix_secs();
+            let (total_pages, missing_pages) = match pdf_pages {
+                Some((total, missing)) => (Some(total as i64), Some(missing as i64)),
+                None => (None, None),
+            };
+            self.tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO contents(content_hash, parse_tier, byte_len, created_at, total_pages, missing_pages)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(|e| e.to_string())?
+                .execute(params![
+                    content_hash,
+                    tier,
+                    bytes as i64,
+                    now,
+                    total_pages,
+                    missing_pages,
+                ])
+                .map_err(|e| e.to_string())?;
+            if let Some((total, missing)) = pdf_pages {
+                self.tx
+                    .prepare_cached(
+                        "UPDATE contents
+                         SET total_pages = COALESCE(?2, total_pages),
+                             missing_pages = COALESCE(?3, missing_pages)
+                         WHERE content_hash = ?1",
+                    )
+                    .map_err(|e| e.to_string())?
+                    .execute(params![content_hash, total as i64, missing as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+
+            let existing_chunks: i64 = self
+                .tx
+                .prepare_cached("SELECT COUNT(*) FROM chunks WHERE content_hash = ?1")
+                .map_err(|e| e.to_string())?
+                .query_row([content_hash], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if existing_chunks == 0 {
+                chunks_changed = !chunk_list.is_empty();
+                insert_chunks_for_hash(&self.tx, content_hash, chunk_list)?;
+            }
+        }
+
+        let doc_changed = chunks_changed
+            || !self
+                .tx
+                .prepare_cached(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM documents
+                        WHERE rel_path = ?1 AND kind = ?2 AND content_hash = ?3 AND active = 1
+                    )",
+                )
+                .map_err(|e| e.to_string())?
+                .query_row(params![rel_path, kind, content_hash], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .map_err(|e| e.to_string())?;
+        let docid = allocate_docid(&self.tx, rel_path, content_hash)?;
+        self.tx
+            .prepare_cached(
+                "INSERT INTO documents(docid, rel_path, kind, content_hash, mtime_ns, file_size, status, active)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+                 ON CONFLICT(rel_path) DO UPDATE SET
+                    kind = excluded.kind,
+                    content_hash = excluded.content_hash,
+                    mtime_ns = excluded.mtime_ns,
+                    file_size = excluded.file_size,
+                    status = excluded.status,
+                    active = 1",
+            )
+            .map_err(|e| e.to_string())?
+            .execute(params![
+                docid,
+                rel_path,
+                kind,
+                content_hash,
+                mtime_ns,
+                file_size,
+                status
+            ])
+            .map_err(|e| e.to_string())?;
+
+        if doc_changed {
+            self.lexical_changed = true;
+            self.vec_changed = true;
+        }
+        Ok(())
+    }
+
+    pub fn commit(self) -> Result<(), String> {
+        if self.lexical_changed {
+            RagStore::bump_kb_search_revision(&self.tx)?;
+        }
+        if self.vec_changed {
+            RagStore::bump_vec_revision(&self.tx)?;
+        }
+        self.tx.commit().map_err(|e| e.to_string())
+    }
+}
+
+fn insert_chunks_for_hash(
+    tx: &Transaction<'_>,
+    content_hash: &str,
+    chunks: &[ChunkDraft],
+) -> Result<(), String> {
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let mut insert_chunk = tx
+        .prepare_cached(
+            "INSERT INTO chunks(content_hash, seq, heading_path, line_start, line_end, page_num, chunk_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
         .map_err(|e| e.to_string())?;
-    let mut delete_content = tx.prepare_cached("DELETE FROM contents WHERE content_hash = ?1")
+    let mut insert_short = tx
+        .prepare_cached("INSERT INTO chunks_short_fts(rowid, cjk_grams) VALUES (?1, ?2)")
         .map_err(|e| e.to_string())?;
-    let mut deleted_chunks = 0;
+    for chunk in chunks {
+        insert_chunk
+            .execute(params![
+                content_hash,
+                chunk.seq as i64,
+                chunk.heading_path,
+                chunk.line_start.map(|v| v as i64),
+                chunk.line_end.map(|v| v as i64),
+                chunk.page_num.map(|v| v as i64),
+                chunk.chunk_text,
+            ])
+            .map_err(|e| e.to_string())?;
+        let chunk_id = tx.last_insert_rowid();
+        let grams = extract_cjk_short_grams(&chunk.heading_path, &chunk.chunk_text);
+        if !grams.is_empty() {
+            insert_short
+                .execute(params![chunk_id, grams])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn delete_chunks_for_hash(tx: &Transaction<'_>, content_hash: &str) -> Result<(usize, bool), String> {
+    let mut select_ids = tx
+        .prepare_cached("SELECT id, has_vector FROM chunks WHERE content_hash = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = select_ids
+        .query_map([content_hash], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(select_ids);
+    if rows.is_empty() {
+        return Ok((0, false));
+    }
+
+    let mut del_vec = tx
+        .prepare_cached("DELETE FROM chunks_vec WHERE chunk_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut del_short = tx
+        .prepare_cached("DELETE FROM chunks_short_fts WHERE rowid = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut deleted_vecs = false;
+    for (chunk_id, has_vector) in &rows {
+        if *has_vector {
+            del_vec.execute([chunk_id]).map_err(|e| e.to_string())?;
+            deleted_vecs = true;
+        }
+        del_short.execute([chunk_id]).map_err(|e| e.to_string())?;
+    }
+    drop(del_short);
+    drop(del_vec);
+
+    let deleted_chunks = tx
+        .prepare_cached("DELETE FROM chunks WHERE content_hash = ?1")
+        .map_err(|e| e.to_string())?
+        .execute([content_hash])
+        .map_err(|e| e.to_string())?;
+    Ok((deleted_chunks, deleted_vecs))
+}
+
+fn prune_orphans(tx: &Transaction<'_>) -> Result<(bool, bool), String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT content_hash FROM contents c
+             WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.content_hash = c.content_hash)",
+        )
+        .map_err(|e| e.to_string())?;
+    let orphan_hashes = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+    if orphan_hashes.is_empty() {
+        return Ok((false, false));
+    }
+    let mut delete_content = tx
+        .prepare_cached("DELETE FROM contents WHERE content_hash = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut deleted_chunks = 0usize;
+    let mut deleted_vecs = false;
     for hash in orphan_hashes {
-        delete_vectors.execute([&hash]).map_err(|e| e.to_string())?;
-        deleted_chunks += delete_chunks.execute([&hash]).map_err(|e| e.to_string())?;
+        let (chunks_n, vecs_hit) = delete_chunks_for_hash(tx, &hash)?;
+        deleted_chunks += chunks_n;
+        deleted_vecs |= vecs_hit;
         delete_content.execute([&hash]).map_err(|e| e.to_string())?;
     }
-    Ok(deleted_chunks > 0)
+    Ok((deleted_chunks > 0, deleted_vecs))
+}
+
+fn is_cjk_short_char(ch: char) -> bool {
+    ch.is_alphanumeric()
+        && matches!(
+            u32::from(ch),
+            0x3041..=0x3096 // Hiragana letters
+                | 0x30A1..=0x30FA // Katakana letters
+                | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+                | 0x4E00..=0x9FFF // CJK Unified Ideographs
+                | 0xAC00..=0xD7AF // Hangul Syllables
+                | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+                | 0x20000..=0x2FA1F // CJK Unified Ideographs Extensions B-F+
+        )
+}
+
+fn is_pure_cjk_short_term(term: &str) -> bool {
+    let mut count = 0usize;
+    for ch in term.chars() {
+        if !is_cjk_short_char(ch) {
+            return false;
+        }
+        count += 1;
+        if count > 2 {
+            return false;
+        }
+    }
+    count > 0
+}
+
+fn extract_cjk_short_grams(heading_path: &str, chunk_text: &str) -> String {
+    let mut seen: HashSet<(char, char)> = HashSet::new();
+    let mut out = String::new();
+    for field in [heading_path, chunk_text] {
+        let mut prev: Option<char> = None;
+        for ch in field.chars() {
+            if is_cjk_short_char(ch) {
+                if seen.insert((ch, '\0')) {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push(ch);
+                }
+                if let Some(p) = prev
+                    && seen.insert((p, ch))
+                {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push(p);
+                    out.push(ch);
+                }
+                prev = Some(ch);
+            } else {
+                prev = None;
+            }
+        }
+    }
+    out
 }
 
 pub fn is_pdf_path(rel_path: &str) -> bool {
@@ -1541,14 +2193,25 @@ fn escape_like(input: &str) -> String {
 }
 
 fn score_short_term_hit(term: &str, rel_path: &str, heading_path: &str, chunk_text: &str) -> f64 {
-    let needle = term.to_lowercase();
-    let path_match = rel_path.to_lowercase().contains(&needle);
-    let heading_match = heading_path.to_lowercase().contains(&needle);
     let body = chunk_text
         .strip_prefix('[')
         .and_then(|rest| rest.split_once("]\n").map(|(_, b)| b))
         .unwrap_or(chunk_text);
-    let body_hits = body.to_lowercase().matches(&needle).count();
+
+    let (path_match, heading_match, body_hits) = if is_pure_cjk_short_term(term) {
+        (
+            rel_path.contains(term),
+            heading_path.contains(term),
+            body.matches(term).count(),
+        )
+    } else {
+        let needle = term.to_lowercase();
+        (
+            rel_path.to_lowercase().contains(&needle),
+            heading_path.to_lowercase().contains(&needle),
+            body.to_lowercase().matches(&needle).count(),
+        )
+    };
 
     let mut score = 0.5;
     if path_match {
@@ -2101,5 +2764,170 @@ mod tests {
         assert_eq!(migrated.trash_document("legacy.md", "trash-legacy").unwrap(), 1);
         assert_eq!(migrated.restore_document("trash-legacy", "legacy.md", 2, 21).unwrap(), 1);
         assert_eq!(migrated.stats().unwrap().vector_chunks, 1);
+    }
+
+    #[test]
+    fn v1_schema_migrates_in_place_preserving_vectors_and_building_short_cjk_index() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("v1.sqlite3");
+        register_sqlite_vec();
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA foreign_keys = ON;
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO meta(key, value) VALUES
+                     ('schema_version', '1'),
+                     ('chunker_version', '2'),
+                     ('fts_tokenizer', 'trigram'),
+                     ('embed_model', 'test-embed'),
+                     ('embed_dim', '2');
+                 CREATE TABLE contents (
+                     content_hash TEXT PRIMARY KEY,
+                     raw_text     TEXT NOT NULL,
+                     parse_tier   TEXT NOT NULL,
+                     byte_len     INTEGER NOT NULL,
+                     created_at   INTEGER NOT NULL
+                 );
+                 CREATE TABLE documents (
+                     id           INTEGER PRIMARY KEY,
+                     docid        TEXT NOT NULL UNIQUE,
+                     rel_path     TEXT NOT NULL UNIQUE,
+                     kind         TEXT NOT NULL,
+                     content_hash TEXT NOT NULL REFERENCES contents(content_hash),
+                     mtime_ns     INTEGER NOT NULL,
+                     file_size    INTEGER NOT NULL,
+                     status       TEXT NOT NULL DEFAULT 'indexed',
+                     active       INTEGER NOT NULL DEFAULT 1
+                 );
+                 CREATE TABLE chunks (
+                     id           INTEGER PRIMARY KEY,
+                     content_hash TEXT NOT NULL,
+                     seq          INTEGER NOT NULL,
+                     heading_path TEXT NOT NULL,
+                     line_start   INTEGER,
+                     line_end     INTEGER,
+                     page_num     INTEGER,
+                     chunk_text   TEXT NOT NULL,
+                     UNIQUE(content_hash, seq)
+                 );
+                 CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                     chunk_text, heading_path,
+                     content='chunks', content_rowid='id', tokenize='trigram'
+                 );
+                 CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                     INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
+                     VALUES (new.id, new.chunk_text, new.heading_path);
+                 END;
+                 CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                     INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
+                     VALUES ('delete', old.id, old.chunk_text, old.heading_path);
+                 END;
+                 CREATE TRIGGER chunks_au AFTER UPDATE ON chunks BEGIN
+                     INSERT INTO chunks_fts(chunks_fts, rowid, chunk_text, heading_path)
+                     VALUES ('delete', old.id, old.chunk_text, old.heading_path);
+                     INSERT INTO chunks_fts(rowid, chunk_text, heading_path)
+                     VALUES (new.id, new.chunk_text, new.heading_path);
+                 END;
+                 CREATE VIRTUAL TABLE chunks_vec USING vec0(
+                     chunk_id INTEGER PRIMARY KEY,
+                     embedding float[2] distance_metric=cosine
+                 );
+                 INSERT INTO contents(content_hash, raw_text, parse_tier, byte_len, created_at)
+                 VALUES ('h1', '大段旧正文内容不会被读取', 'source', 36, 1);
+                 INSERT INTO documents(docid, rel_path, kind, content_hash, mtime_ns, file_size, status, active)
+                 VALUES ('d1', 'notes/mat.md', 'md', 'h1', 10, 36, 'indexed', 1);
+                 INSERT INTO chunks(id, content_hash, seq, heading_path, line_start, line_end, page_num, chunk_text)
+                 VALUES (42, 'h1', 0, 'notes/mat.md > 线性代数', 1, 3, NULL, '[notes/mat.md > 线性代数]\n矩阵分解与奇异值。');",
+            )
+            .unwrap();
+            let vec_bytes = f32_slice_to_le_bytes(&[1.0, 0.0]);
+            conn.execute(
+                "INSERT INTO chunks_vec(chunk_id, embedding) VALUES (42, ?1)",
+                [vec_bytes],
+            )
+            .unwrap();
+        }
+
+        // Open via readonly search entry: transparently runs lossless v1->v2 migration.
+        let store = RagStore::open_readonly_for_search(&db, "test-embed", 2).unwrap();
+        assert!(!table_has_column(&store.conn, "contents", "raw_text").unwrap());
+        assert!(table_has_column(&store.conn, "contents", "total_pages").unwrap());
+        assert!(table_has_column(&store.conn, "chunks", "has_vector").unwrap());
+        assert!(table_exists(&store.conn, "chunks_short_fts").unwrap());
+
+        let stats = store.stats().unwrap();
+        assert_eq!((stats.indexed_files, stats.total_chunks, stats.vector_chunks, stats.pending_vectors), (1, 1, 1, 0));
+        assert!(store.pending_vector_chunks(0, 10).unwrap().is_empty());
+
+        let cjk2 = store.search_fts("矩阵", None, None, &[], 5).unwrap();
+        assert_eq!(cjk2.len(), 1);
+        assert_eq!(cjk2[0].chunk_id, 42);
+        let cjk1 = store.search_fts("阵", None, None, &[], 5).unwrap();
+        assert_eq!(cjk1.len(), 1);
+
+        let vec_hits = store.search_vec(&[0.95, 0.05], None, None, &[], 5).unwrap();
+        assert_eq!(vec_hits.len(), 1);
+        assert_eq!(vec_hits[0].chunk_id, 42);
+
+        // Verify FTS integrity and foreign keys are clean after migration.
+        store
+            .conn
+            .execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')", [])
+            .unwrap();
+        let fk_issues: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk_issues, 0);
+        drop(store);
+
+        // Changing embed model resets has_vector = 0 without dropping chunks.
+        let store_new_model = RagStore::open(&db, "other-embed", 4).unwrap();
+        let stats2 = store_new_model.stats().unwrap();
+        assert_eq!((stats2.total_chunks, stats2.vector_chunks, stats2.pending_vectors), (1, 0, 1));
+        assert_eq!(store_new_model.pending_vector_chunks(0, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn batch_upsert_persists_pdf_summary_and_short_cjk_search() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("batch.sqlite3");
+        let mut store = RagStore::open(&db, "test-embed", 2).unwrap();
+        let chunk = ChunkDraft {
+            seq: 0,
+            heading_path: "papers/alg.pdf > p.1".into(),
+            line_start: None,
+            line_end: None,
+            page_num: Some(1),
+            chunk_text: "[papers/alg.pdf > p.1]\n算法复杂度与堆结构。".into(),
+        };
+        let mut batch = store.begin_batch().unwrap();
+        batch
+            .upsert_document_meta(
+                "papers/alg.pdf",
+                "pdf",
+                "pdf-hash-1",
+                123,
+                4096,
+                "needs_ocr",
+                Some(32),
+                Some("fast_pdf"),
+                Some((12, 3)),
+                Some(&[chunk]),
+            )
+            .unwrap();
+        batch.commit().unwrap();
+
+        let items = store.pdf_library_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].total_pages, Some(12));
+        assert_eq!(items[0].missing_pages, 3);
+        assert!(!items[0].is_complete);
+
+        let hits = store.search_fts("算法", None, None, &[], 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, "papers/alg.pdf");
     }
 }

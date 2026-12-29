@@ -244,35 +244,41 @@ fn run_stage_a(db_path: &Path, store: &mut RagStore, live_paths: &[String]) {
         store.deactivate_missing(&live_set).expect("prune")
     });
 
-    // Measure upserting 200 standalone documents into a fresh DB.
+    // Measure upserting 200 documents into a fresh DB using 64-doc write batches (matching sync_project).
     measure("4a_upsert_200_docs", 3, |round| {
         let dir = tempfile::tempdir().expect("tempdir");
         let fresh_db = dir.path().join("batch.sqlite3");
         let mut s = RagStore::open(&fresh_db, "qwen3-embed-0.6b", 64).expect("open");
-        for i in 0..200 {
-            let path = format!("notes/batch_{round}_{i:03}.md");
-            let hash = format!("bhash_{round}_{i:03}");
-            let text = format!("# Note {i}\n\n矩阵与向量检索基准文档 {i}。\n");
-            let chunk = ChunkDraft {
-                seq: 0,
-                heading_path: format!("{path} > Note {i}"),
-                line_start: Some(1),
-                line_end: Some(3),
-                page_num: None,
-                chunk_text: format!("[{path} > Note {i}]\n{text}"),
-            };
-            s.upsert_document(
-                &path,
-                "md",
-                &hash,
-                100 + i as i64,
-                text.len() as i64,
-                "indexed",
-                Some(&text),
-                Some("source"),
-                Some(&[chunk]),
-            )
-            .expect("upsert");
+        for chunk_start in (0..200).step_by(64) {
+            let mut batch = s.begin_batch().expect("batch");
+            for i in chunk_start..(chunk_start + 64).min(200) {
+                let path = format!("notes/batch_{round}_{i:03}.md");
+                let hash = format!("bhash_{round}_{i:03}");
+                let text = format!("# Note {i}\n\n矩阵与向量检索基准文档 {i}。\n");
+                let chunk = ChunkDraft {
+                    seq: 0,
+                    heading_path: format!("{path} > Note {i}"),
+                    line_start: Some(1),
+                    line_end: Some(3),
+                    page_num: None,
+                    chunk_text: format!("[{path} > Note {i}]\n{text}"),
+                };
+                batch
+                    .upsert_document_meta(
+                        &path,
+                        "md",
+                        &hash,
+                        100 + i as i64,
+                        text.len() as i64,
+                        "indexed",
+                        Some(text.len()),
+                        Some("source"),
+                        None,
+                        Some(&[chunk]),
+                    )
+                    .expect("upsert");
+            }
+            batch.commit().expect("commit");
         }
         s.stats().expect("stats").indexed_files
     });

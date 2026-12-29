@@ -22,9 +22,11 @@ pub struct ChunkDraft {
 
 #[derive(Clone, Debug)]
 pub struct ExtractedDocument {
-    pub raw_text: String,
+    pub byte_len: usize,
     pub parse_tier: &'static str,
     pub needs_ocr: bool,
+    pub total_pages: Option<usize>,
+    pub missing_pages: Option<usize>,
     pub chunks: Vec<ChunkDraft>,
 }
 
@@ -35,9 +37,11 @@ pub fn chunk_text_document(rel_path: &str, kind: &str, text: &str) -> ExtractedD
         _ => chunk_structured_lines(rel_path, text, false),
     };
     ExtractedDocument {
-        raw_text: text.to_owned(),
+        byte_len: text.len(),
         parse_tier: "source",
         needs_ocr: false,
+        total_pages: None,
+        missing_pages: None,
         chunks,
     }
 }
@@ -48,30 +52,32 @@ pub fn chunk_pdf_pages(
     pages: &[PdfPageMarkdown],
     parse_tier: &'static str,
 ) -> ExtractedDocument {
-    let mut full_raw = String::new();
+    let mut byte_len = 0usize;
     let mut chunks = Vec::new();
-    let mut needs_ocr = false;
+    let mut missing_pages = 0usize;
+    let mut max_page = 0usize;
 
     for page in pages {
+        max_page = max_page.max(page.page);
         if page.needs_ocr {
-            needs_ocr = true;
+            missing_pages += 1;
             continue;
         }
         let trimmed = page.markdown.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !full_raw.is_empty() {
-            full_raw.push_str("\n\n");
-        }
-        full_raw.push_str(&format!("<!-- page {} -->\n{trimmed}", page.page));
+        byte_len += trimmed.len();
         append_page_chunks(rel_path, page.page, trimmed, &mut chunks);
     }
 
+    let total_pages = max_page.max(pages.len());
     ExtractedDocument {
-        raw_text: full_raw,
+        byte_len,
         parse_tier,
-        needs_ocr,
+        needs_ocr: missing_pages > 0,
+        total_pages: (total_pages > 0).then_some(total_pages),
+        missing_pages: (total_pages > 0).then_some(missing_pages),
         chunks,
     }
 }

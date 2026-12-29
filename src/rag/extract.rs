@@ -99,7 +99,7 @@ fn extract_pdf_pages_gpui(
 }
 
 pub fn chunk_annotations(target_rel_path: &str, items: &[AnnotationItem]) -> ExtractedDocument {
-    let mut raw_text = String::new();
+    let mut byte_len = 0usize;
     let mut chunks = Vec::new();
     for item in items {
         let is_pdf = crate::files::is_pdf(std::path::Path::new(target_rel_path));
@@ -123,16 +123,15 @@ pub fn chunk_annotations(target_rel_path: &str, items: &[AnnotationItem]) -> Ext
         if body.trim().is_empty() {
             continue;
         }
-        if !raw_text.is_empty() {
-            raw_text.push_str("\n\n");
-        }
-        raw_text.push_str(&body);
+        byte_len += body.len();
         append_chunks(&heading, page_num, &body, &[], &mut chunks);
     }
     ExtractedDocument {
-        raw_text,
+        byte_len,
         parse_tier: "annotation",
         needs_ocr: false,
+        total_pages: None,
+        missing_pages: None,
         chunks,
     }
 }

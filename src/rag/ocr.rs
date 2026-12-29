@@ -192,6 +192,32 @@ fn build_anchors(pages: &[PdfPageMarkdown]) -> Vec<PageAnchor> {
     anchors
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedPdfSummary {
+    total_pages: usize,
+    missing_pages: usize,
+    is_complete: bool,
+    parse_tier: String,
+}
+
+fn write_summary_cache(out_dir: &Path, summary: &CacheSummary) {
+    let persisted = PersistedPdfSummary {
+        total_pages: summary.total_pages,
+        missing_pages: summary.missing_pages.len(),
+        is_complete: summary.is_complete,
+        parse_tier: summary.parse_tier.to_owned(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&persisted) {
+        let _ = fs::write(out_dir.join("summary.json"), bytes);
+    }
+}
+
+fn read_cached_summary(dir: &Path) -> Option<PersistedPdfSummary> {
+    let raw = fs::read(dir.join("summary.json")).ok()?;
+    serde_json::from_slice::<PersistedPdfSummary>(&raw).ok()
+}
+
 pub fn write_pages_cache(
     out_dir: &Path,
     pages: &[PdfPageMarkdown],
@@ -202,6 +228,7 @@ pub fn write_pages_cache(
     fs::write(out_dir.join("pages_text.json"), pages_bytes).map_err(|e| e.to_string())?;
 
     let summary = summarize_pages(pages);
+    write_summary_cache(out_dir, &summary);
     let full_md_path = out_dir.join("full.md");
     if summary.is_complete {
         let full_md = join_pages_markdown(pages);
@@ -266,12 +293,29 @@ fn ensure_fast_pages_cached(
     Ok(pages)
 }
 
-/// Populate per-page completeness and page counts on `PdfLibraryItem` from disk cache.
+/// Populate per-page completeness and page counts on `PdfLibraryItem` when not already
+/// persisted in SQLite `contents`. Prefers tiny `summary.json` over full `pages_text.json`.
 pub fn hydrate_pdf_library_items(root: &Path, items: &mut [PdfLibraryItem]) {
     for item in items {
+        if item.total_pages.is_some() {
+            continue;
+        }
         let dir = cache_dir(root, &item.content_hash);
-        if let Some(pages) = read_cached_pages_file(&dir) {
+        if let Some(summary) = read_cached_summary(&dir) {
+            item.total_pages = Some(summary.total_pages);
+            item.missing_pages = summary.missing_pages;
+            item.is_complete = summary.is_complete;
+            if summary.parse_tier != "fast_pdf" || item.parse_tier == "fast_pdf" {
+                item.parse_tier = summary.parse_tier;
+            }
+            item.status = if summary.is_complete {
+                "indexed".to_owned()
+            } else {
+                "needs_ocr".to_owned()
+            };
+        } else if let Some(pages) = read_cached_pages_file(&dir) {
             let summary = summarize_pages(&pages);
+            write_summary_cache(&dir, &summary);
             item.total_pages = Some(summary.total_pages);
             item.missing_pages = summary.missing_pages.len();
             item.is_complete = summary.is_complete;
@@ -369,7 +413,14 @@ pub fn upgrade_pdfs(
             && matches!(cached.parse_tier, "accurate" | "hybrid")
         {
             store
-                .upgrade_pdf_content(&hash, &cached.raw_text, cached.parse_tier, "indexed", &cached.chunks)
+                .upgrade_pdf_content_with_pages(
+                    &hash,
+                    cached.byte_len,
+                    cached.parse_tier,
+                    "indexed",
+                    cached.total_pages.zip(cached.missing_pages),
+                    &cached.chunks,
+                )
                 .map_err(|e| RagError::new("store_error", e))?;
             stats.upgraded_pdfs += 1;
         } else {
@@ -506,11 +557,12 @@ fn process_single_pdf(
             if summary.is_complete {
                 let extracted = chunk_pdf_pages(rel_path, &existing_pages, summary.parse_tier);
                 store
-                    .upgrade_pdf_content(
+                    .upgrade_pdf_content_with_pages(
                         hash,
-                        &extracted.raw_text,
+                        extracted.byte_len,
                         extracted.parse_tier,
                         "indexed",
+                        extracted.total_pages.zip(extracted.missing_pages),
                         &extracted.chunks,
                     )
                     .map_err(|e| RagError::new("store_error", e))?;
@@ -586,11 +638,12 @@ fn process_single_pdf(
             "indexed"
         };
         store
-            .upgrade_pdf_content(
+            .upgrade_pdf_content_with_pages(
                 hash,
-                &extracted.raw_text,
+                extracted.byte_len,
                 extracted.parse_tier,
                 status,
+                extracted.total_pages.zip(extracted.missing_pages),
                 &extracted.chunks,
             )
             .map_err(|e| RagError::new("store_error", e))?;
