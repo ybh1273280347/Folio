@@ -1359,6 +1359,12 @@ impl RagStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        // Keep filters, revision, vector rows and hit metadata on the same SQLite
+        // snapshot even when a background sync commits during the dot-product scan.
+        let _snapshot = self.conn.is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let matching_paths = self.matching_paths_json(allowed_paths, under_dir, extensions)?;
 
         // Fast path: lazy single-project f32 vector cache + multi-core dot-product scan.
