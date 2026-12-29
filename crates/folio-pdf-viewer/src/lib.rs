@@ -431,10 +431,30 @@ enum TextSlot {
     Failed,
 }
 
-/// One find-in-PDF match: the page it's on and one normalized rect per line it spans.
-struct SearchMatch {
-    page: usize,
-    rects: Vec<NormRect>,
+#[derive(Default)]
+struct SearchResults {
+    // Cumulative end offsets in document order. No per-hit allocation off screen.
+    ends: Vec<usize>,
+    rects: std::collections::HashMap<usize, Vec<Vec<NormRect>>>,
+    pending_jump: Option<usize>,
+}
+
+impl SearchResults {
+    fn len(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn start(&self, page: usize) -> usize {
+        if page == 0 { 0 } else { self.ends[page - 1] }
+    }
+
+    fn page(&self, index: usize) -> usize {
+        self.ends.partition_point(|&end| end <= index)
+    }
 }
 
 /// A question on this document. The index is in the host's full question list.
@@ -685,7 +705,10 @@ pub struct PdfView {
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
     /// Matches across the document, in reading order (page, then top-to-bottom).
-    matches: Vec<SearchMatch>,
+    matches: SearchResults,
+    search_text: Vec<Option<Arc<str>>>,
+    search_task: Option<gpui::Task<()>>,
+    searching: bool,
     /// Index into `matches` of the focused match (the one ↑/↓/Enter cycle through).
     current_match: Option<usize>,
 }
@@ -823,7 +846,10 @@ impl PdfView {
             search_query: String::new(),
             search_input,
             _search_subscription: search_subscription,
-            matches: Vec::new(),
+            matches: SearchResults::default(),
+            search_text: Vec::new(),
+            search_task: None,
+            searching: false,
             current_match: None,
         }
     }
@@ -903,10 +929,8 @@ impl PdfView {
             self.sel_drag = None;
             self.text_sel = None;
         }
-        if self.search_open && !self.search_query.trim().is_empty() {
-            self.ensure_all_text(cx);
-            self.recompute_matches(true, cx);
-        }
+        self.search_text = vec![None; n];
+        self.on_search_query_changed(cx);
         // Raw bytes are only needed to retry password decryption while locked.
         self.bytes = None;
         self.locked = false;
@@ -1646,8 +1670,7 @@ impl PdfView {
         {
             let keep_text_start = start.saturating_sub(2);
             let keep_text_end = end.saturating_add(2);
-            let keep_all_text = self.search_open && !self.search_query.trim().is_empty();
-            if !keep_all_text {
+            {
                 let selected = self.text_sel.map(|s| s.page);
                 let dragging = self.sel_drag.map(|d| d.page);
                 self.page_text.retain(|&page, slot| {
@@ -1659,7 +1682,9 @@ impl PdfView {
             }
             for p in start..=end {
                 self.ensure_page_text(p, cx);
+                self.ensure_match_rects(p);
             }
+            self.matches.rects.retain(|&page, _| (keep_text_start..=keep_text_end).contains(&page));
         }
 
         // Decide what to (re-)render and what to evict. A visible page renders if it

@@ -763,13 +763,11 @@ impl Render for PdfView {
                     }
                 }
                 // Find-in-PDF: box every match on this page; emphasize the focused one.
-                for (mi, m) in self.matches.iter().enumerate() {
-                    if m.page != i {
-                        continue;
-                    }
+                for (local, rects) in self.matches.rects.get(&i).into_iter().flatten().enumerate() {
+                    let mi = self.matches.start(i) + local;
                     let current = self.current_match == Some(mi);
                     let fill = hsla(0.09, 0.95, 0.5, if current { 0.55 } else { 0.3 });
-                    for r in &m.rects {
+                    for r in rects {
                         let mut b = div()
                             .absolute()
                             .left(px(r.x * page_width))
@@ -1366,11 +1364,7 @@ impl Render for PdfView {
             let query_empty = self.search_query.trim().is_empty();
             let status: Option<SharedString> = if query_empty {
                 None
-            } else if self
-                .page_text
-                .values()
-                .any(|s| matches!(s, TextSlot::Loading))
-            {
+            } else if self.searching {
                 Some(self.strings.searching.into())
             } else if self.matches.is_empty() {
                 Some("0/0".into())

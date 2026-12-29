@@ -361,114 +361,108 @@ impl PdfView {
                 input.select_all(window, cx);
                 input.focus(window, cx);
             });
-            if !self.search_query.trim().is_empty() {
-                self.ensure_all_text(cx);
-            }
-            self.recompute_matches(true, cx);
-            if let Some(i) = self.current_match {
-                self.goto_match(i, cx);
-            }
         } else {
-            self.matches.clear();
-            self.current_match = None;
             window.focus(&self.focus, cx);
         }
-        cx.notify();
+        self.on_search_query_changed(cx);
     }
 
     /// Close the find bar and clear matches. (`search` feature.)
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
-        self.matches.clear();
-        self.current_match = None;
+        self.on_search_query_changed(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Re-run the search after the query changed: recompute matches and jump to the
-    /// first one. (`search` feature.)
     pub(super) fn on_search_query_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.search_query.trim().is_empty() {
-            self.ensure_all_text(cx);
+        self.search_task = None;
+        self.matches = SearchResults::default();
+        self.current_match = None;
+        let key = Arc::<str>::from(PageText::search_key(self.search_query.trim()));
+        self.searching = self.search_open && !key.is_empty() && !self.dims.is_empty();
+        cx.notify();
+        if !self.searching {
+            return;
         }
-        self.recompute_matches(true, cx);
-        if let Some(i) = self.current_match {
-            self.goto_match(i, cx);
-        }
-    }
-
-    /// Kick off text extraction for every page (idempotent, cached), so a search sees
-    /// pages that were never scrolled into view. (`search` feature.)
-    pub(super) fn ensure_all_text(&mut self, cx: &mut Context<Self>) {
-        for p in 0..self.dims.len() {
-            self.ensure_page_text(p, cx);
-        }
-    }
-
-    /// Rebuild the match list from every page whose text is ready. With
-    /// `reset_current`, focus the first match; otherwise keep the focused match (by
-    /// page + position) across the rebuild, so a mid-sweep refresh doesn't jump. (`search`.)
-    pub(super) fn recompute_matches(&mut self, reset_current: bool, cx: &mut Context<Self>) {
-        let prev = if reset_current {
-            None
-        } else {
-            self.current_match
-                .and_then(|i| self.matches.get(i))
-                .map(|m| (m.page, m.rects.first().map(|r| r.y).unwrap_or(0.0)))
-        };
-        self.matches.clear();
-        let q = self.search_query.trim().to_string();
-        if !q.is_empty() {
-            for page in 0..self.dims.len() {
-                if let Some(TextSlot::Ready(pt)) = self.page_text.get(&page) {
-                    for rects in pt.find_matches(&q) {
-                        if !rects.is_empty() {
-                            self.matches.push(SearchMatch { page, rects });
+        let pdf = self.pdf.clone().unwrap();
+        let origin = self.current_page_index();
+        let total = self.dims.len();
+        let cached = self.search_text.clone();
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let mut counts = vec![0usize; total];
+            // Publish the reading page first, then bounded batches. Dropping the
+            // task on query change stops scheduling work after the current batch.
+            let mut offset = 0;
+            while offset < total {
+                let end = if offset == 0 { 1 } else { (offset + 32).min(total) };
+                let pages: Vec<_> = (offset..end).map(|i| {
+                    let page = (origin + i) % total;
+                    (page, cached[page].clone())
+                }).collect();
+                let doc = pdf.clone();
+                let needle = key.clone();
+                let batch = cx.background_executor().spawn(async move {
+                    let mut extractor = folio_pdf::TextExtractor::new(&doc);
+                    pages.into_iter().map(|(page, text)| {
+                        let text = text.unwrap_or_else(|| {
+                            extractor.extract(page).unwrap().into_search_text().into()
+                        });
+                        let count = text.matches(&*needle).count();
+                        (page, text, count)
+                    }).collect::<Vec<_>>()
+                }).await;
+                if this.update(cx, |view, cx| {
+                    let focused = view.current_match.map(|idx| {
+                        let page = view.matches.page(idx);
+                        (page, idx - view.matches.start(page))
+                    });
+                    for (page, text, count) in batch {
+                        view.search_text[page] = Some(text);
+                        counts[page] = count;
+                    }
+                    let mut sum = 0;
+                    view.matches.ends = counts.iter().map(|n| { sum += n; sum }).collect();
+                    view.searching = end < total;
+                    if let Some((page, local)) = focused {
+                        let idx = view.matches.start(page) + local;
+                        view.current_match = Some(idx);
+                        if view.matches.pending_jump.is_some() {
+                            view.matches.pending_jump = Some(idx);
+                        }
+                    } else if sum > 0 {
+                        view.ensure_match_rects(origin);
+                        let start = view.matches.start(origin);
+                        let scroll = f32::from(-view.scroll.offset().y);
+                        let pw = view.page_width();
+                        let top = page_top_y(&view.dims, pw, origin);
+                        let height = display_height(view.dims[origin], pw);
+                        let next = view.matches.rects.get(&origin).and_then(|hits| {
+                            hits.iter().position(|r| view.spread.is_some() || top + r[0].y * height >= scroll)
+                        }).map_or(view.matches.ends[origin], |i| start + i);
+                        if next < sum || !view.searching {
+                            let idx = next % sum;
+                            view.current_match = Some(idx);
+                            view.goto_match(idx, cx);
                         }
                     }
+                    cx.notify();
+                }).is_err() {
+                    return;
                 }
+                offset = end;
             }
-        }
-        self.current_match = if self.matches.is_empty() {
-            None
-        } else if let Some((pg, y)) = prev {
-            self.matches
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.page == pg)
-                .min_by(|(_, a), (_, b)| {
-                    let da = (a.rects.first().map(|r| r.y).unwrap_or(0.0) - y).abs();
-                    let db = (b.rects.first().map(|r| r.y).unwrap_or(0.0) - y).abs();
-                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(i, _)| i)
-                .or(Some(0))
-        } else {
-            // Fresh query: start from the page the user is on, not the document top.
-            self.match_from_viewport()
-        };
-        cx.notify();
+        }));
     }
 
-    /// The index of the first match at or below the current viewport top, so opening
-    /// the find bar (or editing the query) starts from the page being read rather than
-    /// the start of the document. Wraps to the first match if none are below. Matches
-    /// are in reading order, so the first one past the fold is just `position`. (`search`.)
-    pub(super) fn match_from_viewport(&self) -> Option<usize> {
-        if self.matches.is_empty() {
-            return None;
+    pub(super) fn ensure_match_rects(&mut self, page: usize) {
+        if !self.matches.ends.is_empty()
+            && self.matches.ends[page] > self.matches.start(page)
+            && let Some(TextSlot::Ready(text)) = self.page_text.get(&page)
+        {
+            self.matches.rects.entry(page).or_insert_with(|| text.find_matches(self.search_query.trim()));
         }
-        if let Some(left) = self.spread {
-            return Some(self.matches.iter().position(|m| m.page >= left).unwrap_or(0));
-        }
-        let pw = self.page_width();
-        let scroll_y = f32::from(-self.scroll.offset().y).max(0.0);
-        let idx = self.matches.iter().position(|m| {
-            let ry = m.rects.first().map(|r| r.y).unwrap_or(0.0);
-            page_top_y(&self.dims, pw, m.page) + ry * display_height(self.dims[m.page], pw)
-                >= scroll_y
-        });
-        Some(idx.unwrap_or(0))
     }
 
     /// Focus the next match (wrapping) and scroll to it. (`search` feature.)
@@ -500,12 +494,16 @@ impl PdfView {
         if self.dims.is_empty() {
             return;
         }
-        let Some(m) = self.matches.get(idx) else {
+        let page = self.matches.page(idx);
+        self.ensure_match_rects(page);
+        let Some(rects) = self.matches.rects.get(&page) else {
+            self.matches.pending_jump = Some(idx);
+            self.ensure_page_text(page, cx);
             return;
         };
-        let page = m.page.min(self.dims.len() - 1);
-        let ry = m.rects.first().map(|r| r.y).unwrap_or(0.0);
-        let rh = m.rects.first().map(|r| r.h).unwrap_or(0.0);
+        self.matches.pending_jump = None;
+        let r = rects[idx - self.matches.start(page)][0];
+        let (ry, rh) = (r.y, r.h);
         let page_top = if let Some(left) = self.spread {
             if page != left && (page != left + 1 || self.fit.is_none()) {
                 self.go_to_page(page, cx);
@@ -619,21 +617,10 @@ impl PdfView {
                     },
                 );
                 cx.notify();
-                // If a search is running and this was the last page to extract, fold in
-                // its matches (keeping the focused one). Doing it once at the end keeps
-                // the whole-document sweep from re-searching on every page.
-                if this.search_open
-                    && !this.search_query.trim().is_empty()
-                    && !this
-                        .page_text
-                        .values()
-                        .any(|s| matches!(s, TextSlot::Loading))
+                if let Some(idx) = this.matches.pending_jump
+                    && this.matches.page(idx) == page
                 {
-                    let first_match = this.current_match.is_none();
-                    this.recompute_matches(false, cx);
-                    if first_match && let Some(index) = this.current_match {
-                        this.goto_match(index, cx);
-                    }
+                    this.goto_match(idx, cx);
                 }
             });
         })

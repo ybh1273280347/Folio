@@ -53,8 +53,9 @@ pub struct Prepared {
 pub fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
     let doc = parse_with_password(bytes, password)?;
     let dims = page_dims(&doc);
-    let toc = outline::outline(&doc);
-    let links = outline::page_links(&doc);
+    let pages = outline::build_page_index(&doc);
+    let toc = outline::outline(&doc, &pages);
+    let links = outline::page_links(&doc, &pages);
     Ok(Prepared {
         doc,
         dims,

@@ -7,12 +7,12 @@
 //! grouping, and clean paragraph text reconstruction are powered by [`super::layout`]
 //! and [`super::silhouette`] (adapted from `textglide`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use kurbo::{BezPath, Point, Rect, Shape};
@@ -72,7 +72,8 @@ pub struct DragCaret {
 /// A device that records every glyph (with its outline bbox and baseline angle)
 /// and every compact vector path (stretched math brackets, radicals, fraction bars)
 /// in one non-rasterizing interpret pass.
-struct Collector {
+struct Collector<'b> {
+    bounds: &'b mut HashMap<u128, Rect>,
     runs: Vec<RawRun>,
     vector_ink: Vec<NormRect>,
     pending_space: bool,
@@ -81,7 +82,7 @@ struct Collector {
     page_h: f32,
 }
 
-impl<'a> Device<'a> for Collector {
+impl<'a> Device<'a> for Collector<'_> {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _draw_mode: &DrawMode) {
         if self.page_w <= 0.0 || self.page_h <= 0.0 {
             return;
@@ -143,7 +144,7 @@ impl<'a> Device<'a> for Collector {
     }
 }
 
-impl Collector {
+impl Collector<'_> {
     fn glyph(&mut self, glyph: &Glyph<'_>, m: kurbo::Affine) {
         let text = match glyph.as_unicode() {
             Some(BfString::Char(c)) => c.to_string(),
@@ -160,7 +161,7 @@ impl Collector {
         }
         let bbox = match glyph {
             Glyph::Outline(o) => {
-                let gb = o.outline().bounding_box();
+                let gb = self.bounds.entry(o.identifier().cache_key()).or_insert_with(|| o.outline().bounding_box());
                 let corners = [
                     m * Point::new(gb.x0, gb.y0),
                     m * Point::new(gb.x1, gb.y0),
@@ -208,18 +209,35 @@ impl Collector {
 /// interpret pass — cheaper than rendering, but still parses the page, so a host
 /// should cache the result. Returns `None` if the page doesn't exist.
 pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
+    TextExtractor::new(doc).extract(index)
+}
+
+/// Interpreter resources reference the document and must never cross a reload.
+pub struct TextExtractor<'a> {
+    doc: &'a Document,
+    cache: InterpreterCache<'a>,
+    bounds: HashMap<u128, Rect>,
+}
+
+impl<'a> TextExtractor<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self { doc, cache: InterpreterCache::new(), bounds: HashMap::new() }
+    }
+
+    pub fn extract(&mut self, index: usize) -> Option<PageText> {
+    let doc = self.doc;
     let page = doc.pages().get(index)?;
     let (page_w, page_h) = page.render_dimensions();
     let initial = page.initial_transform(true).to_kurbo();
-    let cache = InterpreterCache::new();
     let mut ctx = Context::new(
         initial,
         Rect::new(0.0, 0.0, page_w as f64, page_h as f64),
-        &cache,
+        &self.cache,
         page.xref(),
         InterpreterSettings::default(),
     );
     let mut collector = Collector {
+        bounds: &mut self.bounds,
         runs: Vec::new(),
         vector_ink: Vec::new(),
         pending_space: false,
@@ -234,6 +252,7 @@ pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
         collector.has_explicit_spaces,
         (page_w, page_h),
     ))
+    }
 }
 
 fn expand_ligature(c: char) -> Option<&'static str> {
@@ -596,12 +615,17 @@ impl PageText {
     }
 
     /// The whitespace-stripped, lowercased, ligature-normalized search key for `s`.
-    fn search_key(s: &str) -> String {
+    pub fn search_key(s: &str) -> String {
         normalize_pdf_text(s)
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '\u{00AD}')
             .flat_map(|c| c.to_lowercase())
             .collect()
+    }
+
+    /// Retain only normalized text for off-screen search pages.
+    pub fn into_search_text(self) -> String {
+        self.letters
     }
 
     /// Clean human-readable reconstruction of the entire page text in visual reading order.
@@ -933,14 +957,22 @@ impl PageText {
         while let Some(rel) = self.letters[from..].find(&key) {
             let start = from + rel;
             let end = start + key.len();
-            let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
-            run_ids.dedup();
-            let (rects, _) = self.compute_geometry_for_ids(
-                &run_ids,
-                self.page_dims.0,
-                self.page_dims.1,
-                false,
-            );
+            let mut rects: Vec<NormRect> = Vec::new();
+            let mut line = None;
+            for &id in &self.owner[start..end] {
+                let run = &self.layout.runs[id];
+                let r = run.rect;
+                let key = (run.block_id, run.line_id);
+                if line == Some(key) {
+                    let b = rects.last_mut().unwrap();
+                    let x = b.x.min(r.x);
+                    let y = b.y.min(r.y);
+                    *b = NormRect { x, y, w: b.right().max(r.right()) - x, h: b.bottom().max(r.bottom()) - y };
+                } else {
+                    rects.push(r);
+                    line = Some(key);
+                }
+            }
             out.push(rects);
             from = end;
         }

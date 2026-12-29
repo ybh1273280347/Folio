@@ -72,8 +72,9 @@ fn main() {
     println!("search {} {:?}", m.len(), t.elapsed());
     assert_eq!(m.len(), 900);
     let t = Instant::now();
+    let mut extractor = TextExtractor::new(&p.doc);
     for i in 0..500 {
-        black_box(extract_page_text(&p.doc, i).unwrap());
+        black_box(extractor.extract(i).unwrap().into_search_text());
     }
     println!("extract {:?}", t.elapsed());
     let t = Instant::now();
