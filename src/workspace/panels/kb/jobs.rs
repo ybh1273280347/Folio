@@ -254,6 +254,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn reset_rag_sync_on_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cancel_rag_sync();
+        folio_rag::clear_vector_cache();
         self.tool_requests.cancel_rag_requests();
         self.right_panel.kb.reset_for_project();
         self.right_panel.kb.ignored_pdf_hashes.clear();
@@ -658,6 +659,7 @@ impl Workspace {
         self.cancel_rag_sync();
         if let Some((_, root)) = self.active_rag_root() {
             let db = RagStore::project_path(&root);
+            folio_rag::clear_vector_cache_for(&db);
             for suffix in ["", "-wal", "-shm"] {
                 let path = PathBuf::from(format!("{}{suffix}", db.display()));
                 let _ = std::fs::remove_file(path);

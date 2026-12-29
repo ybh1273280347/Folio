@@ -1,5 +1,6 @@
 //! SQLite storage layer using WAL, FTS5 trigram, and statically linked sqlite-vec.
 
+pub use crate::vec_cache::{clear_vector_cache, clear_vector_cache_for, evict_vector_cache_if_idle};
 use crate::chunker::ChunkDraft;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
@@ -273,6 +274,7 @@ impl RagStore {
     }
 
     pub fn reset_index(&mut self, embed_model: &str, embed_dim: usize) -> Result<(), String> {
+        clear_vector_cache_for(&self.db_path);
         self.ensure_schema(embed_model, embed_dim, true)?;
         self.embed_dim = embed_dim;
         Ok(())
@@ -465,7 +467,7 @@ impl RagStore {
             if rebuild_all {
                 Self::bump_kb_search_revision(&tx)?;
             }
-            if rebuild_all || rebuild_vectors {
+            if rebuild_all || rebuild_vectors || Self::get_meta(&tx, VEC_REVISION)?.is_none() {
                 Self::bump_vec_revision(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())
@@ -592,6 +594,9 @@ impl RagStore {
         }
 
         Self::ensure_documents_trash_column(tx)?;
+        if Self::get_meta(tx, VEC_REVISION)?.is_none() {
+            Self::bump_vec_revision(tx)?;
+        }
         Ok(())
     }
 
@@ -1351,7 +1356,105 @@ impl RagStore {
                 embedding.len()
             ));
         }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let matching_paths = self.matching_paths_json(allowed_paths, under_dir, extensions)?;
+
+        // Fast path: lazy single-project f32 vector cache + multi-core dot-product scan.
+        let vec_rev = self.vec_revision()?;
+        let allowed_chunk_ids = if let Some(paths_json) = matching_paths.as_deref() {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT c.id
+                     FROM chunks c
+                     JOIN documents d ON d.content_hash = c.content_hash
+                     WHERE d.active = 1 AND c.has_vector = 1
+                       AND d.rel_path IN (SELECT value FROM json_each(?1))",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids = stmt
+                .query_map([paths_json], |row| row.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<HashSet<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            Some(ids)
+        } else {
+            None
+        };
+
+        if let Some(top_hits) = crate::vec_cache::search_cached_top_k(
+            &self.conn,
+            &self.db_path,
+            self.embed_dim,
+            vec_rev.as_deref(),
+            embedding,
+            allowed_chunk_ids.as_ref(),
+            limit,
+        )? {
+            if top_hits.is_empty() {
+                return Ok(Vec::new());
+            }
+            return self.hydrate_vec_hits(&top_hits, matching_paths.as_deref(), limit);
+        }
+
+        self.search_vec_sqlite(embedding, matching_paths.as_deref(), limit)
+    }
+
+    fn hydrate_vec_hits(
+        &self,
+        top_hits: &[(i64, f64)],
+        matching_paths: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ScoredChunk>, String> {
+        let ids: Vec<i64> = top_hits.iter().map(|(id, _)| *id).collect();
+        let score_by_id: HashMap<i64, f64> = top_hits.iter().copied().collect();
+        let ids_json = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT c.id, d.docid, d.rel_path, d.kind, ct.parse_tier, c.heading_path,
+                        c.line_start, c.line_end, c.page_num, c.chunk_text,
+                        0.0 AS score, d.content_hash, d.id
+                 FROM chunks c
+                 JOIN documents d ON d.content_hash = c.content_hash AND d.active = 1
+                 JOIN contents ct ON ct.content_hash = c.content_hash
+                 WHERE c.id IN (SELECT value FROM json_each(?1))
+                   AND (?2 IS NULL OR d.rel_path IN (SELECT value FROM json_each(?2)))",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![ids_json, matching_paths], |row| {
+                let mut hit = map_scored_row(row)?;
+                let doc_row_id: i64 = row.get(12)?;
+                hit.raw_score = score_by_id.get(&hit.chunk_id).copied().unwrap_or(0.0);
+                Ok((doc_row_id, hit))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut hydrated = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        hydrated.sort_by(|(doc_a, a), (doc_b, b)| {
+            b.raw_score
+                .total_cmp(&a.raw_score)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+                .then_with(|| doc_a.cmp(doc_b))
+        });
+        hydrated.truncate(limit);
+        Ok(hydrated.into_iter().map(|(_, hit)| hit).collect())
+    }
+
+    fn search_vec_sqlite(
+        &self,
+        embedding: &[f32],
+        matching_paths: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ScoredChunk>, String> {
         // sqlite-vec applies this row-ID constraint inside KNN, before picking the nearest k.
         let knn_filter = if matching_paths.is_some() {
             "AND chunk_id IN (
@@ -1389,6 +1492,15 @@ impl RagStore {
     pub fn candidate_vectors(&self, chunk_ids: &[i64]) -> Result<HashMap<i64, Vec<f32>>, String> {
         if chunk_ids.is_empty() {
             return Ok(HashMap::new());
+        }
+        let vec_rev = self.vec_revision()?;
+        if let Some(cached) = crate::vec_cache::cached_candidate_vectors(
+            &self.db_path,
+            self.embed_dim,
+            vec_rev.as_deref(),
+            chunk_ids,
+        ) {
+            return Ok(cached);
         }
         let ids = serde_json::to_string(chunk_ids).map_err(|err| err.to_string())?;
         let mut stmt = self.conn.prepare(
@@ -2048,32 +2160,82 @@ pub fn is_pdf_path(rel_path: &str) -> bool {
     Path::new(base_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
+/// Sorted, deduplicated 3-char trigrams packed into 63-bit `u64` values (21 bits/char)
+/// for zero-per-gram-allocation Jaccard near-duplicate detection.
+#[derive(Clone, Debug, Default)]
+pub struct TrigramFingerprint {
+    grams: Vec<u64>,
+}
+
+impl TrigramFingerprint {
+    pub fn from_text(text: &str) -> Self {
+        let mut grams = Vec::with_capacity(text.len().min(4096));
+        let mut c0: Option<u32> = None;
+        let mut c1: Option<u32> = None;
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            for lower in ch.to_lowercase() {
+                let code = u32::from(lower);
+                if let (Some(a), Some(b)) = (c0, c1) {
+                    let packed =
+                        u64::from(a) | (u64::from(b) << 21) | (u64::from(code) << 42);
+                    grams.push(packed);
+                }
+                c0 = c1;
+                c1 = Some(code);
+            }
+        }
+        grams.sort_unstable();
+        grams.dedup();
+        Self { grams }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.grams.is_empty()
+    }
+
+    pub fn is_near_duplicate_of(&self, other: &Self) -> bool {
+        if self.grams.is_empty() || other.grams.is_empty() {
+            return false;
+        }
+        // Quick cardinality bound: Jaccard = inter / union <= min(a, b) / max(a, b).
+        // If min * 100 <= max * 65, similarity cannot exceed 0.65.
+        let a_len = self.grams.len();
+        let b_len = other.grams.len();
+        if a_len.min(b_len) * 100 <= a_len.max(b_len) * 65 {
+            return false;
+        }
+        let mut i = 0usize;
+        let mut j = 0usize;
+        let mut intersection = 0usize;
+        while i < a_len && j < b_len {
+            let av = self.grams[i];
+            let bv = other.grams[j];
+            if av == bv {
+                intersection += 1;
+                i += 1;
+                j += 1;
+            } else if av < bv {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        let union = a_len + b_len - intersection;
+        intersection * 100 > union * 65
+    }
+}
+
 pub fn is_near_duplicate(candidate: &str, selected: &[String]) -> bool {
-    const N: usize = 3;
-    let grams: HashSet<Vec<char>> = candidate
-        .to_lowercase()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<Vec<_>>()
-        .windows(N)
-        .map(<[char]>::to_vec)
-        .collect();
-    if grams.is_empty() {
+    let cand_fp = TrigramFingerprint::from_text(candidate);
+    if cand_fp.is_empty() {
         return false;
     }
-    selected.iter().any(|text| {
-        let other: HashSet<Vec<char>> = text
-            .to_lowercase()
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect::<Vec<_>>()
-            .windows(N)
-            .map(<[char]>::to_vec)
-            .collect();
-        let intersection = grams.intersection(&other).count();
-        let union = grams.union(&other).count();
-        intersection * 100 > union * 65
-    })
+    selected
+        .iter()
+        .any(|text| cand_fp.is_near_duplicate_of(&TrigramFingerprint::from_text(text)))
 }
 
 pub fn path_matches_filters(
@@ -2929,5 +3091,77 @@ mod tests {
         let hits = store.search_fts("算法", None, None, &[], 5).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel_path, "papers/alg.pdf");
+    }
+
+    #[test]
+    fn cached_vector_search_matches_sqlite_vec_and_invalidates_on_mutations() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("vec_parity.sqlite3");
+        let mut store = RagStore::open(&db, "test-embed", 4).unwrap();
+        let vecs = [
+            ("a.md", "h-a", vec![1.0_f32, 0.0, 0.0, 0.0]),
+            ("b.md", "h-b", vec![0.8_f32, 0.6, 0.0, 0.0]),
+            ("c.md", "h-c", vec![0.0_f32, 1.0, 0.0, 0.0]),
+            ("sub/d.md", "h-d", vec![0.5_f32, 0.5, 0.5, 0.5]),
+        ];
+        for (path, hash, _) in &vecs {
+            let chunk = ChunkDraft {
+                seq: 0,
+                heading_path: (*path).into(),
+                line_start: Some(1),
+                line_end: Some(1),
+                page_num: None,
+                chunk_text: format!("body {path}"),
+            };
+            store
+                .upsert_document(
+                    path,
+                    "md",
+                    hash,
+                    1,
+                    16,
+                    "indexed",
+                    Some(&chunk.chunk_text),
+                    Some("source"),
+                    Some(std::slice::from_ref(&chunk)),
+                )
+                .unwrap();
+        }
+        let pending = store.pending_vector_chunks(0, 10).unwrap();
+        let pairs: Vec<_> = pending
+            .iter()
+            .zip(vecs.iter())
+            .map(|(p, (_, _, v))| (p.chunk_id, v.clone()))
+            .collect();
+        store.insert_chunk_vectors(&pairs).unwrap();
+
+        let q = [0.9_f32, 0.43589, 0.0, 0.0];
+        clear_vector_cache_for(&db);
+        let cached = store.search_vec(&q, None, None, &[], 4).unwrap();
+        let sqlite = store.search_vec_sqlite(&q, None, 4).unwrap();
+        assert_eq!(cached.len(), sqlite.len());
+        for (c, s) in cached.iter().zip(sqlite.iter()) {
+            assert_eq!(c.chunk_id, s.chunk_id);
+            assert!(
+                (c.raw_score - s.raw_score).abs() < 1e-4,
+                "score mismatch: {} vs {}",
+                c.raw_score,
+                s.raw_score
+            );
+        }
+
+        // Filtered query via cache must match sqlite-vec exactly.
+        let filtered = store.search_vec(&q, None, Some("sub"), &[], 2).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].rel_path, "sub/d.md");
+
+        // Trash invalidates cache via vec_revision bump immediately.
+        store.trash_document("b.md", "t1").unwrap();
+        let after_trash = store.search_vec(&q, None, None, &[], 4).unwrap();
+        assert!(!after_trash.iter().any(|h| h.rel_path == "b.md"));
+        store.restore_document("t1", "b.md", 2, 16).unwrap();
+        let after_restore = store.search_vec(&q, None, None, &[], 4).unwrap();
+        assert!(after_restore.iter().any(|h| h.rel_path == "b.md"));
+        clear_vector_cache_for(&db);
     }
 }

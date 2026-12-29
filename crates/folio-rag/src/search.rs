@@ -2,8 +2,9 @@
 
 use crate::{
     DirtyDocument, RagError, SearchHit, SearchRequest, SearchResponse, SubSearchType,
-    check_cancelled, chunker::chunk_text_document, doc_kind, sha256_hex, snippet::build_snippet,
-    store::{RagStore, ScoredChunk, is_near_duplicate, is_pdf_path, path_matches_filters},
+    check_cancelled, chunker::chunk_text_document_lexical, doc_kind, sha256_hex,
+    snippet::build_snippet,
+    store::{RagStore, ScoredChunk, TrigramFingerprint, is_pdf_path, path_matches_filters},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -547,7 +548,7 @@ fn collapse_and_format<'a>(
     }
 
     let mut per_file: HashMap<String, usize> = HashMap::new();
-    let mut selected_texts = Vec::<String>::new();
+    let mut selected_fingerprints = Vec::<TrigramFingerprint>::new();
     let mut out = Vec::new();
     for (score, cand) in ranked {
         let base_path = cand.rel_path.strip_suffix("#annotations").unwrap_or(&cand.rel_path);
@@ -557,13 +558,17 @@ fn collapse_and_format<'a>(
         if *count >= MAX_CHUNKS_PER_FILE {
             continue;
         }
-        if (origin.is_some() || is_pdf_path(source_path))
-            && is_near_duplicate(&cand.chunk_text, &selected_texts)
+        let check_dup = origin.is_some() || is_pdf_path(source_path);
+        let cand_fp = TrigramFingerprint::from_text(&cand.chunk_text);
+        if check_dup
+            && selected_fingerprints
+                .iter()
+                .any(|other| cand_fp.is_near_duplicate_of(other))
         {
             continue;
         }
         *count += 1;
-        selected_texts.push(cand.chunk_text.clone());
+        selected_fingerprints.push(cand_fp);
 
         let markdown_cache = if cand.kind == "pdf"
             && matches!(cand.parse_tier.as_str(), "accurate" | "mineru" | "hybrid")
@@ -629,9 +634,17 @@ fn search_dirty_buffers(
         if kind == "pdf" {
             continue;
         }
-        let extracted = chunk_text_document(&doc.rel_path, kind, &doc.text);
+        let path_lower = doc.rel_path.to_ascii_lowercase();
+        let text_lower = doc.text.to_ascii_lowercase();
+        if !query_tokens
+            .iter()
+            .any(|tok| path_lower.contains(tok.as_str()) || text_lower.contains(tok.as_str()))
+        {
+            continue;
+        }
+        let chunks = chunk_text_document_lexical(&doc.rel_path, kind, &doc.text);
         let docid = sha256_hex(doc.rel_path.as_bytes())[..8].to_owned();
-        for chunk in extracted.chunks {
+        for chunk in chunks {
             let lower = chunk.chunk_text.to_ascii_lowercase();
             let hits: usize = query_tokens
                 .iter()

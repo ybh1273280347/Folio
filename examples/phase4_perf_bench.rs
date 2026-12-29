@@ -12,7 +12,7 @@ use folio_rag::{
     DirtyDocument,
     chunker::{ChunkDraft, chunk_text_document},
     search::KbSearchCache,
-    store::{RagStore, is_near_duplicate},
+    store::{RagStore, TrigramFingerprint, is_near_duplicate},
 };
 use gpui_kit::{
     base::text::{TextView, TextViewState, TextViewStyle},
@@ -337,6 +337,20 @@ fn run_stage_b(db_path: &Path, query_vec: &[f32]) {
         let mut dups = 0usize;
         for cand in &candidates {
             if is_near_duplicate(cand, &selected) {
+                dups += 1;
+            }
+        }
+        dups
+    });
+    measure("4b_near_dup_precomputed_100x20", 10, |_| {
+        let selected_fps: Vec<_> = selected
+            .iter()
+            .map(|s| TrigramFingerprint::from_text(s))
+            .collect();
+        let mut dups = 0usize;
+        for cand in &candidates {
+            let fp = TrigramFingerprint::from_text(cand);
+            if selected_fps.iter().any(|other| fp.is_near_duplicate_of(other)) {
                 dups += 1;
             }
         }
