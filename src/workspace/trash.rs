@@ -738,7 +738,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.trash.open;
-        if self.zen_mode {
+        if self.zen_mode || !self.trash.presence.borrow().should_render(open) {
             return None;
         }
         let palette = self.settings.theme.palette;

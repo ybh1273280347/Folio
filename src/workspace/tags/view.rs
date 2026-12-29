@@ -28,7 +28,7 @@ impl Workspace {
             .tags
             .filter
             .iter()
-            .filter_map(|id| self.tags.snapshot.tags.iter().find(|tag| &tag.id == id))
+            .filter_map(|id| self.tags.snapshot.tag_by_id(id))
             .collect();
         if selected_tags.is_empty() {
             return None;
@@ -113,7 +113,7 @@ impl Workspace {
         let ids = self.tags.snapshot.assigned.get(path)?;
         let tags: Vec<_> = ids
             .iter()
-            .filter_map(|id| self.tags.snapshot.tags.iter().find(|tag| &tag.id == id))
+            .filter_map(|id| self.tags.snapshot.tag_by_id(id))
             .collect();
         let full = SharedString::from(
             tags.iter()
@@ -742,12 +742,6 @@ impl Workspace {
             })
             .read(cx)
             .clone();
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for ids in self.tags.snapshot.assigned.values() {
-            for id in ids {
-                *counts.entry(id.as_str()).or_insert(0) += 1;
-            }
-        }
         let create_row = self.tags.creating.then(|| {
             div()
                 .flex()
@@ -822,7 +816,7 @@ impl Workspace {
                             .snapshot
                             .tags
                             .iter()
-                            .map(|tag| self.render_browse_tag_row(tag, counts.get(tag.id.as_str()).copied().unwrap_or(0), palette, cx)),
+                            .map(|tag| self.render_browse_tag_row(tag, self.tags.snapshot.count_for(&tag.id), palette, cx)),
                     )
                     .children(empty_hint)
                     .when(!self.tags.snapshot.missing.is_empty(), |list| {

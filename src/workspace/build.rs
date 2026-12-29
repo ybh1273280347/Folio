@@ -51,6 +51,16 @@ pub(super) struct BuildPanelVisibility {
     pub(super) logs: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CompileTargetKey {
+    active: String,
+    project_id: Option<String>,
+    project_root: PathBuf,
+    configured_main: String,
+    listing_revision: u64,
+    source_version: u64,
+}
+
 pub(super) struct Build {
     running: Option<RunningBuild>,
     batch: Option<Batch>,
@@ -69,6 +79,7 @@ pub(super) struct Build {
     log_copied: bool,
     log_tab_selection: SharedSelectionIndicator<bool>,
     source_version: u64,
+    compile_target_cache: std::cell::RefCell<Option<(CompileTargetKey, Option<String>)>>,
     // A failed or cancelled job leaves the last successful artifact visible.
     preview: Option<Entity<PdfPane>>,
     panels: BuildPanelVisibility,
@@ -94,6 +105,7 @@ impl Default for Build {
             log_copied: false,
             log_tab_selection: SharedSelectionIndicator::default(),
             source_version: 0,
+            compile_target_cache: std::cell::RefCell::new(None),
             preview: None,
             panels: BuildPanelVisibility::default(),
         }
@@ -101,6 +113,9 @@ impl Default for Build {
 }
 
 impl Build {
+    pub(super) fn invalidate_compile_target(&self) {
+        self.compile_target_cache.borrow_mut().take();
+    }
     pub(super) fn preview(&self) -> Option<&Entity<PdfPane>> {
         self.preview.as_ref()
     }
@@ -864,8 +879,7 @@ impl Workspace {
 
     pub(super) fn compile_target(&self) -> Option<String> {
         let focused = self.documents.focused_markdown().unwrap_or(self.documents.active());
-        let lower = focused.to_lowercase();
-        if files::is_markdown(&lower)
+        if files::is_markdown(focused)
             || (self.documents.focused_markdown().is_none()
                 && files::document_kind(Path::new(self.documents.active())) == Some(FileKind::Image))
             || (self.projects.active_id().is_none()
@@ -874,8 +888,25 @@ impl Workspace {
             return Some(focused.to_owned());
         }
         let project = self.projects.directory()?;
-        let open_tex = files::is_tex(Path::new(self.documents.active()))
-            .then_some(self.documents.active());
+        let active = self.documents.active();
+        let open_tex = files::is_tex(Path::new(active)).then_some(active);
+        let key = CompileTargetKey {
+            active: active.to_owned(),
+            project_id: self.projects.active_id().map(str::to_owned),
+            project_root: project.root_path(),
+            configured_main: project.main_file.clone(),
+            listing_revision: self.tree.listing_revision,
+            source_version: if open_tex.is_some() {
+                self.documents.source_version()
+            } else {
+                0
+            },
+        };
+        if let Some((cached_key, cached_target)) = self.build.compile_target_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return cached_target.clone();
+        }
         let candidates: Vec<String> = self
             .tree
             .files()
@@ -884,13 +915,15 @@ impl Workspace {
             .map(|f| f.path.clone())
             .collect();
         let configured = (!project.main_file.is_empty()).then_some(project.main_file.as_str());
-        folio_latex_core::root::resolve_compile_root(
-            &project.root_path(),
+        let resolved = folio_latex_core::root::resolve_compile_root(
+            &key.project_root,
             open_tex,
             configured,
             &candidates,
         )
-        .or_else(|| configured.map(str::to_owned))
+        .or_else(|| configured.map(str::to_owned));
+        *self.build.compile_target_cache.borrow_mut() = Some((key, resolved.clone()));
+        resolved
     }
 
     pub(super) fn compile(&mut self, _: &Compile, _: &mut Window, cx: &mut Context<Self>) {

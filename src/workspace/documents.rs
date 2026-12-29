@@ -1581,6 +1581,9 @@ impl Workspace {
             self.refresh_tags(cx);
         }
         let changed = std::mem::take(&mut self.documents.document_watch.paths);
+        if refresh_tree || changed.iter().any(|path| files::is_tex(path)) {
+            self.build.invalidate_compile_target();
+        }
         let mut changed_link_sources: BTreeSet<_> = changed.iter()
             .filter(|path| files::is_markdown(&path.to_string_lossy()) || files::is_canvas(&path.to_string_lossy()))
             .map(|path| {

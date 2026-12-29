@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::Ordering,
     time::Instant,
 };
@@ -19,9 +20,9 @@ use gpui_kit::{
 };
 
 use super::{
-    FOLDER_LANDING, NameAction, PROJECT_ROW_HEIGHT, SidebarSpaceKind, SidebarTarget,
-    TreeClipboardEntry, TreeClipboardMode, TreeSelectionDrag,
-    operations::copy_file_contents_item,
+    CachedTreeEntry, FOLDER_LANDING, NameAction, PROJECT_ROW_HEIGHT, SidebarSpaceKind,
+    SidebarTarget, SortedTreeCache, SortedTreeCacheKey, TreeClipboardEntry, TreeClipboardMode,
+    TreeSelectionDrag, operations::copy_file_contents_item,
 };
 use crate::{
     files,
@@ -71,81 +72,115 @@ impl Workspace {
         } else {
             String::new()
         };
-        let mut entries = BTreeMap::new();
-        if self.projects.directory().is_none() {
-            let mut paths: BTreeSet<_> = self.projects.loose_files.iter().collect();
-            if self.tags.is_filtered() {
-                paths.extend(self.tags.snapshot().assigned.keys());
-            }
-            for path in paths {
-                if self.tags.matches(path) && path.to_lowercase().contains(&query) {
-                    entries.insert(path.clone(), false);
-                }
-            }
-        } else {
-            for folder in self.tree.folders
-                .iter()
-                .filter(|folder| !self.tags.is_filtered() && folder.to_lowercase().contains(&query))
-            {
-                let parts: Vec<_> = folder.split('/').collect();
-                for depth in 1..=parts.len() {
-                    entries.insert(parts[..depth].join("/"), true);
-                }
-            }
-            for file in self.tree.files
-                .iter()
-                .filter(|file| self.tags.matches(&file.path) && file.path.to_lowercase().contains(&query))
-            {
-                let parts: Vec<_> = file.path.split('/').collect();
-                for depth in 1..parts.len() {
-                    entries.insert(parts[..depth].join("/"), true);
-                }
-                entries.insert(file.path.clone(), false);
-            }
-        }
-        let no_tag_results = self.tags.is_filtered() && entries.is_empty();
-        let files_by_path: HashMap<_, _> = self
-            .tree
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.path.as_str(), index))
-            .collect();
-        let mut entries: Vec<_> = entries.iter().collect();
-        // Group sibling files as PDF, Markdown, TeX sources/support, then other
-        // extensions. Component-wise keys keep folders first and children together.
-        entries.sort_by_cached_key(|(path, folder)| {
-            let mut parts = path.split('/').peekable();
-            let mut key = Vec::new();
-            while let Some(part) = parts.next() {
-                let name = part.to_lowercase();
-                let extension = Path::new(&name)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .unwrap_or_default();
-                let group = if parts.peek().is_some() || **folder {
-                    0
-                } else if name == ".latexmkrc" {
-                    3
-                } else {
-                    match extension {
-                        "pdf" => 1,
-                        "md" => 2,
-                        "tex" | "ltx" | "bib" | "sty" | "cls" | "bst" | "bbx" | "cbx"
-                        | "cfg" | "def" | "clo" | "ist" | "glsdefs" | "tikz" | "pgf"
-                        | "asy" => 3,
-                        _ => 4,
+        let is_directory = self.projects.directory().is_some();
+        let cache_key = SortedTreeCacheKey {
+            is_directory,
+            project_id: self.projects.active_id().map(str::to_owned),
+            listing_revision: self.tree.listing_revision,
+            loose_files: (!is_directory).then(|| self.projects.loose_files.clone()),
+            tag_revision: self.tags.revision(),
+            query: query.clone(),
+        };
+        let entries: Rc<Vec<CachedTreeEntry>> = match &self.tree.sorted_cache {
+            Some(cached) if cached.key == cache_key => cached.entries.clone(),
+            _ => {
+                let mut map = BTreeMap::new();
+                let mut files_by_path: HashMap<&str, usize> = HashMap::new();
+                if !is_directory {
+                    let mut paths: BTreeSet<_> = self.projects.loose_files.iter().collect();
+                    if self.tags.is_filtered() {
+                        paths.extend(self.tags.snapshot().assigned.keys());
                     }
-                };
-                key.push((
-                    group,
-                    if group == 4 { extension.to_owned() } else { String::new() },
-                    name,
-                    part.to_owned(),
-                ));
+                    for path in paths {
+                        if self.tags.matches(path)
+                            && (query.is_empty() || path.to_lowercase().contains(&query))
+                        {
+                            map.insert(path.clone(), false);
+                        }
+                    }
+                } else {
+                    files_by_path.reserve(self.tree.files.len());
+                    for (index, file) in self.tree.files.iter().enumerate() {
+                        files_by_path.insert(file.path.as_str(), index);
+                    }
+                    if !self.tags.is_filtered() {
+                        for folder in self.tree.folders.iter().filter(|folder| {
+                            query.is_empty() || folder.to_lowercase().contains(&query)
+                        }) {
+                            for (idx, _) in folder.match_indices('/') {
+                                map.entry(folder[..idx].to_owned()).or_insert(true);
+                            }
+                            map.insert(folder.clone(), true);
+                        }
+                    }
+                    for file in self.tree.files.iter().filter(|file| {
+                        self.tags.matches(&file.path)
+                            && (query.is_empty() || file.path.to_lowercase().contains(&query))
+                    }) {
+                        for (idx, _) in file.path.match_indices('/') {
+                            map.entry(file.path[..idx].to_owned()).or_insert(true);
+                        }
+                        map.insert(file.path.clone(), false);
+                    }
+                }
+                let mut sorted: Vec<CachedTreeEntry> = map
+                    .into_iter()
+                    .map(|(path, folder)| {
+                        let file_index = if !folder && is_directory {
+                            files_by_path.get(path.as_str()).copied()
+                        } else {
+                            None
+                        };
+                        CachedTreeEntry {
+                            path,
+                            folder,
+                            file_index,
+                        }
+                    })
+                    .collect();
+                // Group sibling files as PDF, Markdown, TeX sources/support, then other
+                // extensions. Component-wise keys keep folders first and children together.
+                sorted.sort_by_cached_key(|entry| {
+                    let mut parts = entry.path.split('/').peekable();
+                    let mut key = Vec::new();
+                    while let Some(part) = parts.next() {
+                        let name = part.to_lowercase();
+                        let extension = Path::new(&name)
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .unwrap_or_default();
+                        let group = if parts.peek().is_some() || entry.folder {
+                            0
+                        } else if name == ".latexmkrc" {
+                            3
+                        } else {
+                            match extension {
+                                "pdf" => 1,
+                                "md" => 2,
+                                "tex" | "ltx" | "bib" | "sty" | "cls" | "bst" | "bbx" | "cbx"
+                                | "cfg" | "def" | "clo" | "ist" | "glsdefs" | "tikz" | "pgf"
+                                | "asy" => 3,
+                                _ => 4,
+                            }
+                        };
+                        key.push((
+                            group,
+                            if group == 4 { extension.to_owned() } else { String::new() },
+                            name,
+                            part.to_owned(),
+                        ));
+                    }
+                    key
+                });
+                let entries = Rc::new(sorted);
+                self.tree.sorted_cache = Some(SortedTreeCache {
+                    key: cache_key,
+                    entries: entries.clone(),
+                });
+                entries
             }
-            key
-        });
+        };
+        let no_tag_results = self.tags.is_filtered() && entries.is_empty();
         self.tree.tree_row_bounds.lock().expect("tree bounds").clear();
         let active_collapsed = if self.tags.is_filtered() {
             &self.tree.tag_collapsed_folders
@@ -153,13 +188,14 @@ impl Workspace {
             &self.tree.collapsed_folders
         };
         let mut rows = entries
-            .into_iter()
-            .filter(|(path, _)| {
+            .iter()
+            .filter(|entry| {
                 !query.is_empty()
-                    || !path
+                    || !entry
+                        .path
                         .match_indices('/')
                         .any(|(index, _)| {
-                            let ancestor = &path[..index];
+                            let ancestor = &entry.path[..index];
                             active_collapsed.contains(ancestor) && !folds.contains_key(ancestor)
                         })
             })
@@ -167,7 +203,9 @@ impl Workspace {
         let drag_palette = crate::theme::palette();
         let folder_selection = self.tree.folder_selection.clone();
         let file_selection = self.tree.file_selection.clone();
-        let build_row = |path: &String, folder: &bool, interactive: bool| {
+        let build_row = |entry: &CachedTreeEntry, interactive: bool| {
+                let path = &entry.path;
+                let folder = &entry.folder;
                 let row_path = path.clone();
                 let is_file = !*folder && self.projects.directory().is_some();
                 let depth = if self.projects.directory().is_some() {
@@ -587,8 +625,8 @@ impl Workspace {
                         })
                         .into_any_element();
                 }
-                let file = self.tree.files[*files_by_path
-                    .get(path.as_str())
+                let file = self.tree.files[entry
+                    .file_index
                     .expect("tree entry is a listed file")]
                     .clone();
                 let open = file.clone();
@@ -1150,12 +1188,12 @@ impl Workspace {
                     })
             };
         let mut tree_rows = Vec::new();
-        while let Some((path, folder)) = rows.next() {
-            tree_rows.push(build_row(path, folder, true).into_any_element());
-            if let Some(&(progress, opening)) = folds.get(path) {
+        while let Some(entry) = rows.next() {
+            tree_rows.push(build_row(entry, true).into_any_element());
+            if let Some(&(progress, opening)) = folds.get(&entry.path) {
                 let mut children = Vec::new();
-                while let Some((child, folder)) = rows.next_if(|(child, _)| Path::new(child).starts_with(path)) {
-                    children.push(build_row(child, folder, opening));
+                while let Some(child) = rows.next_if(|child| Path::new(&child.path).starts_with(&entry.path)) {
+                    children.push(build_row(child, opening));
                 }
                 if !children.is_empty() {
                     // The rows keep their normal size behind the clip. Its height moves the

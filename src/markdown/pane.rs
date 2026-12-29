@@ -302,6 +302,7 @@ pub struct MarkdownPane {
     pane_outer_width: Rc<std::cell::Cell<f32>>,
     last_scroll_y: Rc<std::cell::Cell<Pixels>>,
     reading: bool,
+    visible: bool,
     backdrop_visible: bool,
     zen_mode: bool,
     focus: FocusHandle,
@@ -466,13 +467,19 @@ impl MarkdownPane {
 
     /// Release transient projection and autocomplete caches when a tab is hidden.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if !visible && self.export.borrow().is_none() {
-            self.dismiss_link_hover(cx);
-            self.visual_editor.update(cx, |editor, _| editor.clear_projection_cache());
-            self.wiki_menu_cache.get_mut().take();
-            self.wiki_heading_cache.get_mut().take();
-            self.annotation_order.get_mut().take();
+        if visible {
+            self.visible = true;
+            return;
         }
+        if !self.visible || self.export.borrow().is_some() {
+            return;
+        }
+        self.visible = false;
+        self.dismiss_link_hover(cx);
+        self.visual_editor.update(cx, |editor, _| editor.clear_projection_cache());
+        self.wiki_menu_cache.get_mut().take();
+        self.wiki_heading_cache.get_mut().take();
+        self.annotation_order.get_mut().take();
     }
 
     /// Rename the document identity without replacing its editor or undo history.
@@ -1403,6 +1410,7 @@ impl MarkdownPane {
             pane_outer_width: Rc::new(std::cell::Cell::new(0.0)),
             last_scroll_y: Rc::new(std::cell::Cell::new(px(0.))),
             reading,
+            visible: true,
             backdrop_visible: false,
             zen_mode: false,
             focus: cx.focus_handle(),

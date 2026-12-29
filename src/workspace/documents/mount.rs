@@ -1431,15 +1431,41 @@ impl Workspace {
                     app.report(crate::i18n::markdown::FOOTNOTE_EDIT_FAILED.get(), cx);
                 }
                 MarkdownEvent::Change(text) => {
+                    let prev_state = app
+                        .documents
+                        .open
+                        .get(&file)
+                        .map(|d| (d.buffer.is_dirty(), d.buffer.unused.is_some()));
                     app.edit_document(&file, text.clone(), cx);
                     if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
                         peer.update(cx, |pane, cx| pane.sync(text, None, window, cx));
                     }
+                    let next_state = app
+                        .documents
+                        .open
+                        .get(&file)
+                        .map(|d| (d.buffer.is_dirty(), d.buffer.unused.is_some()));
+                    if prev_state == next_state {
+                        return;
+                    }
                 }
                 MarkdownEvent::ChangeSnapshot(snapshot) => {
+                    let prev_state = app
+                        .documents
+                        .open
+                        .get(&file)
+                        .map(|d| (d.buffer.is_dirty(), d.buffer.unused.is_some()));
                     app.edit_document_snapshot(&file, snapshot.clone(), cx);
                     if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
                         peer.update(cx, |pane, cx| pane.sync_snapshot(snapshot.clone(), window, cx));
+                    }
+                    let next_state = app
+                        .documents
+                        .open
+                        .get(&file)
+                        .map(|d| (d.buffer.is_dirty(), d.buffer.unused.is_some()));
+                    if prev_state == next_state {
+                        return;
                     }
                 }
                 MarkdownEvent::PickTags => {
@@ -1468,8 +1494,14 @@ impl Workspace {
                     }
                 }
                 MarkdownEvent::Focus => {
+                    let next_markdown = reading.then(|| file.clone());
+                    if app.documents.focused_reading_editor.is_none()
+                        && app.documents.focused_markdown == next_markdown
+                    {
+                        return;
+                    }
                     app.documents.focused_reading_editor = None;
-                    app.documents.focused_markdown = reading.then(|| file.clone());
+                    app.documents.focused_markdown = next_markdown;
                 }
                 MarkdownEvent::Zoom(size) => {
                     let mut settings = app.settings.clone();
