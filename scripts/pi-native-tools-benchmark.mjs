@@ -6,7 +6,7 @@
  *   - rpc:  full Pi host Agent Loop + stdio JSONL RPC round-trip (including wire bytes)
  *
  * Usage:
- *   node scripts/pi-native-tools-benchmark.mjs --scales=2000,10000,50000 --modes=node --out=docs/benchmarks/2026-12-30-pi-native-tools/baseline-node.json
+ *   node scripts/pi-native-tools-benchmark.mjs --scales=2000,10000,50000 --modes=node --out=docs/benchmarks/audits/2026-12-30-pi-native-tools/baseline-node.json
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';

@@ -184,7 +184,7 @@ DropdownSearchField::new(&self.option_search_input)
 2. 在 `src/lib.rs` 只添加 `mod` 与公开 `pub use`，不把实现继续堆进入口文件。
 3. 组件只接收完成工作所需的实体、回调和样式参数，不读取业务全局状态。
 4. 在本文档补充用途、API、视觉或交互约束、调用方职责和使用边界。
-5. 如果属于前端通用规范，同时在 `FrontExperience.md` 引用。
+5. 如果属于前端通用规范，同时在 `docs/development/guidelines/FrontExperience.md` 引用。
 6. 运行对应调用方的定向编译检查，不新增只验证常量或框架行为的测试。
 
 ## 验证

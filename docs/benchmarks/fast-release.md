@@ -1,6 +1,6 @@
 # 快速构建的编译耗时与复测
 
-环境准备、启动命令和正式发布流程见[Windows 构建与打包](../development/build.md)。
+环境准备、启动命令和正式发布流程见[Windows 构建与打包](../development/workflow/build.md)。
 
 日常 profile 继承 release，只为主包启用增量编译、256 个代码生成单元和一级优化。Cargo 不支持按包覆盖 LTO，脚本使用 `cargo rustc` 将 `-C lto=off` 和 Rust 附带的 MinGW LLD 参数只传给最终二进制。依赖继续使用原有二级优化。脚本直接调用 rustup 选定的编译器，避免在本机编译 gpui_renderer_d3d11 时 rustup 二次转发超出 Windows 命令行长度。无需修改全局 Cargo 配置。
 

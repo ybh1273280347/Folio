@@ -10,7 +10,7 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 
 历史和新建空页签先加载 Pi 的会话存储，首次打开会话时经 [sessions/pi-sdk.mjs](sessions/pi-sdk.mjs) 统一加载 Pi 1.5.2 打包入口（`dist/bundle/index.js`），并与 Magpie 模型发现（按配置版本缓存及在途合并）并发执行；`sessions/resources.mjs` 复用静态技能与提示词目录快照，在无 `ai/mcp.json` 与用户扩展时延迟加载 MCP OAuth 模块。宿主最多保留 3 个已释放且已落盘的闲置会话，命中时沿用该会话的扩展和 MCP 连接。外部修改会话文件后重新打开会重载。要立即重新加载扩展配置，请新建会话。Exa 代理校验在 Rust 侧经 WinHTTP 复用系统代理决定最多 30 秒，系统返回直连时仍拒绝请求。
 
-性能复测分别运行 `node scripts/pi-host-stream-benchmark.mjs --audit`、`node scripts/pi-host-startup-benchmark.mjs` 与 `node scripts/pi-native-tools-benchmark.mjs`，参见[首轮审计](../docs/benchmarks/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md)、[启动优化分段基准](../docs/benchmarks/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md)与[工具原生化报告](../docs/benchmarks/2026-12-30-pi-native-tools/REPORT.md)。
+性能复测分别运行 `node scripts/pi-host-stream-benchmark.mjs --audit`、`node scripts/pi-host-startup-benchmark.mjs` 与 `node scripts/pi-native-tools-benchmark.mjs`，参见[首轮审计](../docs/benchmarks/audits/2026-12-29-pi-host-audit/PI_HOST_PERF_AUDIT.md)、[启动优化分段基准](../docs/benchmarks/audits/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md)与[工具原生化报告](../docs/benchmarks/audits/2026-12-30-pi-native-tools/REPORT.md)。
 
 - 内置的六个 Skill 随 `pi-host/skills/` 发版。用户安装到 `ai/skills/<名称>/SKILL.md`，脚本和附属文件随目录一起复制。Pi 按内置、用户的顺序解析，同名保留内置项并产生冲突诊断。
 - MCP 只读写 `ai/mcp.json`，使用 Pi 的 `{"mcpServers":{}}` 格式。文件缺省时不启动服务。OAuth 凭据和服务日志分别使用 `ai/mcp-auth.json` 和 `ai/mcp.log`。
@@ -35,7 +35,7 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 > - 不要把本机调试文件、大体积临时数据放到 `pi-host` 根目录下。
 
 Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`folio_drawio_update`，以及当前画布级 `folio_drawio_get_selection` 和 `folio_drawio_edit_cells`。画布级工具操作当前活动的 `.drawio` 页签。修改支持新增顶点/连线、按 ID 更新文本/样式/几何/端点，以及按 ID 删除。文件级工具只接受项目内 `.drawio` 相对路径，创建不会覆盖已有文件，写入内容必须是根元素为 `mxfile` 的有效 XML。
-新版知识画布的 AI 通道尚待接入。[工具定义](tools/workspace/canvas-tools.mjs)保留了读写和布局参数，[Rust 处理入口](../src/workspace/tools/canvas.rs)对非取消请求返回 `canvas_ai_pending_phase4`。接入计划见[画布 AI 路线图](../docs/development/CANVAS_AI_ROADMAP.md)。
+新版知识画布的 AI 通道尚待接入。[工具定义](tools/workspace/canvas-tools.mjs)保留了读写和布局参数，[Rust 处理入口](../src/workspace/tools/canvas.rs)对非取消请求返回 `canvas_ai_pending_phase4`。接入计划见[画布 AI 路线图](../docs/development/roadmap/CANVAS_AI_ROADMAP.md)。
 
 ---
 

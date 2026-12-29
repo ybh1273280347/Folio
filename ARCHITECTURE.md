@@ -87,7 +87,7 @@ flowchart LR
 | 数据 | 权威来源与写入入口 |
 | --- | --- |
 | 文档与草稿 | 文档保存于原路径。[DocumentBuffer](src/workspace/documents/buffer.rs) 持有当前草稿、已保存快照和外部冲突，统一处理保存、磁盘同步和删除。[workspace/documents.rs](src/workspace/documents.rs) 统一项目文档和独立文件的版本化读写。前台与 AI 编译共用 [批量保存](src/workspace/documents/save_batch.rs)。前台按顺序保存并在首次失败时停止，AI 编译在任何写入前拒绝已知冲突或删除。Markdown 批注通过文档模块取得草稿快照并在提交时复核，保存成功同时提交共享正文和磁盘版本。数据库和知识库通过文档模块取得仍有对应文件的未保存草稿；删除后的草稿保留给编辑与退出提示，但不进入查询。 |
-| Markdown 编辑事务 | 可视编辑器在 [SourceDocument](crates/folio-markdown-editor/src/source.rs) 保存原始 Markdown 和语法范围。命令提交时更新源码与编辑投影，撤销历史共享各版 Rope。窗格在同一轮 GPUI 事件中向工作区发布不可变源码快照。源码视图编辑也发布最新文本。保存、构建和获取草稿不再要求窗格生成 Markdown。详见[源码编辑和验收](docs/development/MARKDOWN_SOURCE.md)。 |
+| Markdown 编辑事务 | 可视编辑器在 [SourceDocument](crates/folio-markdown-editor/src/source.rs) 保存原始 Markdown 和语法范围。命令提交时更新源码与编辑投影，撤销历史共享各版 Rope。窗格在同一轮 GPUI 事件中向工作区发布不可变源码快照。源码视图编辑也发布最新文本。保存、构建和获取草稿不再要求窗格生成 Markdown。详见[源码编辑和验收](docs/development/modules/MARKDOWN_SOURCE.md)。 |
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 独立文件清单 | 同一数据目录内的窗口共享 `loose-files.json`。首次启动从旧独立文件会话迁入标签和分屏路径。增删、改名在工作区锁内按路径更新，关闭标签不移除记录。Windows 外部打开通过 [instance](src/instance.rs) 的路径事件唤回已打开该文件的独立窗口。 |
@@ -134,13 +134,13 @@ flowchart LR
 
 Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理。[tool-result.mjs](pi-host/tools/tool-result.mjs) 定义模型结果与 Pi 会话详情的封装。标签审批凭据放在会话详情中，供 Folio 恢复。
 
-知识画布的 [Pi 工具定义](pi-host/tools/workspace/canvas-tools.mjs) 仍在仓库中。[Rust 处理入口](src/workspace/tools/canvas.rs) 对非取消请求返回 `canvas_ai_pending_phase4`。后续接入范围见[画布 AI 路线图](docs/development/CANVAS_AI_ROADMAP.md)。
+知识画布的 [Pi 工具定义](pi-host/tools/workspace/canvas-tools.mjs) 仍在仓库中。[Rust 处理入口](src/workspace/tools/canvas.rs) 对非取消请求返回 `canvas_ai_pending_phase4`。后续接入范围见[画布 AI 路线图](docs/development/roadmap/CANVAS_AI_ROADMAP.md)。
 
 ## 开发验证
 
-从[模块验证清单](docs/development/verification.md)选取本次改动涉及的检查。修改 Markdown 内核时遵循[源码与快照验收要求](docs/development/MARKDOWN_SOURCE.md#编辑器内核防回归)。启动、后台任务或大对象分配涉及的资源归属和回收时机见[内存管理经验](docs/development/MemoryExperience.md)。
+从[模块验证清单](docs/development/workflow/verification.md)选取本次改动涉及的检查。修改 Markdown 内核时遵循[源码与快照验收要求](docs/development/modules/MARKDOWN_SOURCE.md#编辑器内核防回归)。启动、后台任务或大对象分配涉及的资源归属和回收时机见[内存管理经验](docs/development/guidelines/MemoryExperience.md)。
 
-[构建与打包](docs/development/build.md) · [桌面验收步骤与样例](docs/development/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) · [更多专题](docs/README.md)
+[构建与打包](docs/development/workflow/build.md) · [桌面验收步骤与样例](docs/development/acceptance/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) · [更多专题](docs/README.md)
 
 ## 核心代码维护顺序
 

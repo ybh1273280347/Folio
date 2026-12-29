@@ -264,7 +264,7 @@ pwsh -NoProfile -File .\scripts\fast-release.ps1 -Run
 
 Markdown 写作和导出 PDF 无需 TeX Live。编译 `.tex` 需安装 TeX Live。使用 AI 或打包前先运行 `scripts/setup-ai.ps1`。
 
-[环境配置与打包](docs/development/build.md) · [按模块验证](docs/development/verification.md)
+[环境配置与打包](docs/development/workflow/build.md) · [按模块验证](docs/development/workflow/verification.md)
 
 ---
 
