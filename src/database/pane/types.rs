@@ -216,7 +216,9 @@ pub(crate) struct ColumnDropSettle {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DatabaseRowDrag {
-    pub(crate) paths: Vec<String>,
+    pub(crate) anchor_path: String,
+    pub(crate) use_selection: bool,
+    pub(crate) count: usize,
 }
 
 pub(crate) struct DatabaseRowDragPreview {

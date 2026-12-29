@@ -30,7 +30,11 @@ pub(super) struct DatabaseViews {
     open: bool,
     scope_key: String,
     rows_current: bool,
+    full_rescan_needed: bool,
+    dirty_paths: BTreeSet<String>,
     refresh_pending: bool,
+    scan_epoch: u64,
+    scan_task: Option<Task<()>>,
     rows: Arc<Vec<DocumentRow>>,
     schemas: Vec<PropertySchema>,
     schemas_loaded: bool,
@@ -39,6 +43,20 @@ pub(super) struct DatabaseViews {
 impl DatabaseViews {
     pub(super) fn invalidate_rows(&mut self) {
         self.rows_current = false;
+        self.full_rescan_needed = true;
+        self.dirty_paths.clear();
+    }
+
+    pub(super) fn mark_file_dirty(&mut self, path: &str) {
+        if self.rows_current && !self.full_rescan_needed {
+            self.dirty_paths.insert(path.replace('\\', "/"));
+        } else {
+            self.dirty_paths.insert(path.replace('\\', "/"));
+        }
+    }
+
+    fn needs_refresh(&self) -> bool {
+        !self.rows_current || self.full_rescan_needed || !self.dirty_paths.is_empty()
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -97,9 +115,14 @@ impl Workspace {
         self.schedule_database_refresh(cx);
     }
 
+    pub(in crate::workspace) fn mark_database_file_dirty(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.database.mark_file_dirty(path);
+        self.schedule_database_refresh(cx);
+    }
+
     pub(super) fn schedule_database_refresh(&mut self, cx: &mut Context<Self>) {
         if self.database.refresh_pending
-            || self.database.rows_current
+            || !self.database.needs_refresh()
             || (!self.database.open && !self.documents.has_base_panes())
         {
             return;
@@ -109,7 +132,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = workspace.update(cx, |app, cx| {
                 app.database.refresh_pending = false;
-                if !app.database.rows_current
+                if app.database.needs_refresh()
                     && (app.database.open || app.documents.has_base_panes())
                 {
                     app.refresh_database_data(cx);
@@ -202,20 +225,159 @@ impl Workspace {
 
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
         self.ensure_project_property_schemas_loaded(cx);
-        if !self.database.rows_current {
-            match self.scan_database_rows() {
-                Ok(rows) => self.database.rows = Arc::new(rows),
-                Err(error) => {
+        if self.database.rows_current && !self.database.full_rescan_needed {
+            let dirty = std::mem::take(&mut self.database.dirty_paths);
+            if !dirty.is_empty() {
+                if let Err(error) = self.apply_incremental_database_updates(&dirty) {
                     self.report(error, cx);
                     return;
                 }
             }
-            self.database.rows_current = true;
+            self.publish_all_database_panes(cx);
+            return;
         }
+
+        // Publish existing rows immediately while full workspace scan runs off the UI thread.
+        self.publish_all_database_panes(cx);
+        let Some((root, db_path, files, live_drafts, tags)) = self.prepare_database_scan_inputs(cx) else {
+            return;
+        };
+        self.database.scan_epoch = self.database.scan_epoch.wrapping_add(1);
+        let epoch = self.database.scan_epoch;
+        let scan = cx.background_executor().spawn(async move {
+            store::scan_workspace(&root, &db_path, &files, &live_drafts, &tags)
+        });
+        self.database.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = scan.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.database.scan_epoch != epoch {
+                    return;
+                }
+                match result {
+                    Ok(rows) => {
+                        app.database.rows = Arc::new(rows);
+                        app.database.rows_current = true;
+                        app.database.full_rescan_needed = false;
+                        let dirty = std::mem::take(&mut app.database.dirty_paths);
+                        if !dirty.is_empty()
+                            && let Err(error) = app.apply_incremental_database_updates(&dirty)
+                        {
+                            app.report(error, cx);
+                        }
+                        app.publish_all_database_panes(cx);
+                        cx.notify();
+                    }
+                    Err(error) => app.report(error, cx),
+                }
+            });
+        }));
+    }
+
+    fn publish_all_database_panes(&self, cx: &mut Context<Self>) {
         if let Some(pane) = self.database.instant.as_ref().filter(|_| self.database.open) {
             self.publish_database_snapshot(pane, cx);
         }
         self.publish_base_panes(cx);
+    }
+
+    fn prepare_database_scan_inputs(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, PathBuf, Vec<ProjectFile>, BTreeMap<String, String>, crate::tags::Snapshot)> {
+        let live_drafts: BTreeMap<String, String> = self
+            .documents
+            .live_drafts()
+            .filter(|(path, _)| files::is_markdown(path))
+            .map(|(path, text)| (path.replace('\\', "/"), text.to_owned()))
+            .collect();
+        let tags = self.tags.snapshot().clone();
+        if let Some(project) = self.projects.directory() {
+            let root = project.root_path();
+            let db_path = storage::project_metadata_path(&root);
+            return Some((root, db_path, self.tree.files().to_vec(), live_drafts, tags));
+        }
+        let loose_db = match storage::loose_metadata_path() {
+            Ok(db) => db,
+            Err(error) => {
+                self.report(error, cx);
+                return None;
+            }
+        };
+        let loose_files: Vec<ProjectFile> = self
+            .documents
+            .tabs()
+            .iter()
+            .chain(self.documents.reading_panes())
+            .filter(|path| self.documents.open_buffer(path).is_none_or(|buf| !buf.is_deleted()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|path| ProjectFile {
+                path: path.clone(),
+                kind: FileKind::for_open_path(Path::new(path)),
+            })
+            .collect();
+        Some((PathBuf::new(), loose_db, loose_files, live_drafts, tags))
+    }
+
+    fn apply_incremental_database_updates(&mut self, dirty_paths: &BTreeSet<String>) -> Result<(), String> {
+        let (root, db_path) = match self.projects.directory() {
+            Some(project) => {
+                let root = project.root_path();
+                let db = storage::project_metadata_path(&root);
+                (root, db)
+            }
+            None => (
+                PathBuf::new(),
+                storage::loose_metadata_path().map_err(|e| e.to_string())?,
+            ),
+        };
+        let tags = self.tags.snapshot();
+        let mut next_rows = (*self.database.rows).clone();
+        for rel in dirty_paths {
+            let existing_pos = next_rows
+                .iter()
+                .position(|r| r.path == *rel || r.path.replace('\\', "/") == *rel);
+            let file = self
+                .tree
+                .files()
+                .iter()
+                .find(|f| f.path == *rel || f.path.replace('\\', "/") == *rel)
+                .cloned()
+                .or_else(|| {
+                    existing_pos.map(|idx| ProjectFile {
+                        path: next_rows[idx].path.clone(),
+                        kind: next_rows[idx].kind,
+                    })
+                });
+            let Some(file) = file else {
+                continue;
+            };
+            if file.kind == FileKind::Base {
+                continue;
+            }
+            let live_draft = self
+                .documents
+                .open_key_for_row(rel)
+                .and_then(|key| self.documents.open_buffer(key))
+                .filter(|buf| !buf.is_deleted() && files::is_markdown(&file.path))
+                .map(|buf| buf.text());
+            let existing_backlinks = existing_pos.map(|idx| next_rows[idx].backlinks);
+            let updated = store::scan_single_file(
+                &root,
+                &db_path,
+                &file,
+                live_draft,
+                tags,
+                existing_backlinks,
+            )?;
+            if let Some(idx) = existing_pos {
+                next_rows[idx] = updated;
+            } else {
+                next_rows.push(updated);
+            }
+        }
+        self.database.rows = Arc::new(next_rows);
+        Ok(())
     }
 
     pub(super) fn publish_database_snapshot(&self, pane: &Entity<DatabasePane>, cx: &mut Context<Self>) {
@@ -427,8 +589,12 @@ impl Workspace {
         self.database.dismiss();
         self.database.scope_key.clear();
         self.database.instant = None;
+        self.database.scan_epoch = self.database.scan_epoch.wrapping_add(1);
+        self.database.scan_task = None;
         self.database.rows = Arc::default();
         self.database.rows_current = false;
+        self.database.full_rescan_needed = true;
+        self.database.dirty_paths.clear();
         self.database.schemas.clear();
         self.database.schemas_loaded = false;
         if self.documents.has_base_panes() {
@@ -609,7 +775,7 @@ impl Workspace {
                 }
             }
             DatabaseEvent::RequestRefresh => {
-                self.database.rows_current = false;
+                self.database.invalidate_rows();
                 self.refresh_database_data(cx);
             }
             DatabaseEvent::ToggleFullscreen => {
@@ -639,10 +805,12 @@ impl Workspace {
         };
         let root = project.root_path();
         let file = files::create_unique_base_in(&root, folder, suggested_name, json)?;
-        self.tree.reload_files(&root)?;
+        self.tree.insert_file(file.clone());
+        self.documents.record_local_tree_path(&root.join(&file.path));
         self.expand_ancestors(&file.path);
         self.database.dismiss();
         self.mark_database_dirty(cx);
+        self.schedule_rag_sync();
         self.open_file(&file, window, cx)
     }
 
@@ -718,7 +886,7 @@ impl Workspace {
             self.documents.keep_document(&rel_path);
         }
 
-        self.mark_database_dirty(cx);
+        self.mark_database_file_dirty(&rel_path, cx);
         Ok(())
     }
 
@@ -831,10 +999,20 @@ impl Workspace {
             let content = build_new_markdown_with_frontmatter(&display_title, properties);
             fs::write(files::project_path(&root, &file.path)?, content)?;
         }
-        self.tree.reload_files(&root)?;
+        let full = root.join(&file.path);
+        self.tree.insert_file(file.clone());
+        if let Some(dir) = normalized_folder.as_deref() {
+            self.documents.record_local_folder(&root, dir);
+        }
+        self.documents.record_local_tree_path(&full);
+        self.documents.record_local_write(&full);
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
+        if files::is_tex(Path::new(&file.path)) {
+            self.build.invalidate_compile_target();
+        }
+        self.schedule_rag_sync();
         if clean_ext != "md" && !properties.is_empty() {
             let changes: Vec<_> = properties.iter()
                 .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))

@@ -54,9 +54,50 @@ static BEGIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\begin\{([A-Za-z0-9*]+)\}").unwrap());
 static END_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\end\{([A-Za-z0-9*]+)\}").unwrap());
-static SECTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[\{]").unwrap()
-});
+
+#[inline]
+fn parse_section_level(code: &str) -> Option<u8> {
+    let trimmed = code.trim_start();
+    let rest = trimmed.strip_prefix('\\')?;
+    let (level, after) = if let Some(r) = rest.strip_prefix("subsubsection") {
+        (4, r)
+    } else if let Some(r) = rest.strip_prefix("subsection") {
+        (3, r)
+    } else if let Some(r) = rest.strip_prefix("section") {
+        (2, r)
+    } else if let Some(r) = rest.strip_prefix("paragraph") {
+        (5, r)
+    } else if let Some(r) = rest.strip_prefix("chapter") {
+        (1, r)
+    } else if let Some(r) = rest.strip_prefix("part") {
+        (0, r)
+    } else {
+        return None;
+    };
+    let after = after.strip_prefix('*').unwrap_or(after);
+    matches!(after.as_bytes().first(), Some(b'{' | b'['))
+        .then_some(level)
+}
+
+#[inline]
+fn for_each_env_tag<'a>(mut s: &'a str, marker: &str, mut f: impl FnMut(&'a str)) {
+    while let Some(pos) = s.find(marker) {
+        let after = &s[pos + marker.len()..];
+        let bytes = after.as_bytes();
+        let mut len = 0usize;
+        while len < bytes.len()
+            && (bytes[len].is_ascii_alphanumeric() || bytes[len] == b'*')
+        {
+            len += 1;
+        }
+        if len > 0 && bytes.get(len) == Some(&b'}') {
+            f(&after[..len]);
+            s = &after[len + 1..];
+        } else {
+            s = after;
+        }
+    }
+}
 
 /// Compute fold ranges for a LaTeX source document:
 /// - Preamble (`\documentclass` to line before `\begin{document}`)
@@ -67,26 +108,12 @@ pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
     let lines: Vec<&str> = text.lines().collect();
     let mut folds = Vec::new();
 
-    // 1. Preamble
-    let docclass_line = lines
-        .iter()
-        .position(|l| strip_tex_comment(l).contains("\\documentclass"));
-    let begin_doc_line = lines
-        .iter()
-        .position(|l| strip_tex_comment(l).contains("\\begin{document}"));
-    if let (Some(start), Some(end_doc)) = (docclass_line, begin_doc_line) {
-        if end_doc > start + 2 {
-            folds.push(TexFoldRange {
-                start_line: start,
-                end_line: end_doc - 1,
-            });
-        }
-    }
-
-    // 2. Environments, sections, and comment blocks
-    let mut env_stack: Vec<(String, usize)> = Vec::new();
+    let mut docclass_line: Option<usize> = None;
+    let mut begin_doc_line: Option<usize> = None;
+    let mut env_stack: Vec<(&str, usize)> = Vec::new();
     let mut sec_stack: Vec<(u8, usize)> = Vec::new();
     let mut comment_start: Option<usize> = None;
+    let mut last_nonempty: usize = 0;
 
     let flush_comment = |start: &mut Option<usize>, end_excl: usize, out: &mut Vec<TexFoldRange>| {
         if let Some(s) = start.take() {
@@ -99,8 +126,11 @@ pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
         }
     };
 
-    for (line_idx, raw) in lines.iter().enumerate() {
+    for (line_idx, &raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            last_nonempty = line_idx;
+        }
         if trimmed.starts_with('%') {
             if comment_start.is_none() {
                 comment_start = Some(line_idx);
@@ -110,9 +140,24 @@ pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
             flush_comment(&mut comment_start, line_idx, &mut folds);
         }
 
-        let code = strip_tex_comment(raw);
-        if code.trim().is_empty() {
+        if trimmed.is_empty() {
             continue;
+        }
+        // Lines without a backslash cannot start sections, preamble, or environments.
+        if !raw.as_bytes().contains(&b'\\') {
+            continue;
+        }
+
+        let code = strip_tex_comment(raw);
+        if code.trim().is_empty() || !code.as_bytes().contains(&b'\\') {
+            continue;
+        }
+
+        if docclass_line.is_none() && code.contains("\\documentclass") {
+            docclass_line = Some(line_idx);
+        }
+        if begin_doc_line.is_none() && code.contains("\\begin{document}") {
+            begin_doc_line = Some(line_idx);
         }
 
         if code.contains("\\end{document}") {
@@ -126,15 +171,7 @@ pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
             }
         }
 
-        if let Some(cap) = SECTION_RE.captures(code) {
-            let level = match &cap[1] {
-                "part" => 0,
-                "chapter" => 1,
-                "section" => 2,
-                "subsection" => 3,
-                "subsubsection" => 4,
-                _ => 5,
-            };
+        if let Some(level) = parse_section_level(code) {
             while let Some(&(top_level, start)) = sec_stack.last() {
                 if top_level >= level {
                     sec_stack.pop();
@@ -157,31 +194,38 @@ pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
             sec_stack.push((level, line_idx));
         }
 
-        for cap in BEGIN_RE.captures_iter(code) {
-            let name = cap[1].to_string();
-            if name != "document" {
-                env_stack.push((name, line_idx));
-            }
-        }
-        for cap in END_RE.captures_iter(code) {
-            let closing = &cap[1];
-            if let Some(pos) = env_stack.iter().rposition(|(n, _)| n == closing) {
-                let (_, start) = env_stack.remove(pos);
-                if line_idx > start {
-                    folds.push(TexFoldRange {
-                        start_line: start,
-                        end_line: line_idx,
-                    });
+        if code.contains("\\begin{") {
+            for_each_env_tag(code, "\\begin{", |name| {
+                if name != "document" {
+                    env_stack.push((name, line_idx));
                 }
-            }
+            });
+        }
+        if code.contains("\\end{") {
+            for_each_env_tag(code, "\\end{", |closing| {
+                if let Some(pos) = env_stack.iter().rposition(|(n, _)| *n == closing) {
+                    let (_, start) = env_stack.remove(pos);
+                    if line_idx > start {
+                        folds.push(TexFoldRange {
+                            start_line: start,
+                            end_line: line_idx,
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    if let (Some(start), Some(end_doc)) = (docclass_line, begin_doc_line) {
+        if end_doc > start + 2 {
+            folds.push(TexFoldRange {
+                start_line: start,
+                end_line: end_doc - 1,
+            });
         }
     }
 
     flush_comment(&mut comment_start, lines.len(), &mut folds);
-    let last_nonempty = lines
-        .iter()
-        .rposition(|l| !l.trim().is_empty())
-        .unwrap_or(0);
     while let Some((_, start)) = sec_stack.pop() {
         if last_nonempty > start {
             folds.push(TexFoldRange {

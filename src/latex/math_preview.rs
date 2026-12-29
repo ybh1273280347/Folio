@@ -73,6 +73,7 @@ pub(crate) fn render_hover_preview(
     hover: &LatexHoverPreview,
     math: &Entity<MathRenderer>,
     macros: &[MacroDef],
+    index_version: u64,
     last_good: &Rc<RefCell<Option<Arc<MathLayout>>>>,
     thumbs: &HashMap<PathBuf, ImageThumbSlot>,
     window: &mut Window,
@@ -81,13 +82,22 @@ pub(crate) fn render_hover_preview(
     let palette = crate::theme::palette();
 
     let (body, content_w, content_h) = match &hover.content {
-        HoverPreviewContent::Math { latex, display } => {
-            let expanded = editing::expand_macros(latex, macros);
+        HoverPreviewContent::Math {
+            latex,
+            expanded_latex,
+            index_version: cached_ver,
+            display,
+        } => {
+            let expanded_cow = if *cached_ver == index_version {
+                std::borrow::Cow::Borrowed(expanded_latex.as_str())
+            } else {
+                std::borrow::Cow::Owned(editing::expand_macros(latex, macros))
+            };
             let renderer = math.read(cx);
             let scale = (renderer.preview_scale(*display) * 0.86).max(0.82);
             let preview = {
                 let mut guard = last_good.borrow_mut();
-                renderer.preview(&expanded, *display, &mut guard)
+                renderer.preview(&expanded_cow, *display, &mut guard)
             };
             match preview {
                 MathPreview::Ready(layout) => paint_layout_sized(layout, scale, 1.0, 440., 150.),
@@ -191,6 +201,7 @@ pub(crate) fn render_formula_editor_modal(
     session: &LatexFormulaEditorState,
     math: &Entity<MathRenderer>,
     macros: &[MacroDef],
+    index_version: u64,
     editor_font_family: String,
     editor_font_size: f32,
     on_apply: Rc<dyn Fn(&mut Window, &mut App)>,
@@ -198,8 +209,20 @@ pub(crate) fn render_formula_editor_modal(
     cx: &App,
 ) -> AnyElement {
     let raw_now = session.editor.read(cx).value().to_string();
-    let cleaned = strip_labels_for_preview(&raw_now);
-    let expanded = editing::expand_macros(&cleaned, macros);
+    let expanded = {
+        let mut cache = session.expanded_cache.borrow_mut();
+        if let Some((cached_raw, cached_ver, cached_exp)) = cache.as_ref()
+            && *cached_ver == index_version
+            && *cached_raw == raw_now
+        {
+            cached_exp.clone()
+        } else {
+            let cleaned = strip_labels_for_preview(&raw_now);
+            let exp = editing::expand_macros(&cleaned, macros);
+            *cache = Some((raw_now, index_version, exp.clone()));
+            exp
+        }
+    };
 
     let renderer = math.read(cx);
     let scale = renderer.preview_scale(session.display);

@@ -121,10 +121,13 @@ impl DatabasePane {
 
     pub(crate) fn anchor_marker(&self, key: impl Into<SharedString>) -> AnyElement {
         let record = self.anchors.clone();
+        let seen = self.anchor_seen.clone();
+        let frame_gen = self.anchor_gen;
         let key: SharedString = key.into();
         canvas(
             move |bounds, _, _| {
                 record.borrow_mut().insert(key.clone(), bounds);
+                seen.borrow_mut().insert(key.clone(), frame_gen);
             },
             |_, _, _, _| {},
         )

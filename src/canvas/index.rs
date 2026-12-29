@@ -15,10 +15,7 @@ pub struct CanvasBacklink {
     pub anchor_ref: String,
 }
 
-fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
-    let Some(conn) = crate::storage::open_metadata_index(db_path, create)? else {
-        return Ok(None);
-    };
+fn ensure_canvas_links_schema(conn: &mut Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS canvas_links (
             canvas_path TEXT NOT NULL,
@@ -93,7 +90,21 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
          CREATE INDEX IF NOT EXISTS idx_canvas_links_trash ON canvas_links(trash_id);",
     )
     .map_err(|e| e.to_string())?;
-    Ok(Some(conn))
+    Ok(())
+}
+
+fn with_links_db<T>(
+    db_path: &Path,
+    create: bool,
+    op: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    crate::storage::with_metadata_db(
+        db_path,
+        create,
+        crate::storage::meta_schema::CANVAS_LINKS,
+        ensure_canvas_links_schema,
+        op,
+    )
 }
 
 pub fn sync_canvas_links(
@@ -105,22 +116,19 @@ pub fn sync_canvas_links(
 }
 
 #[derive(Default)]
-pub struct CanvasIndex {
-    db: Option<(std::path::PathBuf, Connection)>,
-}
+pub struct CanvasIndex;
 
 impl CanvasIndex {
     pub fn sync(&mut self, path: &Path, canvas: &str, links: &[LinkRow]) -> Result<bool, String> {
-        if self.db.as_ref().is_none_or(|(old, _)| old != path) || !path.exists() {
-            self.db = open_links_db(path, !links.is_empty())?.map(|conn| (path.to_owned(), conn));
-        }
-        let Some((_, conn)) = &mut self.db else { return Ok(false) };
         let normalized = canvas.replace('\\', "/");
-        if links_match(conn, &normalized, links).map_err(|e| e.to_string())? {
-            return Ok(false);
-        }
-        write_links(conn, &normalized, links)?;
-        Ok(true)
+        let changed = with_links_db(path, !links.is_empty(), |conn| {
+            if links_match(conn, &normalized, links).map_err(|e| e.to_string())? {
+                return Ok(false);
+            }
+            write_links(conn, &normalized, links)?;
+            Ok(true)
+        })?;
+        Ok(changed.unwrap_or(false))
     }
 }
 
@@ -173,27 +181,27 @@ fn write_links(conn: &mut Connection, normalized_canvas: &str, links: &[LinkRow]
 
 /// Removes active (non-trashed) links for a missing or unparseable canvas file.
 pub fn remove_canvas_links(db_path: &Path, canvas_path: &str) -> Result<(), String> {
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    conn.execute(
-        "DELETE FROM canvas_links WHERE canvas_path = ?1 AND trash_id = ''",
-        [canvas_path.replace('\\', "/")],
-    )
-    .map_err(|e| e.to_string())?;
+    let normalized = canvas_path.replace('\\', "/");
+    with_links_db(db_path, false, |conn| {
+        conn.prepare_cached("DELETE FROM canvas_links WHERE canvas_path = ?1 AND trash_id = ''")
+            .and_then(|mut stmt| stmt.execute([&normalized]))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
 /// Logically hides a canvas's links while it lives in trash so restore can bring them back.
 pub fn trash_canvas_links(db_path: &Path, canvas_path: &str, trash_id: &str) -> Result<(), String> {
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    conn.execute(
-        "UPDATE canvas_links SET trash_id = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
-        params![trash_id, canvas_path.replace('\\', "/")],
-    )
-    .map_err(|e| e.to_string())?;
+    let normalized = canvas_path.replace('\\', "/");
+    with_links_db(db_path, false, |conn| {
+        conn.prepare_cached(
+            "UPDATE canvas_links SET trash_id = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
+        )
+        .and_then(|mut stmt| stmt.execute(params![trash_id, normalized]))
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -205,7 +213,7 @@ pub fn restore_canvas_links(
     target_file: &Path,
 ) -> Result<(), String> {
     let normalized = target_rel_path.replace('\\', "/");
-    if let Some(mut conn) = open_links_db(db_path, false)? {
+    let restored = with_links_db(db_path, false, |conn| {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
@@ -221,9 +229,11 @@ pub fn restore_canvas_links(
             )
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        if restored > 0 {
-            return Ok(());
-        }
+        Ok(restored)
+    })?
+    .unwrap_or(0);
+    if restored > 0 {
+        return Ok(());
     }
     if let Ok(raw) = fs::read_to_string(target_file)
         && let Ok(doc) = SceneFile::parse(&raw)
@@ -234,11 +244,12 @@ pub fn restore_canvas_links(
 }
 
 pub fn purge_trashed_canvas_links(db_path: &Path, trash_id: &str) -> Result<(), String> {
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    conn.execute("DELETE FROM canvas_links WHERE trash_id = ?1", [trash_id])
-        .map_err(|e| e.to_string())?;
+    with_links_db(db_path, false, |conn| {
+        conn.prepare_cached("DELETE FROM canvas_links WHERE trash_id = ?1")
+            .and_then(|mut stmt| stmt.execute([trash_id]))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -271,35 +282,38 @@ pub fn backlinks_for_targets<'a>(
     db_path: &Path,
     targets: impl IntoIterator<Item = &'a str>,
 ) -> std::collections::BTreeMap<&'a str, Vec<CanvasBacklink>> {
-    let Ok(Some(conn)) = open_links_db(db_path, false) else {
-        return Default::default();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT canvas_path, node_id, anchor_kind, label, anchor_ref
-         FROM canvas_links
-         WHERE target_path = ?1 AND trash_id = ''
-         ORDER BY canvas_path, node_id",
-    ) else {
-        return Default::default();
-    };
-    targets
-        .into_iter()
-        .filter_map(|target| {
-            let normalized = target.replace('\\', "/");
-            let rows = stmt
-                .query_map([normalized], |row| {
-                    Ok(CanvasBacklink {
-                        canvas_path: row.get(0)?,
-                        node_id: row.get(1)?,
-                        anchor_kind: row.get(2)?,
-                        label: row.get(3)?,
-                        anchor_ref: row.get(4)?,
+    with_links_db(db_path, false, |conn| {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT canvas_path, node_id, anchor_kind, label, anchor_ref
+                 FROM canvas_links
+                 WHERE target_path = ?1 AND trash_id = ''
+                 ORDER BY canvas_path, node_id",
+            )
+            .map_err(|e| e.to_string())?;
+        let map = targets
+            .into_iter()
+            .filter_map(|target| {
+                let normalized = target.replace('\\', "/");
+                let rows = stmt
+                    .query_map([normalized], |row| {
+                        Ok(CanvasBacklink {
+                            canvas_path: row.get(0)?,
+                            node_id: row.get(1)?,
+                            anchor_kind: row.get(2)?,
+                            label: row.get(3)?,
+                            anchor_ref: row.get(4)?,
+                        })
                     })
-                })
-                .ok()?;
-            Some((target, rows.filter_map(Result::ok).collect()))
-        })
-        .collect()
+                    .ok()?;
+                Some((target, rows.filter_map(Result::ok).collect()))
+            })
+            .collect();
+        Ok(map)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// Moves index keys when canvas files move. Target paths follow the saved canvas contents.
@@ -311,31 +325,33 @@ pub fn relocate_canvas_paths(
     if moves.is_empty() {
         return Ok(());
     }
-    let Some(mut conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let paths = {
-        let mut stmt = tx
-            .prepare("SELECT DISTINCT canvas_path FROM canvas_links WHERE trash_id = ''")
+    with_links_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
-    };
-    for path in paths {
-        if let Some(next) = remap_project_path(&path, moves, is_folder) {
-            tx.execute(
-                "UPDATE canvas_links SET canvas_path = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
-                params![next, path],
-            )
-            .map_err(|e| e.to_string())?;
+        let paths = {
+            let mut stmt = tx
+                .prepare("SELECT DISTINCT canvas_path FROM canvas_links WHERE trash_id = ''")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?
+        };
+        for path in paths {
+            if let Some(next) = remap_project_path(&path, moves, is_folder) {
+                tx.execute(
+                    "UPDATE canvas_links SET canvas_path = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
+                    params![next, path],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
-    tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -8,10 +8,13 @@ use crate::synctex_records as records;
 use crate::tex_env;
 use crate::{PdfSyncTarget, SyncTexTarget};
 use regex::Regex;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+
+pub use crate::synctex_records::clear_synctex_cache;
 
 const POINT_MARKER_WIDTH: f64 = 24.0;
 const POINT_MARKER_HEIGHT: f64 = 12.0;
@@ -64,7 +67,7 @@ fn forward_lookup(
     source_rel_path: &str,
     lines: std::ops::RangeInclusive<u32>,
     column: u32,
-    synctex_data: Option<&str>,
+    parsed: Option<&Arc<records::ParsedSyncTex>>,
     corrections: &mut std::collections::HashMap<u32, Vec<records::Correction>>,
 ) -> Result<Vec<PdfSyncTarget>, String> {
     let canonical_root = canonicalize_soft(&ctx.project_root);
@@ -74,11 +77,12 @@ fn forward_lookup(
         return Err("Source path is outside the project root.".to_string());
     }
 
-    // A large TeX selection must not launch a process per line or lose its tail.
+    // Any multi-line TeX selection uses one in-process pass over the cached map
+    // instead of spawning up to dozens of `synctex.exe` child processes.
     if lines.start() != lines.end() {
-        let data = synctex_data.ok_or("Could not read the SyncTeX map for this selection.")?;
-        let inputs = Inputs::new(Some(data), &ctx.project_root, &ctx.pdf_path);
-        let raw = records::forward_all_at(data, lines, |name| {
+        let parsed = parsed.ok_or("Could not read the SyncTeX map for this selection.")?;
+        let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
+        let raw = records::forward_all_at_cached(parsed, lines, |name| {
             canonicalize_soft(&inputs.path(name)) == source_full
         });
         return Ok(merge_line_rects(raw));
@@ -110,8 +114,8 @@ fn forward_lookup(
         (source_full, line, column.saturating_sub(1))
     };
 
-    let lookup_name = synctex_data
-        .and_then(|data| recorded_name(data, &ctx.project_root, &lookup_full))
+    let lookup_name = parsed
+        .and_then(|p| recorded_name_in_parsed(p, &ctx.project_root, &lookup_full))
         .unwrap_or_else(|| {
             lookup_full
                 .strip_prefix(&canonical_root)
@@ -119,7 +123,7 @@ fn forward_lookup(
                 .unwrap_or_else(|_| lookup_full.to_string_lossy().into_owned())
         });
 
-    // Prefer `synctex view` CLI when installed; fall back to pure-Rust parser if absent.
+    // Prefer `synctex view` CLI for single-line lookups when installed; fall back to pure-Rust parser.
     if let Ok(output) = run_synctex_cli(
         ctx,
         &[
@@ -131,17 +135,22 @@ fn forward_lookup(
         ],
     ) {
         return all_synctex_view_targets(&output, |page| {
-            corrections.entry(page).or_insert_with(|| {
-                synctex_data.map(|data| records::corrections(data, page)).unwrap_or_default()
-            }).as_slice()
+            corrections
+                .entry(page)
+                .or_insert_with(|| {
+                    parsed
+                        .map(|p| records::corrections_cached(p, page))
+                        .unwrap_or_default()
+                })
+                .as_slice()
         });
     }
 
-    let Some(data) = synctex_data else {
+    let Some(parsed) = parsed else {
         return Err("SyncTeX CLI unavailable and `.synctex` map could not be read.".to_string());
     };
-    let inputs = Inputs::new(Some(data), &ctx.project_root, &ctx.pdf_path);
-    let raw = records::forward_all_at(data, lookup_line..=lookup_line, |name| {
+    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
+    let raw = records::forward_all_at_cached(parsed, lookup_line..=lookup_line, |name| {
         canonicalize_soft(&inputs.path(name)) == lookup_full
     });
     Ok(merge_line_rects(raw))
@@ -159,21 +168,34 @@ pub fn forward_search_lines(
     if !ctx.has_map() {
         return Err("No SyncTeX data found. Compile the LaTeX document first.".to_string());
     }
-    let synctex_data = records::read_synctex_file(&ctx.synctex_map);
+    let parsed = records::load_synctex_cached(&ctx.synctex_map);
     let mut corrections = std::collections::HashMap::new();
     let mut lookup = |lines, col| {
-        forward_lookup(ctx, source_rel_path, lines, col, synctex_data.as_deref(), &mut corrections)
+        forward_lookup(ctx, source_rel_path, lines, col, parsed.as_ref(), &mut corrections)
     };
     let lo = start_line.min(end_line).max(1);
     let hi = start_line.max(end_line).max(lo);
-    let is_bib = Path::new(source_rel_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("bib"));
-    if lo == hi || (hi - lo > 40 && !is_bib && synctex_data.is_some()) {
+    let is_bib = Path::new(source_rel_path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bib"));
+    // Single-line lookup OR any multi-line non-`.bib` selection goes through one pass.
+    if lo == hi || (!is_bib && parsed.is_some()) {
         return lookup(lo..=hi, column);
     }
     let mut primary_page: Option<u32> = None;
     let mut collected = Vec::new();
     let mut first_error = None;
+    let mut seen_bib_keys: HashSet<String> = HashSet::new();
+    let bib_source = is_bib
+        .then(|| fs::read_to_string(ctx.project_root.join(source_rel_path.trim().replace('\\', "/"))).ok())
+        .flatten();
     for line in lo..=hi {
+        if let Some(bib_text) = bib_source.as_deref()
+            && let Some(key) = bib_key_at_line_in_text(bib_text, line)
+            && !seen_bib_keys.insert(key)
+        {
+            continue;
+        }
         let col = if line == lo { column } else { 1 };
         let rects = match lookup(line..=line, col) {
             Ok(rects) => rects,
@@ -208,38 +230,36 @@ pub fn inverse_search(
     if !ctx.has_map() {
         return Err("No SyncTeX data found. Compile the LaTeX document first.".to_string());
     }
-    let synctex_data = records::read_synctex_file(&ctx.synctex_map);
-    let cli_hit = run_synctex_cli(
-        ctx,
-        &[
-            "edit".into(),
-            "-o".into(),
-            format!("{page}:{x:.3}:{y:.3}:{}", ctx.pdf_path.display()),
-        ],
-    )
-    .ok()
-    .and_then(|out| parse_synctex_edit(&out));
-
-    let (raw_input, mut line) = cli_hit
+    let parsed = records::load_synctex_cached(&ctx.synctex_map);
+    let (raw_input, mut line) = parsed
+        .as_deref()
+        .and_then(|p| records::source_at_cached(p, page, (x, y), |_| true))
+        .map(|(input, line, _)| (input, line))
         .or_else(|| {
-            synctex_data
-                .as_deref()
-                .and_then(|data| records::source_at(data, page, (x, y), |_| true))
-                .map(|(input, line, _)| (input, line))
+            run_synctex_cli(
+                ctx,
+                &[
+                    "edit".into(),
+                    "-o".into(),
+                    format!("{page}:{x:.3}:{y:.3}:{}", ctx.pdf_path.display()),
+                ],
+            )
+            .ok()
+            .and_then(|out| parse_synctex_edit(&out))
         })
         .ok_or_else(|| "No LaTeX source location found for this PDF position.".to_string())?;
 
     let canonical_root = canonicalize_soft(&ctx.project_root);
-    let inputs = Inputs::new(synctex_data.as_deref(), &ctx.project_root, &ctx.pdf_path);
+    let inputs = Inputs::from_parsed(parsed.as_deref(), &ctx.project_root, &ctx.pdf_path);
     let mut resolved = canonicalize_soft(&inputs.path(&raw_input));
 
     // Redirect package cache files (e.g. `_minted/` or `svg-inkscape/`) back to the nearest
     // project `.tex` source record on the same page.
     if is_package_cache_file(&canonical_root, &resolved) {
-        if let Some((fallback_name, fallback_line, _)) = synctex_data.as_deref().and_then(|data| {
-            records::source_at(data, page, (x, y), |name| {
-                let p = canonicalize_soft(&inputs.path(name));
-                p.starts_with(&canonical_root) && !is_package_cache_file(&canonical_root, &p)
+        if let Some((fallback_name, fallback_line, _)) = parsed.as_deref().and_then(|p| {
+            records::source_at_cached(p, page, (x, y), |name| {
+                let path = canonicalize_soft(&inputs.path(name));
+                path.starts_with(&canonical_root) && !is_package_cache_file(&canonical_root, &path)
             })
         }) {
             resolved = canonicalize_soft(&inputs.path(&fallback_name));
@@ -275,16 +295,16 @@ pub fn resolve_heading_pages(
     ctx: &SyncTexContext,
     headings: &[(String, u32)],
 ) -> Vec<Option<u32>> {
-    let Some(data) = records::read_synctex_file(&ctx.synctex_map) else {
+    let Some(parsed) = records::load_synctex_cached(&ctx.synctex_map) else {
         return vec![None; headings.len()];
     };
-    let inputs = Inputs::new(Some(&data), &ctx.project_root, &ctx.pdf_path);
+    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
     let targets: Vec<(PathBuf, usize, u32)> = headings
         .iter()
         .enumerate()
         .map(|(idx, (rel, line))| (canonicalize_soft(&ctx.project_root.join(rel)), idx, *line))
         .collect();
-    records::heading_pages(&data, headings.len(), |input| {
+    records::heading_pages_cached(&parsed, headings.len(), |input| {
         let candidate = canonicalize_soft(&inputs.path(input));
         targets
             .iter()
@@ -491,12 +511,19 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn new(synctex: Option<&str>, project_root: &Path, pdf: &Path) -> Self {
-        let recorded_root = synctex.and_then(|data| {
-            input_names(data)
+    fn from_parsed(
+        parsed: Option<&records::ParsedSyncTex>,
+        project_root: &Path,
+        pdf: &Path,
+    ) -> Self {
+        let recorded_root = parsed.and_then(|p| {
+            // Check pre-"Content:" header inputs first (main .tex is always in header),
+            // then fall back to all inputs for rare non-standard maps.
+            p.header_input_paths()
+                .chain(p.all_input_paths())
                 .map(|n| Path::new(n).components().collect::<PathBuf>())
-                .find(|p| p.has_root() && p.file_stem() == pdf.file_stem())
-                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .find(|path| path.has_root() && path.file_stem() == pdf.file_stem())
+                .and_then(|path| path.parent().map(Path::to_path_buf))
         });
         Self {
             project_root: project_root.to_path_buf(),
@@ -519,15 +546,22 @@ impl Inputs {
     }
 }
 
+#[allow(dead_code)]
 fn input_names(synctex: &str) -> impl Iterator<Item = &str> {
     synctex
         .lines()
+        .take_while(|line| *line != "Content:")
         .filter_map(|line| line.strip_prefix("Input:")?.split_once(':').map(|(_, p)| p))
 }
 
-fn recorded_name(synctex: &str, project_root: &Path, source_canonical: &Path) -> Option<String> {
-    let inputs = Inputs::new(Some(synctex), project_root, source_canonical);
-    input_names(synctex)
+fn recorded_name_in_parsed(
+    parsed: &records::ParsedSyncTex,
+    project_root: &Path,
+    source_canonical: &Path,
+) -> Option<String> {
+    let inputs = Inputs::from_parsed(Some(parsed), project_root, source_canonical);
+    parsed
+        .all_input_paths()
         .filter(|name| Path::new(name).file_name() == source_canonical.file_name())
         .find(|name| canonicalize_soft(&inputs.path(name)) == source_canonical)
         .map(str::to_string)
@@ -546,13 +580,17 @@ fn is_package_cache_file(canonical_root: &Path, path: &Path) -> bool {
     })
 }
 
-fn bib_key_at_line(bib_path: &Path, line: u32) -> Option<String> {
-    let text = fs::read_to_string(bib_path).ok()?;
+fn bib_key_at_line_in_text(text: &str, line: u32) -> Option<String> {
     text.lines()
         .take(line.max(1) as usize)
         .filter_map(crate::index::bib_header)
         .last()
         .map(|cap| cap[2].to_string())
+}
+
+fn bib_key_at_line(bib_path: &Path, line: u32) -> Option<String> {
+    let text = fs::read_to_string(bib_path).ok()?;
+    bib_key_at_line_in_text(&text, line)
 }
 
 fn find_key_in_bbl(bbl_path: &Path, key: &str) -> Option<u32> {
@@ -750,5 +788,33 @@ mod tests {
         let hit = bib_target_for_bbl(&root, &bbl, 3).unwrap();
         assert_eq!(hit.path, "refs.bib");
         assert_eq!(hit.line, 1);
+    }
+
+    #[test]
+    fn cached_synctex_handles_post_content_inputs_and_short_multiline_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("chapters")).unwrap();
+        fs::write(tmp.path().join("main.tex"), "main\n").unwrap();
+        fs::write(tmp.path().join("chapters/ch2.tex"), "a\nb\nc\nd\n").unwrap();
+        let ctx = SyncTexContext {
+            project_root: tmp.path().into(),
+            pdf_path: tmp.path().join("main.pdf"),
+            synctex_map: tmp.path().join("main.synctex"),
+        };
+        // Simulate TeX lazily emitting Input:2 after Content: on page 2.
+        fs::write(
+            &ctx.synctex_map,
+            "SyncTeX Version:1\nInput:1:main.tex\nContent:\n{1\nx1,1:0,1000000\n}1\nInput:2:chapters/ch2.tex\n{2\n(2,2:1000000,2000000:2000000,786432,0\n)\n(2,3:1000000,3000000:2000000,786432,0\n)\n}2\n",
+        )
+        .unwrap();
+        // Short multi-line selection (2..=3, delta=1) must resolve directly from cached parser.
+        let hits = forward_search_lines(&ctx, "chapters/ch2.tex", 2, 3, 1).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].page, 2);
+        assert_eq!(hits[1].page, 2);
+        // Header-only input_names stops at Content:.
+        let raw = records::read_synctex_file(&ctx.synctex_map).unwrap();
+        assert_eq!(input_names(&raw).collect::<Vec<_>>(), vec!["main.tex"]);
+        clear_synctex_cache();
     }
 }

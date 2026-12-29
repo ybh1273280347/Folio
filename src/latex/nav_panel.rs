@@ -85,15 +85,20 @@ fn build_outline_tree<'a>(headings: &'a [Heading]) -> Vec<OutlineNode<'a>> {
     roots
 }
 
+/// Check whether the animated LaTeX navigation drawer needs rendering this frame.
+pub(crate) fn drawer_progress(open: bool, window: &mut Window, cx: &mut App) -> f32 {
+    crate::ui::sample_drawer("latex-nav-drawer-motion", open, window, cx)
+}
+
 /// Render the animated left-side LaTeX navigation drawer + optional right-edge resize handle.
 /// Returns `(drawer_element, resize_handle_element)`.
 pub(crate) fn render_drawer(
     params: NavDrawerParams<'_>,
     cb: NavPanelCallbacks,
+    progress: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> (Option<AnyElement>, Option<AnyElement>) {
-    let progress = crate::ui::sample_drawer("latex-nav-drawer-motion", params.open, window, cx);
     let rendered = params.open || progress > 0.001;
     if !rendered {
         return (None, None);

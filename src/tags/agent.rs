@@ -516,109 +516,129 @@ impl Store {
                 crate::i18n::tags::ERR_AGENT_TAG_FILTER_REQUIRED.get(),
             ));
         }
-        let mut db = self.open(false).map_err(Failure::storage)?;
-        let read = db
-            .as_mut()
-            .map(Connection::transaction)
-            .transpose()
-            .map_err(Failure::storage)?;
-        let db = read.as_deref();
-        let data = read_snapshot(db)?;
-        let tag_ids = names
-            .iter()
-            .map(|name| tag_named(&data, name).map(|tag| tag.id.clone()))
-            .collect::<ToolResult<Vec<_>>>()?;
-        let mut candidates: Vec<_> = visible
-            .iter()
-            .filter(|file| {
-                after_cursor(&file.path, &request.cursor)
-                    && paths
-                        .as_ref()
-                        .is_none_or(|paths| paths.contains(&file.path))
-                    && directory
-                        .as_ref()
-                        .is_none_or(|folder| Path::new(&file.path).starts_with(folder))
-            })
-            .collect();
-        candidates.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let run = |db: Option<&mut Connection>| -> ToolResult<Value> {
+            let read = db
+                .map(Connection::transaction)
+                .transpose()
+                .map_err(Failure::storage)?;
+            let db = read.as_deref();
+            let data = read_snapshot(db)?;
+            let tag_ids = names
+                .iter()
+                .map(|name| tag_named(&data, name).map(|tag| tag.id.clone()))
+                .collect::<ToolResult<Vec<_>>>()?;
+            let mut candidates: Vec<_> = visible
+                .iter()
+                .filter(|file| {
+                    after_cursor(&file.path, &request.cursor)
+                        && paths
+                            .as_ref()
+                            .is_none_or(|paths| paths.contains(&file.path))
+                        && directory
+                            .as_ref()
+                            .is_none_or(|folder| Path::new(&file.path).starts_with(folder))
+                })
+                .collect();
+            candidates.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 
-        let mut found = Vec::new();
-        for file in candidates {
-            let path = Path::new(&file.path);
-            let filename = path
-                .file_name()
-                .expect("project file has name")
-                .to_string_lossy();
-            let suffix = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or_default();
-            if name
-                .as_ref()
-                .is_some_and(|name| !filename.to_lowercase().contains(name))
-                || extension
+            let mut found = Vec::new();
+            for file in candidates {
+                let path = Path::new(&file.path);
+                let filename = path
+                    .file_name()
+                    .expect("project file has name")
+                    .to_string_lossy();
+                let suffix = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default();
+                if name
                     .as_ref()
-                    .is_some_and(|ext| !suffix.eq_ignore_ascii_case(ext))
-            {
-                continue;
-            }
-            let bound = data
-                .assigned
-                .get(&file.path)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            if !request.match_kind.matches(&tag_ids, bound) {
-                continue;
-            }
-            let full = match crate::files::project_path(self.project_root(), &file.path) {
-                Ok(path) if path == self.absolute(&file.path) && path.is_file() => path,
-                Ok(_) => continue,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                    ) =>
+                    .is_some_and(|name| !filename.to_lowercase().contains(name))
+                    || extension
+                        .as_ref()
+                        .is_some_and(|ext| !suffix.eq_ignore_ascii_case(ext))
                 {
                     continue;
                 }
-                Err(error) => return Err(Failure::storage(error)),
-            };
-            // A same-path replacement can reach the tree before reconciliation.
-            let actual = if bound.is_empty()
-                || binding_matches(
-                    db.expect("assigned tags come from the database"),
-                    &file.path,
-                    &disk_identity(&full),
-                )? {
-                bound
-            } else {
-                &[]
-            };
-            if !request.match_kind.matches(&tag_ids, actual) {
-                continue;
+                let bound = data
+                    .assigned
+                    .get(&file.path)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if !request.match_kind.matches(&tag_ids, bound) {
+                    continue;
+                }
+                let full = match crate::files::project_path(self.project_root(), &file.path) {
+                    Ok(path) if path == self.absolute(&file.path) && path.is_file() => path,
+                    Ok(_) => continue,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(Failure::storage(error)),
+                };
+                // A same-path replacement can reach the tree before reconciliation.
+                let actual = if bound.is_empty()
+                    || binding_matches(
+                        db.expect("assigned tags come from the database"),
+                        &file.path,
+                        &disk_identity(&full),
+                    )? {
+                    bound
+                } else {
+                    &[]
+                };
+                if !request.match_kind.matches(&tag_ids, actual) {
+                    continue;
+                }
+                found.push((file.path.clone(), json!({
+                    "path": file.path, "extension": suffix.to_ascii_lowercase(),
+                    "tags": data.tags.iter().filter(|tag| actual.contains(&tag.id)).map(|tag| &tag.name).collect::<Vec<_>>(),
+                })));
+                if found.len() > limit {
+                    break;
+                }
             }
-            found.push((file.path.clone(), json!({
-                "path": file.path, "extension": suffix.to_ascii_lowercase(),
-                "tags": data.tags.iter().filter(|tag| actual.contains(&tag.id)).map(|tag| &tag.name).collect::<Vec<_>>(),
-            })));
-            if found.len() > limit {
-                break;
-            }
+            let cursor = next_page(&mut found, limit);
+            Ok(
+                json!({ "status": "ok", "files": found.into_iter().map(|(_, row)| row).collect::<Vec<_>>(), "next_cursor": cursor }),
+            )
+        };
+        let mut out = None;
+        let ran = self
+            .with_db(false, |conn| {
+                out = Some(run(Some(conn)));
+                Ok(())
+            })
+            .map_err(Failure::storage)?;
+        if ran.is_some() {
+            out.expect("agent_find_files closure ran")
+        } else {
+            run(None)
         }
-        let cursor = next_page(&mut found, limit);
-        Ok(
-            json!({ "status": "ok", "files": found.into_iter().map(|(_, row)| row).collect::<Vec<_>>(), "next_cursor": cursor }),
-        )
     }
 
     pub fn agent_preview(&self, visible: &[ProjectFile], edit: Edit) -> ToolResult<Proposal> {
-        let mut db = self.open(false).map_err(Failure::storage)?;
-        let read = db
-            .as_mut()
-            .map(Connection::transaction)
-            .transpose()
+        let mut out = None;
+        let ran = self
+            .with_db(false, |db| {
+                out = Some((|| -> ToolResult<Plan> {
+                    let read = db.transaction().map_err(Failure::storage)?;
+                    self.plan_agent_edit(Some(&read), visible, &edit)
+                })());
+                Ok(())
+            })
             .map_err(Failure::storage)?;
-        let plan = self.plan_agent_edit(read.as_deref(), visible, &edit)?;
+        let plan = if ran.is_some() {
+            out.expect("agent_preview closure ran")?
+        } else {
+            self.plan_agent_edit(None, visible, &edit)?
+        };
         Ok(Proposal { edit, plan })
     }
 
@@ -630,33 +650,41 @@ impl Store {
         let create = matches!(&proposal.plan, Plan::Files { files, .. } if files.iter().any(|file| {
             file.add.iter().any(|tag| matches!(tag, AddedLabel::New(_)))
         }));
-        let mut db = self
-            .open(create)
-            .map_err(Failure::storage)?
-            .ok_or_else(stale)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        let mut out = None;
+        let ran = self
+            .with_db(create, |db| {
+                out = Some((|| -> ToolResult<(Snapshot, Value)> {
+                    let tx = db
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(Failure::storage)?;
+                    // Only the confirmed paths, memberships and relevant tag definitions
+                    // participate in the comparison. Edits in another folder can proceed.
+                    let live = self
+                        .plan_agent_edit(Some(&tx), visible, &proposal.edit)
+                        .map_err(|error| {
+                            if error.code == "tag_store_error" {
+                                error
+                            } else {
+                                stale()
+                            }
+                        })?;
+                    if live != proposal.plan {
+                        return Err(stale());
+                    }
+                    let result = self
+                        .apply_agent_edit(&tx, &live)
+                        .map_err(Failure::storage)?;
+                    let snapshot = snapshot_after_changes(&tx).map_err(Failure::storage)?;
+                    tx.commit().map_err(Failure::storage)?;
+                    Ok((snapshot, result))
+                })());
+                Ok(())
+            })
             .map_err(Failure::storage)?;
-        // Only the confirmed paths, memberships and relevant tag definitions
-        // participate in the comparison. Edits in another folder can proceed.
-        let live = self
-            .plan_agent_edit(Some(&tx), visible, &proposal.edit)
-            .map_err(|error| {
-                if error.code == "tag_store_error" {
-                    error
-                } else {
-                    stale()
-                }
-            })?;
-        if live != proposal.plan {
+        if ran.is_none() {
             return Err(stale());
         }
-        let result = self
-            .apply_agent_edit(&tx, &live)
-            .map_err(Failure::storage)?;
-        let snapshot = snapshot_after_changes(&tx).map_err(Failure::storage)?;
-        tx.commit().map_err(Failure::storage)?;
-        Ok((snapshot, result))
+        out.expect("agent_commit closure ran")
     }
 
     fn plan_agent_edit(

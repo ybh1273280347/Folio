@@ -165,6 +165,7 @@ pub struct Workspace {
     sidebar_peek_presence: crate::ui::MotionPresence,
     log_drag: Option<(f32, f32)>,
     resize_save_task: Task<()>,
+    session_flush_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
     last_network_reap: Instant,
     notice: Option<String>,
     notice_until: Option<Instant>,
@@ -381,6 +382,8 @@ impl Workspace {
             }
         });
         cx.on_app_quit(|_, _| {
+            let _ = crate::storage::flush_pending_workspace_sessions();
+            crate::storage::close_all_metadata_dbs();
             crate::rag::client::shutdown_managed_servers();
             async {}
         })
@@ -434,6 +437,7 @@ impl Workspace {
             sidebar_peek_presence: crate::ui::MotionPresence::default(),
             log_drag: None,
             resize_save_task: Task::ready(()),
+            session_flush_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_network_reap: Instant::now(),
             notice: None,
             notice_until: None,
@@ -824,6 +828,8 @@ impl Workspace {
         }
         self.recycle_unused_on_departure(window, cx);
         self.cancel_rag_sync();
+        let _ = crate::storage::flush_pending_workspace_sessions();
+        crate::storage::close_all_metadata_dbs();
         crate::rag::client::shutdown_managed_servers();
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
@@ -834,7 +840,8 @@ impl Workspace {
         let fast = self.build.is_busy()
             || self.rag_sync.has_fast_poll_work()
             || self.notice_until.is_some()
-            || self.documents.has_fast_poll_work();
+            || self.documents.has_fast_poll_work()
+            || crate::storage::has_pending_workspace_sessions();
         if fast {
             Duration::from_millis(100)
         } else {
@@ -843,6 +850,18 @@ impl Workspace {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::storage::should_flush_workspace_sessions()
+            && !self
+                .session_flush_in_flight
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let in_flight = self.session_flush_in_flight.clone();
+            cx.background_spawn(async move {
+                let _ = crate::storage::flush_pending_workspace_sessions();
+                in_flight.store(false, std::sync::atomic::Ordering::Release);
+            })
+            .detach();
+        }
         match self.projects.sync_loose_files() {
             Ok(true) => cx.notify(),
             Ok(false) => {}
@@ -868,6 +887,7 @@ impl Workspace {
                 #[cfg(windows)]
                 crate::http::reap_idle_sessions();
                 crate::rag::client::reap_idle_servers();
+                crate::storage::reap_idle_metadata_connections();
             })
             .detach();
         }

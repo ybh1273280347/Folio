@@ -8,9 +8,8 @@ use std::{
 use chrono::{Duration, Local, NaiveDate};
 
 use super::model::{
-    BaseDocument, BaseView, BuiltInColumn, ColumnKey, ColumnStat, DocumentRow,
-    FilterCondition, FilterLogic, FilterOp, SortRule,
-    row_matches_source,
+    BaseDocument, BaseView, BuiltInColumn, ColumnKey, ColumnStat, DocumentRow, FilterCondition,
+    FilterLogic, FilterOp, LocalDateCache, PreparedSource, SortRule, file_kind_key,
 };
 use folio_properties::{CellValue, FrontMatterValue, PropertyType, format_number};
 
@@ -51,7 +50,8 @@ pub(crate) fn quick_filter_choices(
             insert(option.value.clone(), option.value.clone(), Some(option.color));
         }
     }
-    for row in rows.iter().filter(|row| row_matches_source(row, &doc.source)) {
+    let prepared_source = PreparedSource::new(&doc.source);
+    for row in rows.iter().filter(|row| prepared_source.matches(row)) {
         match column {
             ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                 has_empty |= row.tags.is_empty();
@@ -205,15 +205,17 @@ pub fn execute_query(
     search: &str,
     quick_filters: &BTreeMap<ColumnKey, ColumnQuickFilter>,
 ) -> QueryResult {
+    let prepared_source = PreparedSource::new(&doc.source);
     let source_indices: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row_matches_source(row, &doc.source))
+        .filter(|(_, row)| prepared_source.matches(row))
         .map(|(idx, _)| idx)
         .collect();
     let total_rows = source_indices.len();
 
     let today = Local::now().date_naive();
+    let mut date_cache = LocalDateCache::default();
     let search_lower = search.trim().to_lowercase();
     let mut filtered_indices: Vec<usize> = source_indices
         .into_iter()
@@ -225,14 +227,14 @@ pub fn execute_query(
             if !row_matches_filters(row, doc, &view.filters) {
                 return false;
             }
-            quick_filters
-                .iter()
-                .all(|(col, qf)| eval_quick_filter_with_today(row, doc, col, qf, today))
+            quick_filters.iter().all(|(col, qf)| {
+                eval_quick_filter_with_today(row, doc, col, qf, today, &mut date_cache)
+            })
         })
         .collect();
     let filtered_rows = filtered_indices.len();
 
-    if !view.sorts.is_empty() {
+    if !view.sorts.is_empty() && filtered_indices.len() > 1 {
         let folder_ranks: BTreeMap<String, usize> = if view
             .sorts
             .iter()
@@ -251,9 +253,14 @@ pub fn execute_query(
         } else {
             BTreeMap::new()
         };
-        filtered_indices.sort_by(|&a, &b| {
-            compare_rows(&rows[a], &rows[b], doc, &view.sorts, &folder_ranks)
-        });
+        sort_indices_schwartzian(
+            rows,
+            &mut filtered_indices,
+            doc,
+            &view.sorts,
+            &folder_ranks,
+            &mut date_cache,
+        );
     }
 
     let stats = compute_stats(rows, &filtered_indices, doc, view);
@@ -315,9 +322,31 @@ fn eval_quick_filter_with_today(
     col: &ColumnKey,
     filter: &ColumnQuickFilter,
     today: NaiveDate,
+    date_cache: &mut LocalDateCache,
 ) -> bool {
     if filter.is_empty() {
         return true;
+    }
+    if let ColumnQuickFilter::Date(preset) = filter
+        && matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Modified))
+    {
+        let parsed = date_cache.local_naive_date(row.modified_ms);
+        return match preset {
+            DatePreset::Empty => parsed.is_none(),
+            DatePreset::Today => parsed.is_some_and(|d| d == today),
+            DatePreset::Last7Days => {
+                let start = today - Duration::days(6);
+                parsed.is_some_and(|d| d >= start && d <= today)
+            }
+            DatePreset::Last30Days => {
+                let start = today - Duration::days(29);
+                parsed.is_some_and(|d| d >= start && d <= today)
+            }
+            DatePreset::OlderThan30Days => {
+                let cutoff = today - Duration::days(29);
+                parsed.is_some_and(|d| d < cutoff)
+            }
+        };
     }
     let ty = doc.column_type(col);
     let cell = row.cell_value(col, Some(ty));
@@ -652,73 +681,163 @@ where
     out
 }
 
-fn compare_rows(
-    a: &DocumentRow,
-    b: &DocumentRow,
+enum SortKeyPart {
+    Empty,
+    FolderRank(usize),
+    Number(f64),
+    NumberFallbackText(Box<str>),
+    Bool(bool),
+    Day(i32),
+    TextExact(Box<str>),
+    TextLower(Box<str>),
+}
+
+impl SortKeyPart {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn from_row(
+        row: &DocumentRow,
+        col: &ColumnKey,
+        ty: PropertyType,
+        folder_ranks: &BTreeMap<String, usize>,
+        date_cache: &mut LocalDateCache,
+    ) -> Self {
+        match col {
+            ColumnKey::BuiltIn(BuiltInColumn::Modified) => match date_cache.local_day_index(row.modified_ms) {
+                Some(day) => Self::Day(day),
+                None => Self::Empty,
+            },
+            ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
+                if row.folder.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::FolderRank(
+                        folder_ranks
+                            .get(row.folder.trim())
+                            .copied()
+                            .unwrap_or(usize::MAX),
+                    )
+                }
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Title) => {
+                if row.title.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::TextLower(row.title.to_lowercase().into_boxed_str())
+                }
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
+                Self::TextLower(file_kind_key(row.kind).into())
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Backlinks) => Self::Number(row.backlinks as f64),
+            ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
+                if row.tags.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::TextLower(row.tags.join(", ").to_lowercase().into_boxed_str())
+                }
+            }
+            ColumnKey::Property(_) => {
+                let cell = row.cell_value(col, Some(ty));
+                if cell.is_empty() {
+                    return Self::Empty;
+                }
+                match ty {
+                    PropertyType::Number => match cell.as_number() {
+                        Some(n) => Self::Number(n),
+                        None => Self::NumberFallbackText(
+                            cell.as_plain_text().to_lowercase().into_boxed_str(),
+                        ),
+                    },
+                    PropertyType::Bool => Self::Bool(matches!(cell, CellValue::Bool(true))),
+                    PropertyType::Date => Self::TextExact(cell.as_plain_text().into_boxed_str()),
+                    _ => Self::TextLower(cell.as_plain_text().to_lowercase().into_boxed_str()),
+                }
+            }
+        }
+    }
+
+    fn cmp_key(&self, other: &Self, descending: bool) -> Ordering {
+        match (self.is_empty(), other.is_empty()) {
+            (true, true) => return Ordering::Equal,
+            // Keep empty cells at the bottom regardless of sort direction.
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            (false, false) => {}
+        }
+        let ord = match (self, other) {
+            (Self::FolderRank(a), Self::FolderRank(b)) => a.cmp(b),
+            (Self::Day(a), Self::Day(b)) => a.cmp(b),
+            (Self::Number(a), Self::Number(b)) => {
+                a.partial_cmp(b).expect("finite database numbers")
+            }
+            // Compare numbers and text in separate ranges to preserve transitivity.
+            (Self::Number(_), Self::NumberFallbackText(_)) => Ordering::Less,
+            (Self::NumberFallbackText(_), Self::Number(_)) => Ordering::Greater,
+            (Self::NumberFallbackText(a), Self::NumberFallbackText(b)) => a.cmp(b),
+            (Self::Bool(a), Self::Bool(b)) => b.cmp(a),
+            (Self::TextExact(a), Self::TextExact(b)) => a.cmp(b),
+            (Self::TextLower(a), Self::TextLower(b)) => a.cmp(b),
+            _ => Ordering::Equal,
+        };
+        if descending { ord.reverse() } else { ord }
+    }
+}
+
+fn sort_indices_schwartzian(
+    rows: &[DocumentRow],
+    filtered_indices: &mut [usize],
     doc: &BaseDocument,
     sorts: &[SortRule],
     folder_ranks: &BTreeMap<String, usize>,
-) -> Ordering {
-    for rule in sorts {
-        let ty = doc.column_type(&rule.column);
-        let va = a.cell_value(&rule.column, Some(ty));
-        let vb = b.cell_value(&rule.column, Some(ty));
-        let ord = if rule.column == ColumnKey::BuiltIn(BuiltInColumn::Folder)
-            && !va.is_empty()
-            && !vb.is_empty()
-        {
-            let ra = folder_ranks
-                .get(a.folder.trim())
-                .copied()
-                .unwrap_or(usize::MAX);
-            let rb = folder_ranks
-                .get(b.folder.trim())
-                .copied()
-                .unwrap_or(usize::MAX);
-            ra.cmp(&rb)
-        } else {
-            compare_cells(&va, &vb, ty)
-        };
-        if ord != Ordering::Equal {
-            // Keep empty cells at the bottom regardless of sort direction.
-            if va.is_empty() || vb.is_empty() {
-                return ord;
-            }
-            return if rule.descending { ord.reverse() } else { ord };
-        }
-    }
-    a.title.to_lowercase().cmp(&b.title.to_lowercase())
-}
+    date_cache: &mut LocalDateCache,
+) {
+    let n = filtered_indices.len();
+    let rule_count = sorts.len();
+    let rule_types: Vec<PropertyType> = sorts.iter().map(|r| doc.column_type(&r.column)).collect();
 
-fn compare_cells(a: &CellValue, b: &CellValue, ty: PropertyType) -> Ordering {
-    match (a.is_empty(), b.is_empty()) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
-    }
-    match ty {
-        PropertyType::Number => match (a.as_number(), b.as_number()) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).expect("finite database numbers"),
-            // Compare numbers and text in separate ranges to preserve transitivity.
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => a
-                .as_plain_text()
-                .to_lowercase()
-                .cmp(&b.as_plain_text().to_lowercase()),
-        },
-        PropertyType::Bool => {
-            let ba = matches!(a, CellValue::Bool(true));
-            let bb = matches!(b, CellValue::Bool(true));
-            bb.cmp(&ba)
+    let mut keys: Vec<SortKeyPart> = Vec::with_capacity(n * rule_count);
+    let mut titles_lower: Vec<Box<str>> = Vec::with_capacity(n);
+    for &idx in filtered_indices.iter() {
+        let row = &rows[idx];
+        for (rule, &ty) in sorts.iter().zip(&rule_types) {
+            keys.push(SortKeyPart::from_row(
+                row,
+                &rule.column,
+                ty,
+                folder_ranks,
+                date_cache,
+            ));
         }
-        PropertyType::Date => a.as_plain_text().cmp(&b.as_plain_text()),
-        _ => a
-            .as_plain_text()
-            .to_lowercase()
-            .cmp(&b.as_plain_text().to_lowercase()),
+        titles_lower.push(row.title.to_lowercase().into_boxed_str());
     }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    if rule_count == 1 {
+        let desc = sorts[0].descending;
+        order.sort_by(|&a, &b| {
+            keys[a]
+                .cmp_key(&keys[b], desc)
+                .then_with(|| titles_lower[a].cmp(&titles_lower[b]))
+        });
+    } else {
+        order.sort_by(|&a, &b| {
+            let base_a = a * rule_count;
+            let base_b = b * rule_count;
+            for (r, rule) in sorts.iter().enumerate() {
+                let ord = keys[base_a + r].cmp_key(&keys[base_b + r], rule.descending);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            titles_lower[a].cmp(&titles_lower[b])
+        });
+    }
+
+    let sorted: Vec<usize> = order.into_iter().map(|pos| filtered_indices[pos]).collect();
+    filtered_indices.copy_from_slice(&sorted);
 }
 
 fn group_key_and_label(cell: &CellValue, col: &ColumnKey) -> (String, String) {
@@ -847,14 +966,14 @@ fn compute_stats(
             ColumnStat::NonEmpty => {
                 let count = indices
                     .iter()
-                    .filter(|&&i| !rows[i].cell_value(&col.key, Some(ty)).is_empty())
+                    .filter(|&&i| !rows[i].is_cell_empty(&col.key, Some(ty)))
                     .count();
                 format!("{count}")
             }
             ColumnStat::Empty => {
                 let count = indices
                     .iter()
-                    .filter(|&&i| rows[i].cell_value(&col.key, Some(ty)).is_empty())
+                    .filter(|&&i| rows[i].is_cell_empty(&col.key, Some(ty)))
                     .count();
                 format!("{count}")
             }
@@ -1191,12 +1310,14 @@ mod tests {
         let mut drow = rows[0].clone();
         drow.properties
             .insert("due".into(), CellValue::Text("2026-11-30".into())); // today - 6d (inclusive)
+        let mut date_cache = LocalDateCache::default();
         assert!(eval_quick_filter_with_today(
             &drow,
             &doc,
             &ColumnKey::Property("due".into()),
             &ColumnQuickFilter::Date(DatePreset::Last7Days),
             today,
+            &mut date_cache,
         ));
         drow.properties
             .insert("due".into(), CellValue::Text("2026-11-29".into())); // today - 7d (outside)
@@ -1206,6 +1327,7 @@ mod tests {
             &ColumnKey::Property("due".into()),
             &ColumnQuickFilter::Date(DatePreset::Last7Days),
             today,
+            &mut date_cache,
         ));
     }
 
@@ -1262,5 +1384,74 @@ mod tests {
             format_relative_timestamp_ms(now_ms - 35 * 86_400 * 1000, now_ms),
             "30天前"
         );
+    }
+
+    #[test]
+    fn schwartzian_sort_preserves_empty_bottom_number_ranges_and_same_day_tiebreak() {
+        let day1 = 1_760_000_000_000_i64;
+        let day2 = day1 + 86_400_000;
+        let rows = vec![
+            DocumentRow {
+                path: "b.md".into(),
+                title: "Beta".into(),
+                kind: FileKind::Markdown,
+                folder: "dir".into(),
+                modified_ms: day2 + 1000,
+                tags: vec![],
+                backlinks: 1,
+                properties: BTreeMap::from([("score".into(), CellValue::Text("text-only".into()))]),
+            },
+            DocumentRow {
+                path: "a.md".into(),
+                title: "alpha".into(),
+                kind: FileKind::Markdown,
+                folder: "dir".into(),
+                modified_ms: day2 + 5000,
+                tags: vec![],
+                backlinks: 2,
+                properties: BTreeMap::from([("score".into(), CellValue::Number(10.0))]),
+            },
+            DocumentRow {
+                path: "c.md".into(),
+                title: "Gamma".into(),
+                kind: FileKind::Markdown,
+                folder: "dir".into(),
+                modified_ms: 0,
+                tags: vec![],
+                backlinks: 0,
+                properties: BTreeMap::new(),
+            },
+            DocumentRow {
+                path: "d.md".into(),
+                title: "Delta".into(),
+                kind: FileKind::Markdown,
+                folder: "dir".into(),
+                modified_ms: day1,
+                tags: vec![],
+                backlinks: 3,
+                properties: BTreeMap::from([("score".into(), CellValue::Number(2.0))]),
+            },
+        ];
+
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.properties
+            .push(PropertySchema::new("score", PropertyType::Number));
+        // Default view sorts by $modified desc, tie-break by lowercase title asc, empty last.
+        let res = execute_query(&rows, &doc, &doc.views[0], "", &BTreeMap::new());
+        assert_eq!(res.groups[0].row_indices, vec![1, 0, 3, 2]);
+
+        // Number sort asc: finite numbers (2.0 < 10.0) before non-numeric text before empty.
+        let mut num_view = doc.views[0].clone();
+        num_view.sorts = vec![SortRule {
+            column: ColumnKey::Property("score".into()),
+            descending: false,
+        }];
+        let res_asc = execute_query(&rows, &doc, &num_view, "", &BTreeMap::new());
+        assert_eq!(res_asc.groups[0].row_indices, vec![3, 1, 0, 2]);
+
+        // Number sort desc: text before numbers (10.0 > 2.0), empty still at bottom.
+        num_view.sorts[0].descending = true;
+        let res_desc = execute_query(&rows, &doc, &num_view, "", &BTreeMap::new());
+        assert_eq!(res_desc.groups[0].row_indices, vec![0, 1, 3, 2]);
     }
 }

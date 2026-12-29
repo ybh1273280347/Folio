@@ -7,10 +7,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -171,23 +170,10 @@ impl Store {
         }
     }
 
-    fn open(&self, create: bool) -> Result<Option<Connection>> {
-        if !self.db.try_exists()? && !create {
-            return Ok(None);
-        }
-        if create {
-            fs::create_dir_all(self.db.parent().expect("metadata database has a parent"))?;
-        }
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-        if create {
-            flags |= OpenFlags::SQLITE_OPEN_CREATE;
-        }
-        let mut db = Connection::open_with_flags(&self.db, flags)?;
-        db.busy_timeout(Duration::from_millis(250))?;
-        db.pragma_update(None, "foreign_keys", true)?;
+    fn ensure_schema(&self, db: &mut Connection) -> Result<()> {
         let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match version {
-            1 => {}
+            1 => Ok(()),
             0 => {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 tx.execute_batch(
@@ -214,28 +200,40 @@ impl Store {
                     [self.root_key()],
                 )?;
                 tx.commit()?;
+                Ok(())
             }
-            _ => return Err(io::Error::other(crate::i18n::tags::ERR_NEWER_TAG_DB.get()).into()),
+            _ => Err(io::Error::other(crate::i18n::tags::ERR_NEWER_TAG_DB.get()).into()),
         }
-        Ok(Some(db))
+    }
+
+    fn with_db<T>(
+        &self,
+        create: bool,
+        op: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
+        crate::storage::with_metadata_db(
+            &self.db,
+            create,
+            crate::storage::meta_schema::TAGS,
+            |db| self.ensure_schema(db),
+            op,
+        )
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
-        let Some(db) = self.open(false)? else {
-            return Ok(Snapshot::default());
-        };
-        snapshot(&db)
+        Ok(self.with_db(false, |db| snapshot(db))?.unwrap_or_default())
     }
 
     pub fn change(&self, change: Change<'_>) -> Result<Snapshot> {
-        let mut db = self
-            .open(matches!(change, Change::Create { .. }))?
-            .ok_or_else(|| io::Error::other(crate::i18n::tags::ERR_TAG_DB_NOT_FOUND.get()))?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        self.apply_change(&tx, change)?;
-        let result = snapshot_after_changes(&tx)?;
-        tx.commit()?;
-        Ok(result)
+        let create = matches!(change, Change::Create { .. });
+        self.with_db(create, |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            self.apply_change(&tx, change)?;
+            let result = snapshot_after_changes(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        })?
+        .ok_or_else(|| io::Error::other(crate::i18n::tags::ERR_TAG_DB_NOT_FOUND.get()).into())
     }
 
     /// Synchronize a file's tag bindings to match an external source (e.g. YAML Front Matter).
@@ -250,56 +248,57 @@ impl Store {
                 desired.push((clean.to_owned(), key));
             }
         }
-        let Some(mut db) = self.open(!desired.is_empty())? else {
-            return Ok(None);
-        };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current_keys: BTreeSet<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT t.name_key
-                 FROM tags t
-                 JOIN file_tags ft ON ft.tag_id = t.id
-                 JOIN files f ON f.id = ft.file_id
-                 WHERE f.path = ?1 AND f.missing = 0 AND f.trash IS NULL",
-            )?;
-            let rows = stmt.query_map([path], |row| row.get::<_, String>(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        if current_keys == desired_keys {
-            return Ok(None);
-        }
-        let mut target_tag_ids = Vec::with_capacity(desired.len());
-        for (name, key) in &desired {
-            tx.execute(
-                "INSERT INTO tags (id, name, name_key) VALUES (?1, ?2, ?3) ON CONFLICT(name_key) DO NOTHING",
-                params![Uuid::new_v4().to_string(), name, key],
-            )?;
-            let id: String = tx.query_row(
-                "SELECT id FROM tags WHERE name_key = ?1",
-                [key],
-                |row| row.get(0),
-            )?;
-            target_tag_ids.push(id);
-        }
-        if target_tag_ids.is_empty() {
-            tx.execute(
-                "DELETE FROM file_tags WHERE file_id IN
-                 (SELECT id FROM files WHERE path = ?1 AND missing = 0 AND trash IS NULL)",
-                [path],
-            )?;
-        } else {
-            let file_id = self.bind(&tx, path, None)?;
-            tx.execute("DELETE FROM file_tags WHERE file_id = ?1", [&file_id])?;
-            for tag_id in &target_tag_ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO file_tags VALUES (?1, ?2)",
-                    params![file_id, tag_id],
-                )?;
-            }
-        }
-        let result = snapshot_after_changes(&tx)?;
-        tx.commit()?;
-        Ok(Some(result))
+        Ok(self
+            .with_db(!desired.is_empty(), |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let current_keys: BTreeSet<String> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT t.name_key
+                         FROM tags t
+                         JOIN file_tags ft ON ft.tag_id = t.id
+                         JOIN files f ON f.id = ft.file_id
+                         WHERE f.path = ?1 AND f.missing = 0 AND f.trash IS NULL",
+                    )?;
+                    let rows = stmt.query_map([path], |row| row.get::<_, String>(0))?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                if current_keys == desired_keys {
+                    return Ok(None);
+                }
+                let mut target_tag_ids = Vec::with_capacity(desired.len());
+                for (name, key) in &desired {
+                    tx.execute(
+                        "INSERT INTO tags (id, name, name_key) VALUES (?1, ?2, ?3) ON CONFLICT(name_key) DO NOTHING",
+                        params![Uuid::new_v4().to_string(), name, key],
+                    )?;
+                    let id: String = tx.query_row(
+                        "SELECT id FROM tags WHERE name_key = ?1",
+                        [key],
+                        |row| row.get(0),
+                    )?;
+                    target_tag_ids.push(id);
+                }
+                if target_tag_ids.is_empty() {
+                    tx.execute(
+                        "DELETE FROM file_tags WHERE file_id IN
+                         (SELECT id FROM files WHERE path = ?1 AND missing = 0 AND trash IS NULL)",
+                        [path],
+                    )?;
+                } else {
+                    let file_id = self.bind(&tx, path, None)?;
+                    tx.execute("DELETE FROM file_tags WHERE file_id = ?1", [&file_id])?;
+                    for tag_id in &target_tag_ids {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO file_tags VALUES (?1, ?2)",
+                            params![file_id, tag_id],
+                        )?;
+                    }
+                }
+                let result = snapshot_after_changes(&tx)?;
+                tx.commit()?;
+                Ok(Some(result))
+            })?
+            .flatten())
     }
 
     /// Both the sidebar and an approved AI batch use these same write rules.
@@ -415,37 +414,38 @@ impl Store {
     /// Apply successful in-app filesystem moves. Folder moves remap their
     /// descendants by component prefix, including open and closed files.
     pub fn relocate(&self, moves: &[(String, String)], folder: bool) -> Result<Snapshot> {
-        let Some(mut db) = self.open(false)? else {
-            return Ok(Snapshot::default());
-        };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (old, new) in moves {
-            if folder {
-                for file in records(&tx)?
-                    .into_iter()
-                    .filter(|file| file.trash.is_none())
-                {
-                    if let Some(suffix) = file
-                        .path
-                        .strip_prefix(old)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                    {
-                        self.relocate_file(
-                            &tx,
-                            file.id,
-                            &format!("{new}/{suffix}"),
-                            file.disk,
-                            file.missing,
-                        )?;
+        Ok(self
+            .with_db(false, |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                for (old, new) in moves {
+                    if folder {
+                        for file in records(&tx)?
+                            .into_iter()
+                            .filter(|file| file.trash.is_none())
+                        {
+                            if let Some(suffix) = file
+                                .path
+                                .strip_prefix(old)
+                                .and_then(|rest| rest.strip_prefix('/'))
+                            {
+                                self.relocate_file(
+                                    &tx,
+                                    file.id,
+                                    &format!("{new}/{suffix}"),
+                                    file.disk,
+                                    file.missing,
+                                )?;
+                            }
+                        }
+                    } else if let Some(file) = active_file(&tx, old)? {
+                        self.relocate_file(&tx, file.id, new, file.disk, false)?;
                     }
                 }
-            } else if let Some(file) = active_file(&tx, old)? {
-                self.relocate_file(&tx, file.id, new, file.disk, false)?;
-            }
-        }
-        let result = snapshot(&tx)?;
-        tx.commit()?;
-        Ok(result)
+                let result = snapshot(&tx)?;
+                tx.commit()?;
+                Ok(result)
+            })?
+            .unwrap_or_default())
     }
 
     fn relocate_file(
@@ -471,12 +471,11 @@ impl Store {
     }
 
     pub fn tracked_id(&self, path: &str) -> Result<Option<String>> {
-        let Some(db) = self.open(false)? else {
+        let abs = self.absolute(path);
+        let Some(file) = self.with_db(false, |db| Ok(active_file(db, path)?))?.flatten() else {
             return Ok(None);
         };
-        Ok(active_file(&db, path)?
-            .filter(|file| same_or_unavailable(&file.disk, &disk_identity(&self.absolute(path))))
-            .map(|file| file.id))
+        Ok(same_or_unavailable(&file.disk, &disk_identity(&abs)).then_some(file.id))
     }
 
     pub fn trash_file(
@@ -485,32 +484,32 @@ impl Store {
         trash: &str,
         remove_source: impl FnOnce() -> io::Result<()>,
     ) -> Result<()> {
-        let mut db = self
-            .open(false)?
-            .ok_or_else(|| io::Error::other(crate::i18n::tags::ERR_TAG_DB_NOT_FOUND.get()))?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE files SET trash = ?1, missing = 0 WHERE id = ?2",
-            params![trash, file],
-        )?;
-        remove_source()?;
-        tx.commit()?;
-        Ok(())
+        self.with_db(false, |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE files SET trash = ?1, missing = 0 WHERE id = ?2",
+                params![trash, file],
+            )?;
+            remove_source()?;
+            tx.commit()?;
+            Ok(())
+        })?
+        .ok_or_else(|| io::Error::other(crate::i18n::tags::ERR_TAG_DB_NOT_FOUND.get()).into())
     }
 
     pub fn restore_file(&self, file: &str, path: &str) -> Result<()> {
-        let Some(mut db) = self.open(false)? else {
-            return Ok(());
-        };
         let disk = disk_identity(&self.absolute(path));
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("UPDATE files SET missing = 1 WHERE path = ?1 AND missing = 0 AND trash IS NULL AND id <> ?2",
-            params![path, file])?;
-        tx.execute(
-            "UPDATE files SET path = ?1, disk = ?2, missing = 0, trash = NULL WHERE id = ?3",
-            params![path, disk, file],
-        )?;
-        tx.commit()?;
+        self.with_db(false, |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("UPDATE files SET missing = 1 WHERE path = ?1 AND missing = 0 AND trash IS NULL AND id <> ?2",
+                params![path, file])?;
+            tx.execute(
+                "UPDATE files SET path = ?1, disk = ?2, missing = 0, trash = NULL WHERE id = ?3",
+                params![path, disk, file],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -520,15 +519,24 @@ impl Store {
         trash: &str,
         remove: impl FnOnce() -> io::Result<()>,
     ) -> Result<()> {
-        if let Some(mut db) = self.open(false)? {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "DELETE FROM files WHERE id = ?1 AND trash = ?2",
-                params![file, trash],
-            )?;
-            remove()?;
-            tx.commit()?;
-        } else {
+        let mut remove = Some(remove);
+        let ran = self
+            .with_db(false, |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "DELETE FROM files WHERE id = ?1 AND trash = ?2",
+                    params![file, trash],
+                )?;
+                if let Some(remove) = remove.take() {
+                    remove()?;
+                }
+                tx.commit()?;
+                Ok(())
+            })?
+            .is_some();
+        if !ran
+            && let Some(remove) = remove
+        {
             remove()?;
         }
         Ok(())
@@ -537,16 +545,19 @@ impl Store {
     /// Probe existing bindings first. The candidate inventory is only walked
     /// if at least one missing record has a usable filesystem identity.
     pub fn scan(&self, visible: &[String]) -> Result<Option<Scan>> {
-        let Some(mut db) = self.open(false)? else {
+        // Release the pooled DB lock before walking disk handles.
+        let Some((origin, before)) = self.with_db(false, |db| {
+            let read = db.transaction()?;
+            let origin: String =
+                read.query_row("SELECT origin FROM workspace WHERE id = 1", [], |row| {
+                    row.get(0)
+                })?;
+            let before = records(&read)?;
+            read.commit()?;
+            Ok((origin, before))
+        })? else {
             return Ok(None);
         };
-        let read = db.transaction()?;
-        let origin: String =
-            read.query_row("SELECT origin FROM workspace WHERE id = 1", [], |row| {
-                row.get(0)
-            })?;
-        let before = records(&read)?;
-        read.commit()?;
         let current_root = self.root_key();
         let migrated = origin != current_root;
         let mut after = before.clone();
@@ -651,46 +662,47 @@ impl Store {
         if scan.before == scan.after && scan.origin == scan.current_root {
             return self.snapshot();
         }
-        let Some(mut db) = self.open(false)? else {
-            return Ok(Snapshot::default());
-        };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let origin: String =
-            tx.query_row("SELECT origin FROM workspace WHERE id = 1", [], |row| {
-                row.get(0)
-            })?;
-        if origin == scan.origin && records(&tx)? == scan.before {
-            // Release every changed binding before writing new locations. Two
-            // tagged files can trade names between consecutive watcher scans.
-            for (old, _) in scan
-                .before
-                .iter()
-                .zip(&scan.after)
-                .filter(|(old, new)| old != new)
-            {
-                tx.execute("UPDATE files SET missing = 1 WHERE id = ?1", [&old.id])?;
-            }
-            for (old, new) in scan
-                .before
-                .iter()
-                .zip(&scan.after)
-                .filter(|(old, new)| old != new)
-            {
-                tx.execute(
-                    "UPDATE files SET path = ?1, disk = ?2, missing = ?3 WHERE id = ?4",
-                    params![new.path, new.disk, new.missing, old.id],
-                )?;
-            }
-            if origin != scan.current_root {
-                tx.execute(
-                    "UPDATE workspace SET origin = ?1 WHERE id = 1",
-                    [scan.current_root],
-                )?;
-            }
-        }
-        let result = snapshot(&tx)?;
-        tx.commit()?;
-        Ok(result)
+        Ok(self
+            .with_db(false, |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let origin: String =
+                    tx.query_row("SELECT origin FROM workspace WHERE id = 1", [], |row| {
+                        row.get(0)
+                    })?;
+                if origin == scan.origin && records(&tx)? == scan.before {
+                    // Release every changed binding before writing new locations. Two
+                    // tagged files can trade names between consecutive watcher scans.
+                    for (old, _) in scan
+                        .before
+                        .iter()
+                        .zip(&scan.after)
+                        .filter(|(old, new)| old != new)
+                    {
+                        tx.execute("UPDATE files SET missing = 1 WHERE id = ?1", [&old.id])?;
+                    }
+                    for (old, new) in scan
+                        .before
+                        .iter()
+                        .zip(&scan.after)
+                        .filter(|(old, new)| old != new)
+                    {
+                        tx.execute(
+                            "UPDATE files SET path = ?1, disk = ?2, missing = ?3 WHERE id = ?4",
+                            params![new.path, new.disk, new.missing, old.id],
+                        )?;
+                    }
+                    if origin != scan.current_root {
+                        tx.execute(
+                            "UPDATE workspace SET origin = ?1 WHERE id = 1",
+                            [scan.current_root],
+                        )?;
+                    }
+                }
+                let result = snapshot(&tx)?;
+                tx.commit()?;
+                Ok(result)
+            })?
+            .unwrap_or_default())
     }
 }
 
@@ -929,6 +941,8 @@ mod tests {
         let tag = &initial.tags[0].id;
         let destination = Store::project(copy.path());
         assert!(destination.snapshot()?.tags.is_empty());
+        // Simulate copying a closed/checkpointed project database so WAL frames are flushed into metadata.sqlite3.
+        crate::storage::close_metadata_db(&source.db);
         fs::create_dir(copy.path().join(".folio"))?;
         fs::copy(&source.db, &destination.db)?;
         fs::copy(original.path().join("研读.md"), copy.path().join("研读.md"))?;

@@ -20,14 +20,17 @@ use folio_latex_core::navigation::{RenameableKind, SymbolAtCursor};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, Modifiers, ParentElement as _, Pixels, Point, Styled as _, Window,
-    component::input::{EditorState, InputEvent, InputHitArea, InputState},
+    component::input::{EditorState, InputEvent, InputHitArea, InputState, RopeExt as _},
     div,
 };
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 impl Workspace {
     pub(super) fn reset_latex_on_project_switch(&mut self) {
@@ -84,9 +87,13 @@ impl Workspace {
                 })
                 .await;
             if let Ok(mut guard) = index_arc.write() {
-                *guard = built_index;
+                *guard = Arc::new(built_index);
             }
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |app, cx| {
+                app.latex.index_version = app.latex.index_version.wrapping_add(1);
+                app.latex.graphics_probe_cache.clear();
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -207,6 +214,21 @@ impl Workspace {
         self.latex_evaluate_ctrl_hover(&path, &editor, position, cx);
     }
 
+    pub(super) fn schedule_latex_fold_sync(
+        &mut self,
+        editor: Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) {
+        self.latex.fold_sync_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = editor.update(cx, |ed, cx| {
+                crate::latex::sync_editor_folds(ed, cx);
+            });
+        }));
+    }
+
     fn latex_evaluate_ctrl_hover(
         &mut self,
         path: &str,
@@ -220,31 +242,82 @@ impl Workspace {
             }
             return;
         }
-        let hit_data = {
+        let hit_info = {
             let ed = editor.read(cx);
             ed.hit_test(position).and_then(|h| match h.area {
-                InputHitArea::Text { offset, .. } => Some((ed.value().to_string(), offset)),
+                InputHitArea::Text { offset, .. } => {
+                    let rope = ed.text();
+                    let len = rope.len();
+                    Some((offset.min(len), len))
+                }
                 _ => None,
             })
         };
-        let Some((text, offset)) = hit_data else {
+        let Some((offset, doc_len)) = hit_info else {
             if self.latex.dismiss_hover_preview() {
                 cx.notify();
             }
             return;
         };
 
+        // Fast path: cursor is still inside the exact same hovered range & document length.
+        if let Some(cur) = self.latex.hover_preview.as_mut()
+            && cur.file_path == path
+            && cur.doc_len == doc_len
+            && offset >= cur.range.start
+            && offset <= cur.range.end
+        {
+            return;
+        }
+
+        // Extract only the current line (for graphics/ref symbols) and a ±8 KiB window (for math)
+        // instead of flattening the entire `.tex` Rope on every mouse movement.
+        let (line_start, line_text, win_start, win_text) = {
+            let ed = editor.read(cx);
+            let rope = ed.text();
+            let pos = rope.offset_to_position(offset);
+            let line_start = rope.line_start_offset(pos.line as usize);
+            let line_text = rope.slice_line(pos.line as usize).to_string();
+
+            let start_row = rope.offset_to_point(offset.saturating_sub(8 * 1024)).row;
+            let win_start = rope.line_start_offset(start_row);
+            let end_row = rope
+                .offset_to_point(offset.saturating_add(8 * 1024).min(doc_len))
+                .row;
+            let win_end = if end_row + 1 < rope.lines_len() {
+                rope.line_start_offset(end_row + 1)
+            } else {
+                doc_len
+            };
+            let win_slice = rope.slice(win_start..win_end);
+            let win_text = win_slice
+                .as_str()
+                .map(Cow::Borrowed)
+                .unwrap_or_else(|| Cow::Owned(win_slice.to_string()))
+                .into_owned();
+            (line_start, line_text, win_start, win_text)
+        };
+        let local_line_offset = offset.saturating_sub(line_start).min(line_text.len());
+
         // 1. Check figure thumbnail target (`\includegraphics{...}` or `\ref{fig:...}` with image).
         let index = self.latex.snapshot_index();
+        let index_version = self.latex.index_version;
         let project_root = self
             .projects
             .directory()
             .map(|p| p.root_path())
             .or_else(|| Path::new(path).parent().map(Path::to_path_buf));
         if let Some(root) = project_root.as_deref()
-            && let Some((range, abs_path, rel_label)) =
-                resolve_hovered_image(root, &text, offset, &index)
+            && let Some((local_range, abs_path, rel_label)) = resolve_hovered_image_cached(
+                root,
+                &line_text,
+                local_line_offset,
+                &index,
+                index_version,
+                &mut self.latex.graphics_probe_cache,
+            )
         {
+            let range = (line_start + local_range.start)..(line_start + local_range.end);
             self.ensure_latex_image_thumb(&abs_path, cx);
             let content = HoverPreviewContent::Image {
                 abs_path,
@@ -258,6 +331,7 @@ impl Workspace {
                 self.latex.hover_preview = Some(LatexHoverPreview {
                     file_path: path.to_owned(),
                     range,
+                    doc_len,
                     content,
                     anchor: position,
                     seq: self.latex.hover_seq,
@@ -268,19 +342,32 @@ impl Workspace {
         }
 
         // 2. Check math expression (`$...$`, `$$...$$`, `\[...\]`, `equation`, `align`, ...).
-        if let Some(math) = folio_latex_core::editing::math_at_cursor(&text, offset) {
-            let content = HoverPreviewContent::Math {
-                latex: math.latex,
-                display: math.display,
-            };
+        let local_win_offset = offset.saturating_sub(win_start).min(win_text.len());
+        if let Some(math) = folio_latex_core::editing::math_at_cursor(&win_text, local_win_offset) {
+            let range = (win_start + math.range.start)..(win_start + math.range.end);
             let same = self.latex.hover_preview.as_ref().is_some_and(|cur| {
-                cur.file_path == path && cur.range == math.range && cur.content == content
+                cur.file_path == path
+                    && cur.range == range
+                    && matches!(
+                        &cur.content,
+                        HoverPreviewContent::Math { latex, display, index_version: ver, .. }
+                            if *latex == math.latex && *display == math.display && *ver == index_version
+                    )
             });
             if !same {
+                let expanded_latex =
+                    folio_latex_core::editing::expand_macros(&math.latex, &index.macros);
+                let content = HoverPreviewContent::Math {
+                    latex: math.latex,
+                    expanded_latex,
+                    index_version,
+                    display: math.display,
+                };
                 self.latex.hover_seq = self.latex.hover_seq.wrapping_add(1);
                 self.latex.hover_preview = Some(LatexHoverPreview {
                     file_path: path.to_owned(),
-                    range: math.range,
+                    range,
+                    doc_len,
                     content,
                     anchor: position,
                     seq: self.latex.hover_seq,
@@ -363,6 +450,7 @@ impl Workspace {
             display: math.display,
             editor: modal_editor,
             last_good: Rc::new(RefCell::new(None)),
+            expanded_cache: Rc::new(RefCell::new(None)),
         });
         cx.notify();
         true
@@ -670,6 +758,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
+        // Short-circuit when drawer is closed and settled: skip index snapshot, cursor lookup, and closures.
+        let progress = nav_panel::drawer_progress(self.latex.nav_open, window, cx);
+        if !self.latex.nav_open && progress <= 0.001 {
+            return (None, None);
+        }
+
         let index = self.latex.snapshot_index();
         let active_file = self.documents.active().to_owned();
         let active_line = self
@@ -727,6 +821,7 @@ impl Workspace {
                     });
                 }),
             },
+            progress,
             window,
             cx,
         )
@@ -746,6 +841,7 @@ impl Workspace {
             hover,
             &self.math,
             &index.macros,
+            self.latex.index_version,
             &self.latex.math_last_good,
             &self.latex.image_thumbs,
             window,
@@ -765,6 +861,7 @@ impl Workspace {
             session,
             &self.math,
             &index.macros,
+            self.latex.index_version,
             editor_font_family,
             editor_font_size,
             Rc::new(move |window, cx| {
@@ -842,33 +939,41 @@ impl Workspace {
     fn _kind_guard(_k: RenameableKind) {}
 }
 
-fn resolve_hovered_image(
+fn resolve_hovered_image_cached(
     project_root: &Path,
-    text: &str,
-    offset: usize,
+    line_text: &str,
+    local_offset: usize,
     index: &folio_latex_core::index::ProjectIndex,
-) -> Option<(std::ops::Range<usize>, std::path::PathBuf, String)> {
-    match folio_latex_core::navigation::symbol_at_offset(text, offset)? {
-        SymbolAtCursor::GraphicsFile { target, range } => {
-            let rel = folio_latex_core::navigation::resolve_graphics_target(
-                project_root,
-                &target,
-                &index.graphics_paths,
-            )?;
-            let abs = project_root.join(&rel);
-            abs.is_file().then_some((range, abs, rel))
-        }
+    index_version: u64,
+    cache: &mut std::collections::HashMap<(String, u64), Option<(PathBuf, String)>>,
+) -> Option<(std::ops::Range<usize>, PathBuf, String)> {
+    let (target, range) = match folio_latex_core::navigation::symbol_at_offset(line_text, local_offset)? {
+        SymbolAtCursor::GraphicsFile { target, range } => (target, range),
         SymbolAtCursor::LabelRef { label, range } | SymbolAtCursor::LabelDef { label, range } => {
             let def = index.labels.iter().find(|l| l.label == label)?;
             let img = def.image_path.as_deref()?;
-            let rel = folio_latex_core::navigation::resolve_graphics_target(
-                project_root,
-                img,
-                &index.graphics_paths,
-            )?;
-            let abs = project_root.join(&rel);
-            abs.is_file().then_some((range, abs, rel))
+            (img.to_owned(), range)
         }
-        _ => None,
+        _ => return None,
+    };
+    let key = (target.clone(), index_version);
+    if let Some(cached) = cache.get(&key) {
+        return cached
+            .as_ref()
+            .map(|(abs, rel)| (range, abs.clone(), rel.clone()));
     }
+    let resolved = folio_latex_core::navigation::resolve_graphics_target(
+        project_root,
+        &target,
+        &index.graphics_paths,
+    )
+    .and_then(|rel| {
+        let abs = project_root.join(&rel);
+        abs.is_file().then_some((abs, rel))
+    });
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    cache.insert(key, resolved.clone());
+    resolved.map(|(abs, rel)| (range, abs, rel))
 }

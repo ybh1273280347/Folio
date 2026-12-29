@@ -499,7 +499,7 @@ impl Workspace {
                 }
             }
         }
-        storage::save_workspace_session(&key, Some(&session))?;
+        storage::queue_workspace_session(&key, Some(session.clone()));
         self.projects.workspace_sessions.insert(key, session);
         Ok(())
     }
@@ -526,6 +526,10 @@ impl Workspace {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_SWITCH_WORKSPACE.get()));
         }
         self.projects.switch_task = None;
+        let departing_db = self
+            .projects
+            .directory()
+            .map(|p| storage::project_metadata_path(&p.root_path()));
         let watcher = DocumentWatch::new(None)?;
         self.recycle_unused_on_departure(window, cx);
         self.remember_session()?;
@@ -533,6 +537,9 @@ impl Workspace {
         self.projects.link_task = None;
         self.trash.dismiss();
         self.tags.reset();
+        if let Some(db) = departing_db {
+            storage::close_metadata_db(&db);
+        }
         self.tool_requests.clear_tag_proposals();
         self.documents.replace_watch(watcher);
         self.projects.config.active_id = None;
@@ -596,7 +603,12 @@ impl Workspace {
         &mut self, prepared: PreparedProject, window: &mut Window, cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let PreparedProject { project, watcher, listing, stamps } = prepared;
-        if self.projects.directory().is_some_and(|current| current.id != project.id) {
+        let departing_db = self
+            .projects
+            .directory()
+            .filter(|current| current.id != project.id)
+            .map(|p| storage::project_metadata_path(&p.root_path()));
+        if departing_db.is_some() {
             self.recycle_unused_on_departure(window, cx);
         }
         self.remember_session()?;
@@ -611,6 +623,9 @@ impl Workspace {
         self.projects.recent_listings.retain(|entry| entry.id != id);
         self.trash.dismiss();
         self.tags.reset();
+        if let Some(db) = departing_db {
+            storage::close_metadata_db(&db);
+        }
         self.tool_requests.clear_tag_proposals();
         self.projects.active_session = Some(id.to_owned());
         if default_space {
@@ -978,10 +993,17 @@ impl Workspace {
             self.report(error, cx);
             return;
         }
+        let departing_db = self
+            .projects
+            .project_by_id(id)
+            .map(|p| storage::project_metadata_path(&p.root_path()));
         self.projects.config.projects.retain(|project| project.id != id);
         self.projects.config.recent_project_ids.retain(|recent_id| recent_id != id);
         self.projects.workspace_sessions.remove(id);
         self.projects.recent_listings.retain(|entry| entry.id != id);
+        if let Some(db) = departing_db {
+            storage::close_metadata_db(&db);
+        }
         if let Err(error) = storage::save_workspace_session(id, None) {
             self.report(error, cx);
         }
@@ -1004,11 +1026,15 @@ impl Workspace {
     }
 
     pub(super) fn open_new_window(&mut self, cx: &mut Context<Self>) {
-        let result = self.remember_session().and_then(|_| std::env::current_exe()).and_then(|exe| {
-            std::process::Command::new(exe)
-                .spawn()
-                .map(|_| ())
-        });
+        let result = self
+            .remember_session()
+            .and_then(|_| storage::flush_pending_workspace_sessions())
+            .and_then(|_| std::env::current_exe())
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .spawn()
+                    .map(|_| ())
+            });
         if let Err(error) = result {
             self.report(error, cx);
         }

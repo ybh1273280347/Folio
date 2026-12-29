@@ -757,10 +757,7 @@ fn parse_dest_span(
 const LINK_INDEX_VERSION: i64 = 1;
 const TARGET_COLLATION: &str = if cfg!(windows) { "NOCASE" } else { "BINARY" };
 
-fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
-    let Some(conn) = crate::storage::open_metadata_index(db_path, create)? else {
-        return Ok(None);
-    };
+fn ensure_markdown_links_schema(conn: &mut Connection) -> Result<(), String> {
     conn.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS markdown_links (
             source_path TEXT NOT NULL,
@@ -781,8 +778,21 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
         );
         CREATE TABLE IF NOT EXISTS markdown_link_index_version (version INTEGER PRIMARY KEY);",
     ))
-    .map_err(|e| e.to_string())?;
-    Ok(Some(conn))
+    .map_err(|e| e.to_string())
+}
+
+fn with_links_db<T>(
+    db_path: &Path,
+    create: bool,
+    op: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    crate::storage::with_metadata_db(
+        db_path,
+        create,
+        crate::storage::meta_schema::MARKDOWN_LINKS,
+        ensure_markdown_links_schema,
+        op,
+    )
 }
 
 fn file_stamp(full_path: &Path) -> Option<(i64, i64)> {
@@ -809,14 +819,14 @@ pub fn sync_markdown_links(
     let normalized = normalize_slash(source_path);
     let links = extract_markdown_links(&normalized, text);
     let stamp = file_stamp(disk_path);
-    let Some(mut conn) = open_links_db(db_path, !links.is_empty() || stamp.is_some())? else {
-        return Ok(());
-    };
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    write_source_links(&tx, &normalized, &links, stamp)?;
-    tx.commit().map_err(|e| e.to_string())
+    with_links_db(db_path, !links.is_empty() || stamp.is_some(), |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        write_source_links(&tx, &normalized, &links, stamp)?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 fn write_source_links(
@@ -886,46 +896,56 @@ pub(crate) fn sync_project_markdown_stamps(
     if stamps.is_empty() && !db_path.exists() {
         return Ok(false);
     }
-    let Some(mut conn) = open_links_db(db_path, !stamps.is_empty())? else {
-        return Ok(false);
-    };
-    // Stamps from older extraction rules cannot validate the current derived rows.
-    let version_matches = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM markdown_link_index_version WHERE version = ?1)",
-        [LINK_INDEX_VERSION],
-        |row| row.get::<_, bool>(0),
-    ).map_err(|e| e.to_string())?;
-    let cached: BTreeMap<String, (i64, i64)> = {
-        let mut stmt = conn
-            .prepare("SELECT source_path, mtime_ns, file_size FROM markdown_link_files")
+    let Some((version_matches, cached, stale)) = with_links_db(db_path, !stamps.is_empty(), |conn| {
+        // Stamps from older extraction rules cannot validate the current derived rows.
+        let version_matches = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM markdown_link_index_version WHERE version = ?1)",
+                [LINK_INDEX_VERSION],
+                |row| row.get::<_, bool>(0),
+            )
             .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
-    };
-
-    let mut stale: BTreeSet<_> = cached.keys()
-        .filter(|path| !stamps.contains_key(*path)).cloned().collect();
-    if !version_matches {
-        // Early releases could write unstamped draft rows. Remove missing sources too.
-        let mut stmt = conn.prepare("SELECT DISTINCT source_path FROM markdown_links WHERE trash_id = ''")
-            .map_err(|e| e.to_string())?;
-        let sources = stmt.query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        for source in sources {
-            let source = source.map_err(|e| e.to_string())?;
-            if !stamps.contains_key(&source) {
-                stale.insert(source);
+        let cached: BTreeMap<String, (i64, i64)> = {
+            let mut stmt = conn
+                .prepare_cached("SELECT source_path, mtime_ns, file_size FROM markdown_link_files")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<_>>()
+                .map_err(|e| e.to_string())?
+        };
+        let mut stale: BTreeSet<_> = cached
+            .keys()
+            .filter(|path| !stamps.contains_key(*path))
+            .cloned()
+            .collect();
+        if !version_matches {
+            // Early releases could write unstamped draft rows. Remove missing sources too.
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT source_path FROM markdown_links WHERE trash_id = ''")
+                .map_err(|e| e.to_string())?;
+            let sources = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for source in sources {
+                let source = source.map_err(|e| e.to_string())?;
+                if !stamps.contains_key(&source) {
+                    stale.insert(source);
+                }
             }
         }
-    }
+        Ok((version_matches, cached, stale))
+    })? else {
+        return Ok(false);
+    };
 
+    // Perform filesystem reads and Markdown link extraction outside the DB lock.
     let mut to_update = Vec::new();
     let mut read_error = None;
     for (rel, &stamp) in stamps {
@@ -953,87 +973,99 @@ pub(crate) fn sync_project_markdown_stamps(
         return read_error.map_or(Ok(false), Err);
     }
 
-    // Bound time holding the shared metadata writer lock. A foreground save,
-    // move or trash operation may have superseded a parsed file in the meantime.
+    // Bound time holding the shared metadata writer lock across batches.
     for batch in to_update.chunks(128) {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        for (rel, links, stamp) in batch {
-            if file_stamp(&project_root.join(rel)) == Some(*stamp) {
-                write_source_links(&tx, rel, links, Some(*stamp))?;
+        with_links_db(db_path, true, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            for (rel, links, stamp) in batch {
+                if file_stamp(&project_root.join(rel)) == Some(*stamp) {
+                    write_source_links(&tx, rel, links, Some(*stamp))?;
+                }
             }
-        }
-        tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })?;
     }
     let stale = stale.into_iter().collect::<Vec<_>>();
     for batch in stale.chunks(128) {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        for rel in batch {
-            if project_root.join(rel).is_file() {
-                continue;
-            }
-            tx.execute(
-                "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
-                [rel],
-            ).map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM markdown_link_files WHERE source_path = ?1", [rel])
+        with_links_db(db_path, false, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
+            for rel in batch {
+                if project_root.join(rel).is_file() {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
+                    [rel],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM markdown_link_files WHERE source_path = ?1", [rel])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })?;
     }
     if !version_matches && read_error.is_none() {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        with_links_db(db_path, true, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM markdown_link_index_version", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO markdown_link_index_version (version) VALUES (?1)",
+                [LINK_INDEX_VERSION],
+            )
             .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM markdown_link_index_version", [])
-            .map_err(|e| e.to_string())?;
-        tx.execute("INSERT INTO markdown_link_index_version (version) VALUES (?1)", [LINK_INDEX_VERSION])
-            .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })?;
     }
     read_error.map_or(Ok(true), Err)
 }
 
 pub fn remove_markdown_links(db_path: &Path, source_path: &str) -> Result<(), String> {
-    let Some(mut conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
     let normalized = normalize_slash(source_path);
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
+    with_links_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
+            [&normalized],
+        )
         .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
-        [&normalized],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM markdown_link_files WHERE source_path = ?1",
-        [&normalized],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+        tx.execute(
+            "DELETE FROM markdown_link_files WHERE source_path = ?1",
+            [&normalized],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 pub fn trash_markdown_links(db_path: &Path, source_path: &str, trash_id: &str) -> Result<(), String> {
-    let Some(mut conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
     let normalized = normalize_slash(source_path);
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
+    with_links_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE markdown_links SET trash_id = ?1 WHERE source_path = ?2 AND trash_id = ''",
+            params![trash_id, normalized],
+        )
         .map_err(|e| e.to_string())?;
-    tx.execute(
-        "UPDATE markdown_links SET trash_id = ?1 WHERE source_path = ?2 AND trash_id = ''",
-        params![trash_id, normalized],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM markdown_link_files WHERE source_path = ?1",
-        [&normalized],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+        tx.execute(
+            "DELETE FROM markdown_link_files WHERE source_path = ?1",
+            [&normalized],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 pub fn restore_markdown_links(
@@ -1047,24 +1079,25 @@ pub fn restore_markdown_links(
     let stamp = file_stamp(target_file);
     let bytes = fs::read(target_file).map_err(|e| e.to_string())?;
     let links = extract_markdown_links(&source, &String::from_utf8_lossy(&bytes));
-    let Some(mut conn) = open_links_db(db_path, true)? else {
-        unreachable!("opening an index with create enabled returns a connection");
-    };
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM markdown_links WHERE trash_id = ?1", [trash_id])
-        .map_err(|e| e.to_string())?;
-    write_source_links(&tx, &source, &links, stamp)?;
-    tx.commit().map_err(|e| e.to_string())
+    with_links_db(db_path, true, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM markdown_links WHERE trash_id = ?1", [trash_id])
+            .map_err(|e| e.to_string())?;
+        write_source_links(&tx, &source, &links, stamp)?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 pub fn purge_trashed_markdown_links(db_path: &Path, trash_id: &str) -> Result<(), String> {
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    conn.execute("DELETE FROM markdown_links WHERE trash_id = ?1", [trash_id])
-        .map_err(|e| e.to_string())?;
+    with_links_db(db_path, false, |conn| {
+        conn.prepare_cached("DELETE FROM markdown_links WHERE trash_id = ?1")
+            .and_then(|mut stmt| stmt.execute([trash_id]))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -1077,36 +1110,42 @@ pub fn sources_referencing_moves(
     if moves.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(Vec::new());
-    };
-    let mut exact = conn.prepare(&format!(
-        "SELECT DISTINCT source_path FROM markdown_links
-         WHERE target_path = ?1 COLLATE {TARGET_COLLATION} AND trash_id = ''",
-    )).map_err(|e| e.to_string())?;
-    let mut descendants = conn.prepare(&format!(
-        "SELECT DISTINCT source_path FROM markdown_links
-         WHERE target_path COLLATE {TARGET_COLLATION} >= ?1
-           AND target_path COLLATE {TARGET_COLLATION} < ?2 AND trash_id = ''",
-    )).map_err(|e| e.to_string())?;
-    let mut matched = BTreeSet::new();
-    for (old, _) in moves {
-        let old = normalize_slash(old);
-        let rows = exact.query_map([&old], |row| row.get(0))
+    let res = with_links_db(db_path, false, |conn| {
+        let mut exact = conn
+            .prepare_cached(&format!(
+                "SELECT DISTINCT source_path FROM markdown_links
+                 WHERE target_path = ?1 COLLATE {TARGET_COLLATION} AND trash_id = ''",
+            ))
             .map_err(|e| e.to_string())?;
-        for row in rows {
-            matched.insert(row.map_err(|e| e.to_string())?);
-        }
-        if is_folder {
-            // '/' and '0' are adjacent, so the indexed range contains only this folder's children.
-            let rows = descendants.query_map([format!("{old}/"), format!("{old}0")], |row| row.get(0))
+        let mut descendants = conn
+            .prepare_cached(&format!(
+                "SELECT DISTINCT source_path FROM markdown_links
+                 WHERE target_path COLLATE {TARGET_COLLATION} >= ?1
+                   AND target_path COLLATE {TARGET_COLLATION} < ?2 AND trash_id = ''",
+            ))
+            .map_err(|e| e.to_string())?;
+        let mut matched = BTreeSet::new();
+        for (old, _) in moves {
+            let old = normalize_slash(old);
+            let rows = exact
+                .query_map([&old], |row| row.get(0))
                 .map_err(|e| e.to_string())?;
             for row in rows {
                 matched.insert(row.map_err(|e| e.to_string())?);
             }
+            if is_folder {
+                // '/' and '0' are adjacent, so the indexed range contains only this folder's children.
+                let rows = descendants
+                    .query_map([format!("{old}/"), format!("{old}0")], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                for row in rows {
+                    matched.insert(row.map_err(|e| e.to_string())?);
+                }
+            }
         }
-    }
-    Ok(matched.into_iter().collect())
+        Ok(matched.into_iter().collect())
+    })?;
+    Ok(res.unwrap_or_default())
 }
 
 /// Drops old source keys before the workspace re-indexes moved files at their new locations.
@@ -1118,30 +1157,32 @@ pub fn remove_relocated_sources(
     if moves.is_empty() {
         return Ok(());
     }
-    let Some(mut conn) = open_links_db(db_path, false)? else {
-        return Ok(());
-    };
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
+    with_links_db(db_path, false, |conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
 
-    for (old, _) in moves {
-        let old = normalize_slash(old);
-        let lower = is_folder.then(|| format!("{old}/"));
-        let upper = is_folder.then(|| format!("{old}0"));
-        tx.execute(
-            "DELETE FROM markdown_links WHERE trash_id = ''
-             AND (source_path = ?1 OR (source_path >= ?2 AND source_path < ?3))",
-            params![old, lower, upper],
-        ).map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM markdown_link_files
-             WHERE source_path = ?1 OR (source_path >= ?2 AND source_path < ?3)",
-            params![old, lower, upper],
-        ).map_err(|e| e.to_string())?;
-    }
+        for (old, _) in moves {
+            let old = normalize_slash(old);
+            let lower = is_folder.then(|| format!("{old}/"));
+            let upper = is_folder.then(|| format!("{old}0"));
+            tx.execute(
+                "DELETE FROM markdown_links WHERE trash_id = ''
+                 AND (source_path = ?1 OR (source_path >= ?2 AND source_path < ?3))",
+                params![old, lower, upper],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM markdown_link_files
+                 WHERE source_path = ?1 OR (source_path >= ?2 AND source_path < ?3)",
+                params![old, lower, upper],
+            )
+            .map_err(|e| e.to_string())?;
+        }
 
-    tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(())
 }
 
 /// Stream source, target, label, line, and kind from the caller's graph snapshot.
@@ -1171,32 +1212,36 @@ pub(crate) fn visit_active_links(
 
 /// Queries all active Markdown backlinks pointing to `target_path` (excluding self-links).
 pub fn backlinks_for(db_path: &Path, target_path: &str) -> Result<Vec<MarkdownBacklink>, String> {
-    let Some(conn) = open_links_db(db_path, false)? else {
-        return Ok(Vec::new());
-    };
     let normalized = normalize_slash(target_path);
-    let query = format!(
-        "SELECT source_path, target_path, anchor, label, line, link_kind
-         FROM markdown_links
-         WHERE target_path = ?1 COLLATE {TARGET_COLLATION} AND trash_id = ''
-         ORDER BY source_path, line"
-    );
-    let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([&normalized], |row| {
-        let anchor_raw: String = row.get(2)?;
-        let kind_raw: String = row.get(5)?;
-        Ok(MarkdownBacklink {
-            source_path: row.get(0)?,
-            target_path: row.get(1)?,
-            anchor: (!anchor_raw.is_empty()).then_some(anchor_raw),
-            label: row.get(3)?,
-            line: row.get::<_, i64>(4)?.max(1) as usize,
-            kind: MarkdownLinkKind::from_str(&kind_raw),
-        })
-    }).map_err(|e| e.to_string())?;
-    let mut links = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
-    links.retain(|link| !path_eq(&link.source_path, &normalized));
-    Ok(links)
+    let res = with_links_db(db_path, false, |conn| {
+        let query = format!(
+            "SELECT source_path, target_path, anchor, label, line, link_kind
+             FROM markdown_links
+             WHERE target_path = ?1 COLLATE {TARGET_COLLATION} AND trash_id = ''
+             ORDER BY source_path, line"
+        );
+        let mut stmt = conn.prepare_cached(&query).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([&normalized], |row| {
+                let anchor_raw: String = row.get(2)?;
+                let kind_raw: String = row.get(5)?;
+                Ok(MarkdownBacklink {
+                    source_path: row.get(0)?,
+                    target_path: row.get(1)?,
+                    anchor: (!anchor_raw.is_empty()).then_some(anchor_raw),
+                    label: row.get(3)?,
+                    line: row.get::<_, i64>(4)?.max(1) as usize,
+                    kind: MarkdownLinkKind::from_str(&kind_raw),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut links = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        links.retain(|link| !path_eq(&link.source_path, &normalized));
+        Ok(links)
+    })?;
+    Ok(res.unwrap_or_default())
 }
 
 #[cfg(test)]

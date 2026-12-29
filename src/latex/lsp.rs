@@ -29,8 +29,8 @@ pub(crate) type OpenLocationFn = Rc<dyn Fn(String, u32, &mut Window, &mut App)>;
 pub(crate) struct LatexLspProvider {
     pub(crate) file_rel_path: String,
     pub(crate) project_root: Arc<RwLock<PathBuf>>,
-    pub(crate) index: Arc<RwLock<ProjectIndex>>,
-    pub(crate) project_files: Arc<RwLock<Vec<String>>>,
+    pub(crate) index: Arc<RwLock<Arc<ProjectIndex>>>,
+    pub(crate) project_files: Arc<RwLock<Arc<Vec<String>>>>,
     pub(crate) texlab: Arc<Mutex<TexlabPool>>,
 }
 
@@ -124,19 +124,20 @@ pub(crate) fn sync_editor_diagnostics(
 }
 
 fn build_native_completion_items(
-    source: &str,
+    line_prefix: &str,
+    line_start_offset: usize,
     rope: &Rope,
-    offset: usize,
     idx: &ProjectIndex,
     proj_files: &[String],
     lang: UiLang,
 ) -> Vec<lsp_types::CompletionItem> {
-    let native = completion::complete_at_localized(source, offset, idx, proj_files, lang);
+    let native =
+        completion::complete_at_localized(line_prefix, line_prefix.len(), idx, proj_files, lang);
     native
         .into_iter()
         .map(|item| {
-            let start = rope.offset_to_position(item.replace_range.start);
-            let end = rope.offset_to_position(item.replace_range.end);
+            let start = rope.offset_to_position(line_start_offset + item.replace_range.start);
+            let end = rope.offset_to_position(line_start_offset + item.replace_range.end);
             let kind = match item.kind {
                 CompletionKind::Citation => lsp_types::CompletionItemKind::REFERENCE,
                 CompletionKind::Reference => lsp_types::CompletionItemKind::VALUE,
@@ -178,15 +179,33 @@ impl CompletionProvider for LatexLspProvider {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui_kit::Result<lsp_types::CompletionResponse>> {
-        let source = text.to_string();
+        let offset = offset.min(text.len());
+        let pos = text.offset_to_position(offset);
+        let line_start = text.line_start_offset(pos.line as usize);
+        let line_slice = text.slice(line_start..offset);
+        let line_prefix = line_slice
+            .as_str()
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|| std::borrow::Cow::Owned(line_slice.to_string()));
         let lang = current_ui_lang();
-        let idx = self.index.read().map(|g| g.clone()).unwrap_or_default();
+        let idx = self
+            .index
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(ProjectIndex::default()));
         let proj_files = self
             .project_files
             .read()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let mut out = build_native_completion_items(&source, text, offset, &idx, &proj_files, lang);
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(Vec::new()));
+        let mut out = build_native_completion_items(
+            &line_prefix,
+            line_start,
+            text,
+            &idx,
+            &proj_files,
+            lang,
+        );
 
         // When `texlab` is not installed (cached via `OnceLock`), return synchronously at 0ms
         // so fast typing never loses completion responses to `document_revision` mismatches.
@@ -194,10 +213,10 @@ impl CompletionProvider for LatexLspProvider {
             return Task::ready(Ok(lsp_types::CompletionResponse::Array(out)));
         }
 
+        let source = text.to_string();
         let root_lock = self.project_root.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
-        let pos = text.offset_to_position(offset);
 
         cx.background_executor().spawn(async move {
             let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
@@ -248,22 +267,29 @@ impl HoverProvider for LatexLspProvider {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui_kit::Result<Option<lsp_types::Hover>>> {
-        let source = text.to_string();
+        let offset = offset.min(text.len());
+        let pos = text.offset_to_position(offset);
+        let line_start = text.line_start_offset(pos.line as usize);
+        let line_text = text.slice_line(pos.line as usize).to_string();
+        let local_offset = offset.saturating_sub(line_start).min(line_text.len());
         let rope_copy = text.clone();
         let root_lock = self.project_root.clone();
         let index = self.index.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
-        let pos = text.offset_to_position(offset);
         let lang = current_ui_lang();
 
         cx.background_executor().spawn(async move {
             let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
-            let idx = index.read().map(|g| g.clone()).unwrap_or_default();
-            if let Some(info) = navigation::hover_info_localized(&root, &source, offset, &idx, lang)
+            let idx = index
+                .read()
+                .map(|g| Arc::clone(&g))
+                .unwrap_or_else(|_| Arc::new(ProjectIndex::default()));
+            if let Some(info) =
+                navigation::hover_info_localized(&root, &line_text, local_offset, &idx, lang)
             {
-                let start = rope_copy.offset_to_position(info.range.start);
-                let end = rope_copy.offset_to_position(info.range.end);
+                let start = rope_copy.offset_to_position(line_start + info.range.start);
+                let end = rope_copy.offset_to_position(line_start + info.range.end);
                 return Ok(Some(lsp_types::Hover {
                     contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
                         kind: lsp_types::MarkupKind::Markdown,
@@ -274,6 +300,7 @@ impl HoverProvider for LatexLspProvider {
             }
 
             if TexlabPool::available() && root.is_dir() {
+                let source = rope_copy.to_string();
                 if let Ok(mut pool) = texlab.lock() {
                     if let Ok(Some(md)) =
                         pool.hover(&root, &rel_path, &source, pos.line, pos.character)
@@ -302,24 +329,30 @@ impl DefinitionProvider for LatexLspProvider {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui_kit::Result<Vec<lsp_types::LocationLink>>> {
-        let source = text.to_string();
+        let offset = offset.min(text.len());
+        let pos = text.offset_to_position(offset);
+        let line_start = text.line_start_offset(pos.line as usize);
+        let line_text = text.slice_line(pos.line as usize).to_string();
+        let local_offset = offset.saturating_sub(line_start).min(line_text.len());
         let rope_copy = text.clone();
         let root_lock = self.project_root.clone();
         let index = self.index.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
-        let pos = text.offset_to_position(offset);
 
         cx.background_executor().spawn(async move {
             let root = root_lock.read().map(|g| g.clone()).unwrap_or_default();
-            let idx = index.read().map(|g| g.clone()).unwrap_or_default();
+            let idx = index
+                .read()
+                .map(|g| Arc::clone(&g))
+                .unwrap_or_else(|_| Arc::new(ProjectIndex::default()));
 
             if let Some(target) =
-                navigation::resolve_definition(&root, &rel_path, &source, offset, &idx)
+                navigation::resolve_definition(&root, &rel_path, &line_text, local_offset, &idx)
             {
                 let origin = lsp_types::Range::new(
-                    rope_copy.offset_to_position(target.origin_range.start),
-                    rope_copy.offset_to_position(target.origin_range.end),
+                    rope_copy.offset_to_position(line_start + target.origin_range.start),
+                    rope_copy.offset_to_position(line_start + target.origin_range.end),
                 );
                 if let Some(link) = make_location_link(&target.path, target.line, Some(origin)) {
                     return Ok(vec![link]);
@@ -327,6 +360,7 @@ impl DefinitionProvider for LatexLspProvider {
             }
 
             if TexlabPool::available() && root.is_dir() {
+                let source = rope_copy.to_string();
                 if let Ok(mut pool) = texlab.lock() {
                     if let Ok(Some(loc)) =
                         pool.definition(&root, &rel_path, &source, pos.line, pos.character)

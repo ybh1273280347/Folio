@@ -1,8 +1,9 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 use rusqlite::{Connection, OpenFlags};
@@ -12,6 +13,239 @@ use crate::{
     files,
     model::{AppSettings, BODY_FONT_SIZE, Engine, Project, ProjectConfig, WorkspaceSession},
 };
+
+/// Schema initialization bitflags tracked per pooled metadata SQLite connection
+/// so each feature module runs its DDL at most once per connection lifetime.
+pub(crate) mod meta_schema {
+    pub(crate) const NONE: u32 = 0;
+    pub(crate) const CANVAS_LINKS: u32 = 1 << 0;
+    pub(crate) const MARKDOWN_LINKS: u32 = 1 << 1;
+    pub(crate) const TAGS: u32 = 1 << 2;
+    pub(crate) const DATABASE: u32 = 1 << 3;
+    pub(crate) const PDF_OCR_IGNORES: u32 = 1 << 4;
+}
+
+const META_POOL_CAPACITY: usize = 4;
+const META_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+const SESSION_DEBOUNCE: Duration = Duration::from_millis(250);
+
+struct PooledMetaConn {
+    path: PathBuf,
+    conn: Connection,
+    initialized_schemas: u32,
+    last_used: Instant,
+}
+
+impl PooledMetaConn {
+    fn close_cleanly(self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        drop(self.conn);
+    }
+}
+
+struct MetaPoolEntry {
+    key: PathBuf,
+    slot: Arc<Mutex<Option<PooledMetaConn>>>,
+    last_touched: Instant,
+}
+
+struct MetaPool {
+    capacity: usize,
+    entries: Mutex<Vec<MetaPoolEntry>>,
+}
+
+impl MetaPool {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn checkout(
+        &self,
+        db_path: &Path,
+    ) -> (
+        Arc<Mutex<Option<PooledMetaConn>>>,
+        Vec<Arc<Mutex<Option<PooledMetaConn>>>>,
+    ) {
+        let key = normalize_db_key(db_path);
+        let now = Instant::now();
+        let mut pool = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = pool.iter().position(|e| e.key == key) {
+            pool[pos].last_touched = now;
+            let entry = pool.remove(pos);
+            let slot = entry.slot.clone();
+            pool.insert(0, entry);
+            return (slot, Vec::new());
+        }
+        let slot = Arc::new(Mutex::new(None));
+        pool.insert(
+            0,
+            MetaPoolEntry {
+                key,
+                slot: slot.clone(),
+                last_touched: now,
+            },
+        );
+        let mut evicted = Vec::new();
+        while pool.len() > self.capacity {
+            if let Some(old) = pool.pop() {
+                evicted.push(old.slot);
+            }
+        }
+        (slot, evicted)
+    }
+
+    fn with_db<T, E>(
+        &self,
+        db_path: &Path,
+        create: bool,
+        schema_bit: u32,
+        init_schema: impl FnOnce(&mut Connection) -> Result<(), E>,
+        op: impl FnOnce(&mut Connection) -> Result<T, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<String>,
+    {
+        if !create && !db_path.exists() {
+            self.close(db_path);
+            return Ok(None);
+        }
+        let (slot, evicted) = self.checkout(db_path);
+        for old in evicted {
+            close_slot(&old);
+        }
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_reopen = guard.as_ref().is_none_or(|cached| !cached.path.exists());
+        if needs_reopen {
+            if let Some(stale) = guard.take() {
+                drop(stale);
+            }
+            if !create && !db_path.exists() {
+                return Ok(None);
+            }
+            let conn = open_metadata_index(db_path, create)?.expect("checked existence/create");
+            *guard = Some(PooledMetaConn {
+                path: db_path.to_path_buf(),
+                conn,
+                initialized_schemas: 0,
+                last_used: Instant::now(),
+            });
+        }
+        let entry = guard.as_mut().expect("connection opened");
+        entry.last_used = Instant::now();
+        if schema_bit != meta_schema::NONE && (entry.initialized_schemas & schema_bit) == 0 {
+            init_schema(&mut entry.conn)?;
+            entry.initialized_schemas |= schema_bit;
+        }
+        let result = op(&mut entry.conn)?;
+        entry.last_used = Instant::now();
+        Ok(Some(result))
+    }
+
+    fn close(&self, db_path: &Path) {
+        let key = normalize_db_key(db_path);
+        let removed = {
+            let mut pool = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            pool.iter()
+                .position(|e| e.key == key)
+                .map(|pos| pool.remove(pos).slot)
+        };
+        if let Some(slot) = removed {
+            close_slot(&slot);
+        }
+    }
+
+    fn reap_idle(&self) {
+        let now = Instant::now();
+        let stale: Vec<_> = {
+            let mut pool = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let mut expired = Vec::new();
+            let mut i = 0;
+            while i < pool.len() {
+                if now.duration_since(pool[i].last_touched) >= META_POOL_IDLE_TTL {
+                    expired.push(pool.remove(i).slot);
+                } else {
+                    i += 1;
+                }
+            }
+            expired
+        };
+        for slot in stale {
+            close_slot(&slot);
+        }
+    }
+
+    fn close_all(&self) {
+        let slots: Vec<_> = {
+            let mut pool = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            pool.drain(..).map(|e| e.slot).collect()
+        };
+        for slot in slots {
+            close_slot(&slot);
+        }
+    }
+}
+
+static METADATA_POOL: LazyLock<MetaPool> = LazyLock::new(|| MetaPool::new(META_POOL_CAPACITY));
+
+fn normalize_db_key(path: &Path) -> PathBuf {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        PathBuf::from(normalized.to_lowercase())
+    } else {
+        PathBuf::from(normalized)
+    }
+}
+
+fn configure_metadata_connection(conn: &Connection) -> Result<(), String> {
+    conn.busy_timeout(Duration::from_millis(5000))
+        .map_err(|error| error.to_string())?;
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    conn.pragma_update(None, "foreign_keys", true)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn close_slot(slot: &Arc<Mutex<Option<PooledMetaConn>>>) {
+    if let Ok(mut guard) = slot.lock()
+        && let Some(conn) = guard.take()
+    {
+        conn.close_cleanly();
+    }
+}
+
+/// Run `op` on a persistent WAL-mode pooled SQLite connection for `db_path`.
+/// Runs `init_schema` at most once per connection for `schema_bit`.
+pub(crate) fn with_metadata_db<T, E>(
+    db_path: &Path,
+    create: bool,
+    schema_bit: u32,
+    init_schema: impl FnOnce(&mut Connection) -> Result<(), E>,
+    op: impl FnOnce(&mut Connection) -> Result<T, E>,
+) -> Result<Option<T>, E>
+where
+    E: From<String>,
+{
+    METADATA_POOL.with_db(db_path, create, schema_bit, init_schema, op)
+}
+
+/// Checkpoint and close any pooled connection for `db_path` so Windows releases its handle.
+pub(crate) fn close_metadata_db(db_path: &Path) {
+    METADATA_POOL.close(db_path);
+}
+
+/// Reap pooled metadata connections idle longer than [`META_POOL_IDLE_TTL`].
+pub(crate) fn reap_idle_metadata_connections() {
+    METADATA_POOL.reap_idle();
+}
+
+/// Checkpoint and close all pooled metadata connections (called on window close / app quit).
+pub(crate) fn close_all_metadata_dbs() {
+    METADATA_POOL.close_all();
+}
 
 pub fn data_directory() -> io::Result<PathBuf> {
     if let Some(path) = std::env::var_os("FOLIO_USER_DATA") {
@@ -41,7 +275,7 @@ pub(crate) fn metadata_has_table(conn: &Connection, table: &str) -> rusqlite::Re
 }
 
 /// Opens the metadata database for derived indexes. Each index owns its schema and migrations.
-pub(crate) fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
+fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
     if !create && !db_path.exists() {
         return Ok(None);
     }
@@ -53,7 +287,7 @@ pub(crate) fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let conn = Connection::open_with_flags(db_path, flags).map_err(|error| error.to_string())?;
-    conn.busy_timeout(Duration::from_millis(250)).map_err(|error| error.to_string())?;
+    configure_metadata_connection(&conn)?;
     Ok(Some(conn))
 }
 
@@ -170,22 +404,83 @@ pub fn update_loose_files(
     Ok(paths)
 }
 
+#[derive(Default)]
+struct PendingSessionQueue {
+    dirty: BTreeMap<String, Option<WorkspaceSession>>,
+    last_queued: Option<Instant>,
+}
+
+static PENDING_SESSIONS: LazyLock<Mutex<PendingSessionQueue>> =
+    LazyLock::new(|| Mutex::new(PendingSessionQueue::default()));
+static SESSION_FLUSH_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 pub fn load_workspace_sessions() -> io::Result<std::collections::BTreeMap<String, WorkspaceSession>>
 {
     read_json(&data_directory()?.join("workspace-sessions.json"))
 }
 
+/// Coalesce a workspace navigation-session update in memory so rapid tab switches and
+/// folder toggles never block the UI thread on file locks or JSON rewrites.
+pub fn queue_workspace_session(key: &str, session: Option<WorkspaceSession>) {
+    let mut queue = PENDING_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    queue.dirty.insert(key.to_owned(), session);
+    queue.last_queued = Some(Instant::now());
+}
+
+pub fn has_pending_workspace_sessions() -> bool {
+    let queue = PENDING_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    !queue.dirty.is_empty()
+}
+
+pub fn should_flush_workspace_sessions() -> bool {
+    let queue = PENDING_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    !queue.dirty.is_empty()
+        && queue
+            .last_queued
+            .is_some_and(|t| t.elapsed() >= SESSION_DEBOUNCE)
+}
+
+/// Flush all queued session updates atomically in one locked JSON write.
+/// Safe to invoke concurrently from background debounced flush and synchronous exit flush.
+pub fn flush_pending_workspace_sessions() -> io::Result<()> {
+    let _flush_guard = SESSION_FLUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let batch = {
+        let mut queue = PENDING_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.dirty.is_empty() {
+            return Ok(());
+        }
+        queue.last_queued = None;
+        std::mem::take(&mut queue.dirty)
+    };
+    let result = update_workspace_json(
+        "workspace-sessions.json",
+        |sessions: &mut BTreeMap<String, WorkspaceSession>| {
+            if let Some(legacy) = sessions.remove("default") {
+                sessions.insert("loose".into(), legacy);
+            }
+            for (key, session) in &batch {
+                if let Some(session) = session {
+                    sessions.insert(key.clone(), session.clone());
+                } else {
+                    sessions.remove(key);
+                }
+            }
+        },
+    );
+    if result.is_err() {
+        // Restore failed entries only if no newer update for the same key arrived meanwhile.
+        let mut queue = PENDING_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, session) in batch {
+            queue.dirty.entry(key).or_insert(session);
+        }
+        queue.last_queued.get_or_insert_with(Instant::now);
+    }
+    result
+}
+
 pub fn save_workspace_session(key: &str, session: Option<&WorkspaceSession>) -> io::Result<()> {
-    update_workspace_json("workspace-sessions.json", |sessions: &mut std::collections::BTreeMap<String, WorkspaceSession>| {
-        if let Some(legacy) = sessions.remove("default") {
-            sessions.insert("loose".into(), legacy);
-        }
-        if let Some(session) = session {
-            sessions.insert(key.to_owned(), session.clone());
-        } else {
-            sessions.remove(key);
-        }
-    })
+    queue_workspace_session(key, session.cloned());
+    flush_pending_workspace_sessions()
 }
 
 pub fn load_settings() -> io::Result<AppSettings> {
@@ -350,5 +645,77 @@ mod tests {
             project.id
         );
         assert_eq!(config.projects.len(), 1);
+    }
+
+    #[test]
+    fn metadata_pool_reuses_wal_connection_runs_ddl_once_and_releases_on_close() {
+        let pool = MetaPool::new(2);
+        let temp = tempdir().unwrap();
+        let db = project_metadata_path(temp.path());
+        let mut ddl_runs = 0usize;
+        for i in 0..4 {
+            pool.with_db(
+                &db,
+                true,
+                meta_schema::DATABASE,
+                |conn| {
+                    ddl_runs += 1;
+                    conn.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS pool_probe (k INTEGER PRIMARY KEY);",
+                    )
+                    .map_err(|e| e.to_string())
+                },
+                |conn| {
+                    conn.execute("INSERT OR REPLACE INTO pool_probe (k) VALUES (?1)", [i])
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(ddl_runs, 1, "DDL must run only once per pooled connection");
+        let mode: String = pool
+            .with_db(
+                &db,
+                false,
+                meta_schema::NONE,
+                |_| Ok::<(), String>(()),
+                |conn| {
+                    conn.pragma_query_value(None, "journal_mode", |r| r.get(0))
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        // Opening two more DBs evicts `db` cleanly via LRU capacity = 2.
+        let temp2 = tempdir().unwrap();
+        let temp3 = tempdir().unwrap();
+        let db2 = project_metadata_path(temp2.path());
+        let db3 = project_metadata_path(temp3.path());
+        pool.with_db(&db2, true, meta_schema::NONE, |_| Ok::<(), String>(()), |_| Ok(()))
+            .unwrap();
+        pool.with_db(&db3, true, meta_schema::NONE, |_| Ok::<(), String>(()), |_| Ok(()))
+            .unwrap();
+        // Evicted handle is closed cleanly on Windows so `db` can be deleted directly.
+        fs::remove_file(&db).unwrap();
+        pool.close_all();
+    }
+
+    #[test]
+    fn pending_session_queue_coalesces_repeated_updates() {
+        let mut queue = PendingSessionQueue::default();
+        for i in 0..30 {
+            let mut s = WorkspaceSession::default();
+            s.active = format!("notes/tab_{i}.md");
+            queue.dirty.insert("proj-1".into(), Some(s));
+            queue.last_queued = Some(Instant::now());
+        }
+        assert_eq!(queue.dirty.len(), 1);
+        assert_eq!(
+            queue.dirty["proj-1"].as_ref().unwrap().active,
+            "notes/tab_29.md"
+        );
+        queue.dirty.insert("proj-1".into(), None);
+        assert!(queue.dirty["proj-1"].is_none());
     }
 }

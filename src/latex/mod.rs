@@ -16,7 +16,7 @@ use folio_latex_core::index::ProjectIndex;
 use folio_latex_core::navigation::ReferenceSearchResult;
 use folio_latex_core::texlab::TexlabPool;
 use gpui_kit::{
-    Context, Entity, Pixels, Point, RenderImage, Window,
+    Context, Entity, Pixels, Point, RenderImage, Task, Window,
     component::input::{EditorState, FoldRange, InputState, RopeExt as _},
 };
 use std::cell::RefCell;
@@ -35,14 +35,23 @@ pub(crate) enum LatexNavTab {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HoverPreviewContent {
-    Math { latex: String, display: bool },
-    Image { abs_path: PathBuf, rel_label: String },
+    Math {
+        latex: String,
+        expanded_latex: String,
+        index_version: u64,
+        display: bool,
+    },
+    Image {
+        abs_path: PathBuf,
+        rel_label: String,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LatexHoverPreview {
     pub(crate) file_path: String,
     pub(crate) range: Range<usize>,
+    pub(crate) doc_len: usize,
     pub(crate) content: HoverPreviewContent,
     /// Anchor position in window coordinates.
     pub(crate) anchor: Point<Pixels>,
@@ -67,14 +76,17 @@ pub(crate) struct LatexFormulaEditorState {
     pub(crate) display: bool,
     pub(crate) editor: Entity<EditorState>,
     pub(crate) last_good: Rc<RefCell<Option<Arc<MathLayout>>>>,
+    /// Cached `(raw_input, index_version, expanded_latex)` to avoid re-running macro expansion every frame.
+    pub(crate) expanded_cache: Rc<RefCell<Option<(String, u64, String)>>>,
 }
 
 /// Shared per-project LaTeX intelligence state held by `Workspace` and shared
 /// read-only with `gpui-kit` LSP providers on open `.tex` editors.
 pub(crate) struct LatexSession {
     pub(crate) project_root: Arc<RwLock<PathBuf>>,
-    pub(crate) index: Arc<RwLock<ProjectIndex>>,
-    pub(crate) project_files: Arc<RwLock<Vec<String>>>,
+    pub(crate) index: Arc<RwLock<Arc<ProjectIndex>>>,
+    pub(crate) project_files: Arc<RwLock<Arc<Vec<String>>>>,
+    pub(crate) index_version: u64,
     pub(crate) texlab: Arc<Mutex<TexlabPool>>,
     /// Whether the left navigation drawer (Outline / Floats) is open for `.tex` tabs.
     pub(crate) nav_open: bool,
@@ -88,6 +100,9 @@ pub(crate) struct LatexSession {
     pub(crate) hover_seq: usize,
     /// Last pointer position over the active `.tex` editor (for instant Ctrl press/release).
     pub(crate) last_editor_mouse: Option<(String, Point<Pixels>)>,
+    /// Cached graphics target resolution `(target, index_version) -> Option<(abs_path, rel_label)>`
+    /// so Ctrl+hover never probes disk with `is_file()` on every mouse pixel.
+    pub(crate) graphics_probe_cache: HashMap<(String, u64), Option<(PathBuf, String)>>,
     /// Cached decoded image/PDF thumbnails for Ctrl+hover preview.
     pub(crate) image_thumbs: HashMap<PathBuf, ImageThumbSlot>,
     /// Last-good `MathLayout` cache for flicker-free hover math preview.
@@ -98,6 +113,8 @@ pub(crate) struct LatexSession {
     pub(crate) references: Option<ReferenceSearchResult>,
     /// Active Cross-File Rename (F2) inline dialog state.
     pub(crate) rename: Option<RenameDialogState>,
+    /// Debounced fold recomputation task for `.tex` typing.
+    pub(crate) fold_sync_task: Option<Task<()>>,
 }
 
 pub(crate) struct RenameDialogState {
@@ -113,8 +130,9 @@ impl Default for LatexSession {
     fn default() -> Self {
         Self {
             project_root: Arc::new(RwLock::new(PathBuf::new())),
-            index: Arc::new(RwLock::new(ProjectIndex::default())),
-            project_files: Arc::new(RwLock::new(Vec::new())),
+            index: Arc::new(RwLock::new(Arc::new(ProjectIndex::default()))),
+            project_files: Arc::new(RwLock::new(Arc::new(Vec::new()))),
+            index_version: 0,
             texlab: Arc::new(Mutex::new(TexlabPool::default())),
             nav_open: false,
             nav_tab: LatexNavTab::Outline,
@@ -125,11 +143,13 @@ impl Default for LatexSession {
             hover_preview: None,
             hover_seq: 0,
             last_editor_mouse: None,
+            graphics_probe_cache: HashMap::new(),
             image_thumbs: HashMap::new(),
             math_last_good: Rc::new(RefCell::new(None)),
             math_editor: None,
             references: None,
             rename: None,
+            fold_sync_task: None,
         }
     }
 }
@@ -140,37 +160,43 @@ impl LatexSession {
             root.clear();
         }
         if let Ok(mut idx) = self.index.write() {
-            *idx = ProjectIndex::default();
+            *idx = Arc::new(ProjectIndex::default());
         }
         if let Ok(mut files) = self.project_files.write() {
-            files.clear();
+            *files = Arc::new(Vec::new());
         }
         if let Ok(mut pool) = self.texlab.lock() {
             pool.shutdown();
         }
+        folio_latex_core::synctex::clear_synctex_cache();
+        self.index_version = self.index_version.wrapping_add(1);
         self.collapsed_outline.clear();
         self.hover_preview = None;
         self.last_editor_mouse = None;
+        self.graphics_probe_cache.clear();
         self.image_thumbs.clear();
         self.math_editor = None;
         self.references = None;
         self.rename = None;
+        self.fold_sync_task = None;
     }
 
-    pub(crate) fn update_project_files(&self, root: &Path, files: Vec<String>) {
+    pub(crate) fn update_project_files(&mut self, root: &Path, files: Vec<String>) {
         if let Ok(mut r) = self.project_root.write() {
             *r = root.to_path_buf();
         }
         if let Ok(mut f) = self.project_files.write() {
-            *f = files;
+            *f = Arc::new(files);
         }
+        self.index_version = self.index_version.wrapping_add(1);
+        self.graphics_probe_cache.clear();
     }
 
-    pub(crate) fn snapshot_index(&self) -> ProjectIndex {
+    pub(crate) fn snapshot_index(&self) -> Arc<ProjectIndex> {
         self.index
             .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(ProjectIndex::default()))
     }
 
     pub(crate) fn toggle_nav(&mut self) {

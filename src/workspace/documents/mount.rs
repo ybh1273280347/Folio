@@ -455,10 +455,6 @@ impl Workspace {
         self.mark_database_dirty(cx);
     }
 
-    pub(in crate::workspace) fn invalidate_document_tree(&mut self) {
-        self.documents.document_watch.invalidate_tree();
-    }
-
     pub(in crate::workspace) fn refresh_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         // Manual refresh reconciles all drafts, regardless of watcher event filtering.
         self.documents.document_watch.invalidate_tree();
@@ -644,7 +640,7 @@ impl Workspace {
                     app.latex.dismiss_hover_preview();
                     app.edit_document(&path, text.to_string(), cx);
                     if files::is_tex(Path::new(&path)) {
-                        state.update(cx, |ed, cx| crate::latex::sync_editor_folds(ed, cx));
+                        app.schedule_latex_fold_sync(state.clone(), cx);
                     }
                     let document = &app.documents.open[&path];
                     let peer = match role {

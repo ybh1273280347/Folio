@@ -1,7 +1,7 @@
 //! Folio knowledge graph snapshots and projections.
 mod layout;
 pub mod query;
-pub use layout::GraphSimulation;
+pub use layout::{DEFAULT_WARMUP_STEPS, GraphSimulation, SYNC_WARMUP_MAX_NODES};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
