@@ -85,6 +85,7 @@ icon_assets!(
         ChevronRight,
         ChevronUp,
         ChevronDown,
+        ChevronsDownUp,
         Plus,
         Close,
         Eye,

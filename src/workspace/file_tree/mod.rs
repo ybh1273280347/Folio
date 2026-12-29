@@ -459,6 +459,20 @@ impl FileTree {
         self.folder_landing = None;
     }
 
+    pub(super) fn collapse_all_folders(&mut self, tag_filtered: bool) -> bool {
+        let target = if tag_filtered {
+            &mut self.tag_collapsed_folders
+        } else {
+            &mut self.collapsed_folders
+        };
+        let mut changed = !self.folder_folds.is_empty();
+        for folder in &self.folders {
+            changed |= target.insert(folder.clone());
+        }
+        self.folder_folds.clear();
+        changed
+    }
+
     pub(super) fn relocate_file(&mut self, old: &str, new: &str) {
         if self.focused_file.as_deref() == Some(old) {
             self.focused_file = Some(new.to_owned());

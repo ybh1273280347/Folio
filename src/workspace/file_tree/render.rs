@@ -1814,24 +1814,42 @@ impl Workspace {
                                 cx.listener(|app, _, window, cx| app.open_file_dialog(window, cx)),
                             )))
                             .when(self.projects.directory().is_some(), |header| {
-                                header.child(
-                                    crate::ui::control("refresh-files", IconName::RotateCcw)
-                                        .folio_tooltip(
-                                            "file-tree-tools",
-                                            crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get(),
-                                        )
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            match app.refresh_all_files(window, cx) {
-                                                Ok(()) => {
-                                                    app.tree.selected_files.retain(|path| {
-                                                        app.tree.files.iter().any(|file| &file.path == path)
-                                                    });
-                                                    app.report(crate::i18n::workspace::FILES_REFRESHED.get(), cx);
+                                header
+                                    .child(
+                                        crate::ui::control("refresh-files", IconName::RotateCcw)
+                                            .folio_tooltip(
+                                                "file-tree-tools",
+                                                crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get(),
+                                            )
+                                            .on_click(cx.listener(|app, _, window, cx| {
+                                                match app.refresh_all_files(window, cx) {
+                                                    Ok(()) => {
+                                                        app.tree.selected_files.retain(|path| {
+                                                            app.tree.files.iter().any(|file| &file.path == path)
+                                                        });
+                                                        app.report(crate::i18n::workspace::FILES_REFRESHED.get(), cx);
+                                                    }
+                                                    Err(error) => app.report(error, cx),
                                                 }
-                                                Err(error) => app.report(error, cx),
-                                            }
-                                        })),
-                                )
+                                            })),
+                                    )
+                                    .child(
+                                        crate::ui::control("collapse-all-folders", IconName::ChevronsDownUp)
+                                            .folio_tooltip(
+                                                "file-tree-tools",
+                                                crate::i18n::workspace::COLLAPSE_ALL_FOLDERS_TOOLTIP.get(),
+                                            )
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.trash.dismiss();
+                                                let tag_filtered = app.tags.is_filtered();
+                                                if app.tree.collapse_all_folders(tag_filtered) {
+                                                    if !tag_filtered {
+                                                        let _ = app.remember_session();
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
                             })
                             .child(button("find-file", "⌕").on_click(cx.listener(
                                 |app, _, window, cx| app.find_file(&FindFile, window, cx),

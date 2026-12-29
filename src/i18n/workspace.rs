@@ -63,6 +63,7 @@ pub const LOOSE_FILES: BiText = BiText::new("独立文件", "Loose Files");
 pub const ADD_LOCAL_PROJECT: BiText = BiText::new("添加本地项目", "Add Local Project");
 pub const OPEN_FILE: BiText = BiText::new("打开文件", "Open File");
 pub const REFRESH_FILES_TOOLTIP: BiText = BiText::new("刷新文件列表", "Refresh file list");
+pub const COLLAPSE_ALL_FOLDERS_TOOLTIP: BiText = BiText::new("折叠所有文件夹", "Collapse all folders");
 pub const FILES_REFRESHED: BiText = BiText::new("已刷新文件列表。", "File list refreshed.");
 pub const SEARCH_HUB_PLACEHOLDER: BiText = BiText::new("搜索功能、命令或文件…", "Search features, commands, or files…");
 pub const TRASH_LABEL: BiText = BiText::new("废纸篓", "Trash");
