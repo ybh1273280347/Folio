@@ -898,8 +898,227 @@ fn run_stage_frames() {
     });
 }
 
+fn generate_acceptance_samples(out_root: &Path) {
+    let samples = out_root.join("samples");
+    if samples.exists() {
+        std::fs::remove_dir_all(&samples).expect("clean samples dir");
+    }
+    std::fs::create_dir_all(&samples).expect("mkdir samples");
+    let db_path = storage::project_metadata_path(&samples);
+
+    let statuses = ["待读", "精读中", "已读", "归档"];
+    let priorities = ["高", "中", "低"];
+    let topics = [
+        "凸优化", "矩阵分解", "图神经网络", "注意力机制", "形式化验证",
+        "系统架构", "数据库索引", "编译原理", "概率图模型", "实验记录",
+    ];
+    let mut md_paths_all = Vec::with_capacity(600);
+    let mut tag_groups: [Vec<String>; 4] = Default::default();
+
+    for i in 0..600usize {
+        let cluster = i / 60;
+        let in_cluster = i % 60;
+        let dir_rel = format!("notes/batch_{cluster:02}");
+        std::fs::create_dir_all(samples.join(&dir_rel)).expect("mkdir batch");
+        let rel = format!("{dir_rel}/note_{i:03}.md");
+        let full = samples.join(&rel);
+
+        let hub_idx = cluster * 60;
+        let next_in_cluster = cluster * 60 + ((in_cluster + 1) % 60);
+        let cross_cluster = ((cluster + 1) % 10) * 60 + (in_cluster % 10);
+        let hub_rel = format!("../batch_{cluster:02}/note_{hub_idx:03}.md");
+        let next_rel = format!("../batch_{cluster:02}/note_{next_in_cluster:03}.md");
+        let cross_rel = format!(
+            "../batch_{:02}/note_{cross_cluster:03}.md",
+            (cluster + 1) % 10
+        );
+
+        let status = statuses[i % statuses.len()];
+        let priority = priorities[i % priorities.len()];
+        let rating = format!("{:.1}", ((i % 5) + 1) as f32 * 0.9 + 0.5);
+        let done = if i % 3 == 0 { "true" } else { "false" };
+        let due = format!("2026-{:02}-{:02}", (i % 12) + 1, (i % 27) + 1);
+        let topic = topics[cluster];
+
+        let mut text = format!(
+            "---\nstatus: {status}\npriority: {priority}\nrating: {rating}\ndone: {done}\ndue: {due}\n---\n\n\
+             # {topic} · 笔记 {i:03}\n\n\
+             核心关联：[主题枢纽]({hub_rel}) · [同组延伸]({next_rel}) · [跨组对照]({cross_rel})\n\n"
+        );
+        if i % 25 == 0 {
+            text.push_str(&format!(
+                "待补全草稿：[未建条目 {cluster:02}](../pending/todo_{cluster:02}.md)\n\n"
+            ));
+        }
+        text.push_str(&format!(
+            "本节记录第 {i} 号研究笔记（主题：{topic}），用于验证文档数据库 600+ 行全选滚动、\
+             单行增量编辑、知识图谱 600+ 节点后台预热与视口裁剪，以及自动保存 200ms 自回声消除。\n"
+        ));
+        std::fs::write(&full, &text).expect("write sample note");
+        let _ = markdown::links::sync_markdown_links(&db_path, &rel, &text, &full);
+        tag_groups[i % 4].push(rel.clone());
+        md_paths_all.push(rel);
+    }
+
+    // Populate tags in .folio/metadata.sqlite3.
+    let tag_store = tags::Store::project(&samples);
+    let tag_defs = [("核心", 1u8), ("待复习", 2u8), ("实验", 4u8), ("草稿", 5u8)];
+    for (idx, (name, color)) in tag_defs.iter().enumerate() {
+        let _ = tag_store
+            .change(tags::Change::Create {
+                name,
+                paths: &tag_groups[idx],
+                color: *color,
+            })
+            .expect("seed tag");
+    }
+
+    // Populate 3 native .canvas maps with NoteCard anchors.
+    std::fs::create_dir_all(samples.join("maps")).expect("mkdir maps");
+    for c in 0..3usize {
+        let mut scene = folio_canvas::Scene::new();
+        for k in 0..6usize {
+            let note_idx = (c * 180 + k * 20) % md_paths_all.len();
+            let note_rel = &md_paths_all[note_idx];
+            scene.add(folio_canvas::Element::new_note_card(
+                folio_canvas::WPoint::new((k as f64) * 320.0, (c as f64) * 200.0),
+                folio_canvas::KnowledgeAnchor::MarkdownFile {
+                    path: note_rel.clone(),
+                },
+                Some(format!("专题卡片 {c}-{k}")),
+                folio_canvas::ElementStyle::default(),
+            ));
+        }
+        let doc = folio_canvas::SceneFile::new(&scene, Default::default(), false, None);
+        let rel = format!("maps/hub_{c:02}.canvas");
+        let full = samples.join(&rel);
+        let json = serde_json::to_string_pretty(&doc).expect("serialize canvas");
+        std::fs::write(&full, json).expect("write canvas");
+        let _ = canvas::index::sync_canvas_links(&db_path, &rel, &doc);
+    }
+
+    // Create research.base with custom columns and persist project schemas.
+    let mut base_doc = BaseDocument::default_for_folder(None);
+    let mut status_schema = PropertySchema::new("status", PropertyType::Select);
+    for s in statuses {
+        status_schema.ensure_option(s);
+    }
+    let mut priority_schema = PropertySchema::new("priority", PropertyType::Select);
+    for p in priorities {
+        priority_schema.ensure_option(p);
+    }
+    let schemas = vec![
+        status_schema,
+        priority_schema,
+        PropertySchema::new("rating", PropertyType::Number),
+        PropertySchema::new("done", PropertyType::Bool),
+        PropertySchema::new("due", PropertyType::Date),
+    ];
+    base_doc.properties = schemas.clone();
+    if let Some(view) = base_doc.views.first_mut() {
+        for schema in &schemas {
+            view.columns.push(database::model::ColumnConfig {
+                key: ColumnKey::Property(schema.key.clone()),
+                width: 120.0,
+                hidden: false,
+                stat: database::model::ColumnStat::None,
+                relative_time: false,
+            });
+        }
+    }
+    let base_json = base_doc.to_json().expect("serialize research.base");
+    std::fs::write(samples.join("research.base"), base_json).expect("write research.base");
+    let _ = db_store::upsert_project_schemas(&samples, &schemas);
+
+    // Create multi-file LaTeX paper (~2,200 lines) for 5C editing, completion, hover & SyncTeX.
+    std::fs::create_dir_all(samples.join("paper/sections")).expect("mkdir paper/sections");
+    let intro_tex = r#"\section{Introduction}
+\label{sec:intro}
+
+We study fast iterative optimization over $\R^n$ with expectation operator $\E[\cdot]$,
+Euclidean norm $\norm{x}$, and inner product $\inner{x}{y}$ following~\cite{ref_00,ref_01}.
+
+\begin{theorem}[Convergence Baseline]
+\label{thm:intro_conv}
+For any $L$-smooth convex objective $f : \R^n \to \R$, the iterates satisfy
+\[
+  f(x_k) - f(x^*) \le \frac{L \norm{x_0 - x^*}^2}{2k}.
+\]
+\end{theorem}
+
+\begin{proof}
+Standard descent lemma combined with telescoping sums yields the bound directly.
+\end{proof}
+"#;
+    std::fs::write(samples.join("paper/sections/intro.tex"), intro_tex).expect("write intro.tex");
+
+    let mut bib = String::new();
+    for i in 0..30usize {
+        bib.push_str(&format!(
+            "@article{{ref_{i:02},\n  author = {{Author {i}}},\n  title = {{Optimization Study Part {i}}},\n  journal = {{Journal of Computational Methods}},\n  year = {{{}}}\n}}\n\n",
+            2005 + (i % 21)
+        ));
+    }
+    std::fs::write(samples.join("paper/refs.bib"), bib).expect("write refs.bib");
+
+    let mut main_tex = String::with_capacity(120_000);
+    main_tex.push_str(
+        "\\documentclass[11pt]{article}\n\
+         \\usepackage{amsmath,amssymb,amsthm}\n\
+         \\newtheorem{theorem}{Theorem}\n\
+         \\newtheorem{lemma}{Lemma}\n\
+         \\newcommand{\\R}{\\mathbb{R}}\n\
+         \\newcommand{\\E}{\\mathbb{E}}\n\
+         \\newcommand{\\norm}[1]{\\left\\lVert #1 \\right\\rVert}\n\
+         \\newcommand{\\inner}[2]{\\left\\langle #1, #2 \\right\\rangle}\n\
+         \\newcommand{\\grad}{\\nabla f}\n\
+         \\title{Phase 5 Acceptance Paper: Large Multi-Section LaTeX Document}\n\
+         \\author{Folio Benchmark Suite}\n\
+         \\begin{document}\n\
+         \\maketitle\n\
+         \\input{sections/intro}\n\n",
+    );
+    for s in 1..=40usize {
+        main_tex.push_str(&format!(
+            "\\section{{Analysis Module {s}}}\n\\label{{sec:mod_{s:02}}}\n\n\
+             Building upon Section~\\ref{{sec:intro}} and Theorem~\\ref{{thm:intro_conv}}, \
+             we examine variance-reduced dynamics~\\cite{{ref_{:02},ref_{:02}}}.\n\n\
+             \\begin{{lemma}}[Stability Bound {s}]\n\\label{{lem:stab_{s:02}}}\n\
+             Let $x_k \\in \\R^n$ denote iterate $k$. Then\n\
+             \\begin{{align}}\n\
+               \\E\\left[\\norm{{x_{{k+1}} - x^*}}^2\\right] &= \\norm{{x_k - x^*}}^2 - 2\\eta \\inner{{\\grad(x_k)}}{{x_k - x^*}} + \\eta^2 \\norm{{\\grad(x_k)}}^2 \\label{{eq:step_{s:02}}} \\\\\n\
+               &\\le (1 - \\mu \\eta)\\norm{{x_k - x^*}}^2 + \\frac{{\\eta^2 \\sigma^2}}{{{s}}}.\n\
+             \\end{{align}}\n\
+             \\end{{lemma}}\n\n\
+             \\begin{{proof}}\n",
+            s % 30,
+            (s + 7) % 30
+        ));
+        for p in 0..8usize {
+            main_tex.push_str(&format!(
+                "Step {p}: applying Cauchy--Schwarz to Equation~\\eqref{{eq:step_{s:02}}} and \
+                 expanding $\\inner{{x_k - x^*}}{{\\grad(x_k)}}$ preserves the Lyapunov potential across sub-block {p}.\n"
+            ));
+        }
+        main_tex.push_str("\\end{proof}\n\n");
+    }
+    main_tex.push_str("\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n");
+    std::fs::write(samples.join("paper/main.tex"), main_tex).expect("write main.tex");
+
+    // Checkpoint WAL and close handle cleanly before package.ps1 zips the directory.
+    storage::close_metadata_db(&db_path);
+    println!("Generated Phase 5 acceptance workspace at {}", samples.display());
+}
+
 fn main() {
     let stage = std::env::args().nth(1).unwrap_or_default();
+    if stage == "samples" {
+        let out = std::env::args()
+            .nth(2)
+            .expect("usage: phase5_perf_bench samples <out_dir>");
+        generate_acceptance_samples(Path::new(&out));
+        return;
+    }
     if stage == "frames" {
         run_stage_frames();
         return;
