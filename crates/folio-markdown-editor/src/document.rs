@@ -793,7 +793,13 @@ impl EditorDocument {
                     if !entry.kind.is_container() {
                         return Err(format!("{:?} has children", entry.kind));
                     }
-                    if children.is_empty() && entry.kind != BlockKindData::Root {
+                    // A row may be entirely covered by cells starting above it.
+                    if children.is_empty()
+                        && !matches!(
+                            entry.kind,
+                            BlockKindData::Root | BlockKindData::HtmlTableRow(_)
+                        )
+                    {
                         return Err(format!("empty container {:?}", entry.kind));
                     }
                     if matches!(entry.kind, BlockKindData::Fold { .. })
