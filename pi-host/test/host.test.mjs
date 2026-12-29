@@ -784,3 +784,36 @@ test('cancelling Exa stops the request without calling another provider', async 
   await assert.rejects(searchExa({ query: 'query' }, { exaApiKey: 'x', baiduQianfanApiKey: 'y' }, controller.signal, transport), /cancelled/);
   assert.equal(transport.mock.callCount(), 1);
 });
+
+test('native batch_search crosses the real SDK and native_local JSONL boundary', { timeout: 45000 }, async t => {
+  const args = { queries: [{ type: 'text', pattern: 'Folio', fileType: 'md' }] };
+  const { client, project, sessionId, requests, run } = await runWorkspaceTool(t, {
+    name: 'batch_search',
+    args,
+    message: '在项目里搜索 Folio',
+  });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'batch_search');
+  assert.equal(pending.channel, 'native_local');
+  assert.equal(pending.projectKey, project.projectKey);
+  assert.deepEqual(pending.params, args);
+  const result = {
+    status: 'ok',
+    text: '## Query 1 [text] Folio\nnotes/a.md:1:Hello Folio',
+    isError: false,
+    details: { queryCount: 1 },
+  };
+  assert.equal((await client.request({
+    ...project,
+    sessionId,
+    type: 'workspace_tool_response',
+    channel: 'native_local',
+    id: pending.id,
+    result,
+  })).success, true);
+  const ended = await client.event(sessionId, 'tool_execution_end');
+  assert.equal(ended.isError, false);
+  assert.equal(ended.result.content[0].text, result.text);
+  assert.deepEqual(ended.result.details, { queryCount: 1 });
+  assert.equal((await run).success, true);
+  assert.equal(requests[1].messages.at(-1).content, result.text);
+});

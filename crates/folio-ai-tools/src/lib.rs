@@ -1,0 +1,93 @@
+//! Headless Rust engine for Folio's native AI local tools.
+//!
+//! Designed to run inside Folio's Rust process (dispatched directly by `ai::rpc::Host`
+//! on background threads, independent of GPUI windows) as well as standalone benchmarks.
+
+pub mod index;
+pub mod search;
+pub mod shared;
+
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Debug, Clone)]
+pub struct ToolExecutionOutput {
+    pub text: String,
+    pub is_error: bool,
+    pub details: Option<Value>,
+}
+
+impl ToolExecutionOutput {
+    pub fn into_rpc_result(self) -> Value {
+        let mut obj = json!({
+            "status": "ok",
+            "text": self.text,
+            "isError": self.is_error,
+        });
+        if let Some(details) = self.details {
+            obj["details"] = details;
+        }
+        obj
+    }
+}
+
+pub fn cancelled_rpc_result() -> Value {
+    json!({
+        "status": "cancelled",
+        "error": {
+            "code": "cancelled",
+            "message": "操作已取消。"
+        }
+    })
+}
+
+pub fn error_rpc_result(code: &str, message: impl Into<String>, retryable: bool) -> Value {
+    json!({
+        "status": "error",
+        "error": {
+            "code": code,
+            "message": message.into(),
+            "retryable": retryable,
+        }
+    })
+}
+
+#[derive(Default)]
+pub struct NativeToolEngine {
+    pub index: index::ProjectIndexStore,
+}
+
+impl NativeToolEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn dispatch_local(
+        &self,
+        project_root: &Path,
+        operation: &str,
+        params: Value,
+        cancel: &AtomicBool,
+    ) -> Value {
+        if cancel.load(Ordering::Acquire) {
+            return cancelled_rpc_result();
+        }
+        match operation {
+            "batch_search" => match search::execute_batch_search(self, project_root, &params, cancel) {
+                Ok(output) => output.into_rpc_result(),
+                Err(search::SearchExecError::Cancelled) => cancelled_rpc_result(),
+                Err(search::SearchExecError::Fatal(message)) => {
+                    error_rpc_result("batch_search_error", message, false)
+                }
+            },
+            other => error_rpc_result(
+                "unknown_operation",
+                format!("Unsupported native_local operation: {other}"),
+                false,
+            ),
+        }
+    }
+}

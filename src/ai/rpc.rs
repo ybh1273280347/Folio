@@ -110,12 +110,121 @@ impl Route {
 pub struct Host {
     stdin: mpsc::Sender<Option<String>>,
     routes: Arc<Mutex<HashMap<String, Route>>>,
+    project_roots: Arc<Mutex<HashMap<String, PathBuf>>>,
+    _native_tools: Arc<folio_ai_tools::NativeToolEngine>,
+    native_cancels: Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>>,
     child: Arc<Mutex<Child>>,
     alive: Arc<AtomicBool>,
     exited: Mutex<mpsc::Receiver<()>>,
-    next: AtomicU64,
+    next: Arc<AtomicU64>,
     #[cfg(windows)]
     _job: ProcessJob,
+}
+
+fn is_native_tool_channel(channel: &str) -> bool {
+    matches!(channel, "native_local")
+}
+
+fn handle_native_tool_message(
+    value: Value,
+    project_roots: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    native_tools: &Arc<folio_ai_tools::NativeToolEngine>,
+    native_cancels: &Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>>,
+    stdin: &mpsc::Sender<Option<String>>,
+    next: &Arc<AtomicU64>,
+) {
+    let Ok(request) = WorkspaceToolRequest::from_host_message(value) else {
+        return;
+    };
+    let cancel_key = (
+        request.project_key.clone(),
+        request.session_id.clone(),
+        request.id.clone(),
+    );
+    if request.action == WorkspaceToolAction::Cancel {
+        if let Some(token) = native_cancels.lock().expect("native cancels lock").get(&cancel_key) {
+            token.store(true, Ordering::Release);
+        }
+        return;
+    }
+
+    let root = project_roots
+        .lock()
+        .expect("project roots lock")
+        .get(&request.project_key)
+        .cloned();
+    let Some(root) = root else {
+        // Untrusted or unregistered projectKey cannot access any directory.
+        let reply = json!({
+            "type": "workspace_tool_response",
+            "requestId": format!("native-{}", next.fetch_add(1, Ordering::Relaxed)),
+            "routeId": "__native_host__",
+            "cwd": "",
+            "projectKey": request.project_key,
+            "sessionId": request.session_id,
+            "channel": request.channel,
+            "id": request.id,
+            "result": folio_ai_tools::error_rpc_result(
+                "project_not_registered",
+                "项目上下文未注册，无法执行本地原生工具。",
+                false,
+            ),
+        });
+        let _ = stdin.send(Some(reply.to_string()));
+        return;
+    };
+
+    let operation = request
+        .arguments
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let params = request
+        .arguments
+        .get("params")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    native_cancels
+        .lock()
+        .expect("native cancels lock")
+        .insert(cancel_key.clone(), Arc::clone(&cancel));
+
+    let tools = Arc::clone(native_tools);
+    let cancels = Arc::clone(native_cancels);
+    let stdin_tx = stdin.clone();
+    let seq = Arc::clone(next);
+
+    std::thread::spawn(move || {
+        let result = match request.channel.as_str() {
+            "native_local" => tools.dispatch_local(&root, &operation, params, &cancel),
+            other => folio_ai_tools::error_rpc_result(
+                "unknown_channel",
+                format!("Unsupported native channel: {other}"),
+                false,
+            ),
+        };
+        cancels.lock().expect("native cancels lock").remove(&cancel_key);
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let reply = json!({
+            "type": "workspace_tool_response",
+            "requestId": format!("native-{}", seq.fetch_add(1, Ordering::Relaxed)),
+            "routeId": "__native_host__",
+            "cwd": root,
+            "projectKey": request.project_key,
+            "sessionId": request.session_id,
+            "channel": request.channel,
+            "id": request.id,
+            "result": result,
+        });
+        if let Ok(line) = serde_json::to_string(&reply) {
+            let _ = stdin_tx.send(Some(line));
+        }
+    });
 }
 
 pub fn project_key(cwd: &Path) -> String {
@@ -202,7 +311,18 @@ impl Host {
             }
         });
         let routes: Arc<Mutex<HashMap<String, Route>>> = Arc::default();
+        let project_roots: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::default();
+        let native_tools = Arc::new(folio_ai_tools::NativeToolEngine::new());
+        let native_cancels: Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>> =
+            Arc::default();
+        let next = Arc::new(AtomicU64::new(1));
+
         let dispatch = Arc::clone(&routes);
+        let native_roots = Arc::clone(&project_roots);
+        let native_engine = Arc::clone(&native_tools);
+        let native_cancel_map = Arc::clone(&native_cancels);
+        let native_stdin = tx.clone();
+        let native_next = Arc::clone(&next);
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
@@ -216,6 +336,19 @@ impl Host {
                     }
                 };
                 let kind = value["type"].as_str().unwrap_or("");
+                if matches!(kind, "workspace_tool_request" | "workspace_tool_cancel")
+                    && value["channel"].as_str().is_some_and(is_native_tool_channel)
+                {
+                    handle_native_tool_message(
+                        value,
+                        &native_roots,
+                        &native_engine,
+                        &native_cancel_map,
+                        &native_stdin,
+                        &native_next,
+                    );
+                    continue;
+                }
                 let routes = dispatch.lock().expect("routes lock");
                 let targets: Vec<_> = routes.iter().filter_map(|(id, route)| {
                     let addressed = if let Some(target) = value["routeId"].as_str() {
@@ -253,6 +386,9 @@ impl Host {
                     route.deliver(message.clone());
                 }
                 first.deliver(message);
+            }
+            for token in native_cancel_map.lock().expect("native cancels lock").values() {
+                token.store(true, Ordering::Release);
             }
         });
         let diagnostic_routes = Arc::clone(&routes);
@@ -296,10 +432,13 @@ impl Host {
         let host = Arc::new(Self {
             stdin: tx,
             routes,
+            project_roots,
+            _native_tools: native_tools,
+            native_cancels,
             child,
             alive,
             exited: Mutex::new(exited),
-            next: AtomicU64::new(1),
+            next,
             #[cfg(windows)]
             _job: job,
         });
@@ -365,9 +504,126 @@ mod tests {
         assert_eq!(cancel.action, WorkspaceToolAction::Cancel);
         assert_eq!(cancel.id, "compile-1");
     }
+
+    #[test]
+    fn native_tool_routing_isolates_projects_rejects_unregistered_and_cancels() {
+        use super::{canonical_project_key, handle_native_tool_message, is_native_tool_channel};
+        use std::{
+            collections::HashMap,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, AtomicU64, Ordering},
+                mpsc,
+            },
+            time::Duration,
+        };
+
+        assert!(is_native_tool_channel("native_local"));
+        assert!(!is_native_tool_channel("annotation"));
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        std::fs::write(dir_a.path().join("only_a.md"), "alpha_secret_a").unwrap();
+        std::fs::write(dir_b.path().join("only_b.md"), "beta_secret_b").unwrap();
+
+        let root_a = dunce::canonicalize(dir_a.path()).unwrap();
+        let root_b = dunce::canonicalize(dir_b.path()).unwrap();
+        let key_a = canonical_project_key(&root_a);
+        let key_b = canonical_project_key(&root_b);
+
+        let project_roots = Arc::new(Mutex::new(HashMap::from([
+            (key_a.clone(), root_a.clone()),
+            (key_b.clone(), root_b.clone()),
+        ])));
+        let native_tools = Arc::new(folio_ai_tools::NativeToolEngine::new());
+        let native_cancels: Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>> =
+            Arc::default();
+        let (tx, rx) = mpsc::channel::<Option<String>>();
+        let next = Arc::new(AtomicU64::new(1));
+
+        // 1. Background request for A after B is also registered still reads A and never sees B.
+        handle_native_tool_message(
+            json!({
+                "type": "workspace_tool_request",
+                "channel": "native_local",
+                "id": "req-a",
+                "projectKey": key_a,
+                "sessionId": "sess-a",
+                "operation": "batch_search",
+                "params": {
+                    "queries": [
+                        { "type": "text", "pattern": "alpha_secret_a", "outputMode": "files_with_matches" },
+                        { "type": "text", "pattern": "beta_secret_b", "outputMode": "files_with_matches" }
+                    ]
+                }
+            }),
+            &project_roots,
+            &native_tools,
+            &native_cancels,
+            &tx,
+            &next,
+        );
+        let line = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["type"], "workspace_tool_response");
+        assert_eq!(reply["channel"], "native_local");
+        assert_eq!(reply["id"], "req-a");
+        assert_eq!(reply["result"]["status"], "ok");
+        assert_eq!(reply["result"]["isError"], false);
+        let text = reply["result"]["text"].as_str().unwrap();
+        assert!(text.contains("only_a.md"), "expected only_a.md in {text}");
+        assert!(!text.contains("only_b.md"), "project B leaked into A: {text}");
+
+        // 2. Unregistered project key is rejected immediately.
+        handle_native_tool_message(
+            json!({
+                "type": "workspace_tool_request",
+                "channel": "native_local",
+                "id": "req-unknown",
+                "projectKey": "c:\\unregistered\\dir",
+                "sessionId": "sess-x",
+                "operation": "batch_search",
+                "params": { "queries": [{ "type": "glob", "pattern": "*" }] }
+            }),
+            &project_roots,
+            &native_tools,
+            &native_cancels,
+            &tx,
+            &next,
+        );
+        let line_err = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        let reply_err: serde_json::Value = serde_json::from_str(&line_err).unwrap();
+        assert_eq!(reply_err["result"]["status"], "error");
+        assert_eq!(reply_err["result"]["error"]["code"], "project_not_registered");
+
+        // 3. Cancel flips the matching active token without touching other requests.
+        let token = Arc::new(AtomicBool::new(false));
+        native_cancels.lock().unwrap().insert(
+            (key_a.clone(), "sess-a".into(), "req-cancel".into()),
+            Arc::clone(&token),
+        );
+        handle_native_tool_message(
+            json!({
+                "type": "workspace_tool_cancel",
+                "channel": "native_local",
+                "id": "req-cancel",
+                "projectKey": key_a,
+                "sessionId": "sess-a"
+            }),
+            &project_roots,
+            &native_tools,
+            &native_cancels,
+            &tx,
+            &next,
+        );
+        assert!(token.load(Ordering::Acquire));
+    }
 }
 impl Drop for Host {
     fn drop(&mut self) {
+        for token in self.native_cancels.lock().expect("native cancels lock").values() {
+            token.store(true, Ordering::Release);
+        }
         if !self.alive.load(Ordering::Acquire) {
             return;
         }
@@ -397,7 +653,12 @@ pub struct RpcClient {
 }
 impl RpcClient {
     pub fn connect(host: Arc<Host>, cwd: &Path, session: Option<String>, wake: async_channel::Sender<()>) -> Self {
-        let project = project_key(cwd);
+        let canonical = dunce::canonicalize(cwd).expect("workspace directory exists");
+        let project = canonical_project_key(&canonical);
+        host.project_roots
+            .lock()
+            .expect("project roots lock")
+            .insert(project.clone(), canonical);
         let route = uuid::Uuid::new_v4().to_string();
         let (sender, inbound) = mpsc::channel();
         host.routes.lock().expect("routes lock").insert(

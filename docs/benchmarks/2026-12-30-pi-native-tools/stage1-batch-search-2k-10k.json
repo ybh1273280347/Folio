@@ -1,0 +1,381 @@
+{
+  "timestamp": "2026-12-29T16:51:04.251Z",
+  "commit": "76d2c1be",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 3,
+  "modes": [
+    "node",
+    "rust",
+    "rpc"
+  ],
+  "only": [
+    "search"
+  ],
+  "scales": {
+    "2000": {
+      "fileCount": 2000,
+      "corpusCreateMs": 548.566,
+      "corpusReused": false,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 63.022,
+            "glob6MtimeColdBytes": 5776,
+            "glob6MtimeWarmMs": [
+              44.012,
+              39.393,
+              43.481
+            ],
+            "glob6MtimeWarmMedianMs": 43.481,
+            "externalMutationMs": 219.951,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                122.922,
+                123.448,
+                122.626
+              ],
+              "medianMs": 122.922,
+              "outputBytes": 1225,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                407.274,
+                445.41,
+                393.134
+              ],
+              "medianMs": 407.274,
+              "outputBytes": 6182,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                1329.536,
+                1436.629,
+                1489.918
+              ],
+              "medianMs": 1436.629,
+              "outputBytes": 15870,
+              "lineCount": 492,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                42.325,
+                30.701,
+                38.546
+              ],
+              "medianMs": 38.546,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 5.833,
+            "cancelObserved": true
+          }
+        },
+        "rust": {
+          "search": {
+            "cancelElapsedMs": 5.063,
+            "cancelObserved": true,
+            "externalMutationMs": 34.237,
+            "externalMutationVerified": true,
+            "fuzzyCjk": {
+              "isError": false,
+              "lineCount": 5,
+              "medianMs": 10.319,
+              "outputBytes": 105,
+              "samplesMs": [
+                10.319,
+                9.716,
+                11.158
+              ]
+            },
+            "glob6MtimeColdBytes": 5776,
+            "glob6MtimeColdMs": 29.915,
+            "glob6MtimeWarmMedianMs": 12.67,
+            "glob6MtimeWarmMs": [
+              13.957,
+              12.67,
+              11.69
+            ],
+            "incompleteIndexExactMatch": true,
+            "incompleteIndexFallbackMs": 15.588,
+            "text1": {
+              "isError": false,
+              "lineCount": 52,
+              "medianMs": 30.577,
+              "outputBytes": 1225,
+              "samplesMs": [
+                30.366,
+                30.577,
+                31.636
+              ]
+            },
+            "text20": {
+              "isError": false,
+              "lineCount": 490,
+              "medianMs": 45.391,
+              "outputBytes": 15761,
+              "samplesMs": [
+                45.391,
+                45.026,
+                49.923
+              ]
+            },
+            "text6": {
+              "isError": false,
+              "lineCount": 257,
+              "medianMs": 36.124,
+              "outputBytes": 6190,
+              "samplesMs": [
+                35.949,
+                38.749,
+                36.124
+              ]
+            }
+          }
+        },
+        "rpc": {
+          "search": {
+            "glob6MtimeColdMs": 22.297,
+            "glob6MtimeColdWireBytes": 7170,
+            "glob6MtimeWarmMs": [
+              13.263,
+              13.019,
+              12.466
+            ],
+            "glob6MtimeWarmMedianMs": 13.019,
+            "glob6MtimeWarmWireBytes": 7170,
+            "text1": {
+              "samplesMs": [
+                25.488,
+                25.191,
+                27.215
+              ],
+              "medianMs": 25.488,
+              "wireBytes": 2183,
+              "outputBytes": 1225
+            },
+            "text6": {
+              "samplesMs": [
+                32.183,
+                31.867,
+                30.929
+              ],
+              "medianMs": 31.867,
+              "wireBytes": 7780,
+              "outputBytes": 6190
+            },
+            "text20": {
+              "samplesMs": [
+                37.63,
+                40.99,
+                39.135
+              ],
+              "medianMs": 39.135,
+              "wireBytes": 18866,
+              "outputBytes": 15761
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                11.728,
+                10.442,
+                10.077
+              ],
+              "medianMs": 10.442,
+              "wireBytes": 1004,
+              "outputBytes": 105
+            }
+          }
+        }
+      }
+    },
+    "10000": {
+      "fileCount": 10000,
+      "corpusCreateMs": 3266.601,
+      "corpusReused": false,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 238.522,
+            "glob6MtimeColdBytes": 5782,
+            "glob6MtimeWarmMs": [
+              198.996,
+              214.673,
+              224.041
+            ],
+            "glob6MtimeWarmMedianMs": 214.673,
+            "externalMutationMs": 438.312,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                406.587,
+                423.976,
+                425.416
+              ],
+              "medianMs": 423.976,
+              "outputBytes": 1227,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                1511.191,
+                1455.971,
+                1356.871
+              ],
+              "medianMs": 1455.971,
+              "outputBytes": 6197,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                4683.196,
+                4397.485,
+                4818.343
+              ],
+              "medianMs": 4683.196,
+              "outputBytes": 15769,
+              "lineCount": 490,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                127.411,
+                112.483,
+                100.002
+              ],
+              "medianMs": 112.483,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 5.314,
+            "cancelObserved": true
+          }
+        },
+        "rust": {
+          "search": {
+            "cancelElapsedMs": 3.56,
+            "cancelObserved": true,
+            "externalMutationMs": 98.482,
+            "externalMutationVerified": true,
+            "fuzzyCjk": {
+              "isError": false,
+              "lineCount": 5,
+              "medianMs": 31.667,
+              "outputBytes": 105,
+              "samplesMs": [
+                32.863,
+                31.667,
+                29.671
+              ]
+            },
+            "glob6MtimeColdBytes": 5782,
+            "glob6MtimeColdMs": 37.216,
+            "glob6MtimeWarmMedianMs": 23.575,
+            "glob6MtimeWarmMs": [
+              24.053,
+              23.421,
+              23.575
+            ],
+            "incompleteIndexExactMatch": true,
+            "incompleteIndexFallbackMs": 39.804,
+            "text1": {
+              "isError": false,
+              "lineCount": 52,
+              "medianMs": 116.772,
+              "outputBytes": 1226,
+              "samplesMs": [
+                116.772,
+                143.902,
+                112.962
+              ]
+            },
+            "text20": {
+              "isError": false,
+              "lineCount": 490,
+              "medianMs": 139.095,
+              "outputBytes": 15773,
+              "samplesMs": [
+                144.828,
+                139.095,
+                138.807
+              ]
+            },
+            "text6": {
+              "isError": false,
+              "lineCount": 257,
+              "medianMs": 127.668,
+              "outputBytes": 6195,
+              "samplesMs": [
+                130.682,
+                121.916,
+                127.668
+              ]
+            }
+          }
+        },
+        "rpc": {
+          "search": {
+            "glob6MtimeColdMs": 82.974,
+            "glob6MtimeColdWireBytes": 7179,
+            "glob6MtimeWarmMs": [
+              53.308,
+              51.283,
+              47.791
+            ],
+            "glob6MtimeWarmMedianMs": 51.283,
+            "glob6MtimeWarmWireBytes": 7179,
+            "text1": {
+              "samplesMs": [
+                135.487,
+                147.336,
+                140.273
+              ],
+              "medianMs": 140.273,
+              "wireBytes": 2187,
+              "outputBytes": 1226
+            },
+            "text6": {
+              "samplesMs": [
+                145.882,
+                151.721,
+                137.144
+              ],
+              "medianMs": 145.882,
+              "wireBytes": 7788,
+              "outputBytes": 6195
+            },
+            "text20": {
+              "samplesMs": [
+                157.147,
+                151.595,
+                168.889
+              ],
+              "medianMs": 157.147,
+              "wireBytes": 18881,
+              "outputBytes": 15773
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                34.961,
+                31.287,
+                30.277
+              ],
+              "medianMs": 31.287,
+              "wireBytes": 1007,
+              "outputBytes": 105
+            }
+          }
+        }
+      }
+    }
+  }
+}

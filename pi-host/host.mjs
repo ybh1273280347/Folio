@@ -14,6 +14,7 @@ import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
+import { nativeLocalTools } from './tools/workspace/native-local-tools.mjs';
 import { deletesFiles } from './tools/local/command-policy.mjs';
 import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
@@ -104,6 +105,14 @@ const workspaceToolChannels = new Map([
     timeoutMessage: 'Folio 标签工具在 60 秒内没有响应。',
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['list', 'query'].includes(operation),
+  },
+  {
+    channel: 'native_local',
+    factory: nativeLocalTools,
+    timeoutMs: 60_000,
+    timeoutMessage: 'Folio 本地原生工具在 60 秒内没有响应。',
+    retryableForError: (operation, error) =>
+      error.code === 'workspace_tool_timeout' && ['batch_search', 'quick_outline', 'read_slices'].includes(operation),
   },
 ].map(({ channel, factory, ...bridgeOptions }) => [channel, {
   bridge: new WorkspaceToolBridge(send, channel, bridgeOptions),

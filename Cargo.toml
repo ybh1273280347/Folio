@@ -79,6 +79,7 @@ folio-graph = { path = "crates/folio-graph" }
 folio-properties = { path = "crates/folio-properties" }
 folio-svg = { path = "crates/folio-svg" }
 folio-ui = { path = "crates/folio-ui" }
+folio-ai-tools = { path = "crates/folio-ai-tools" }
 pdf-inspector = "1.27.0"
 image = "0.25.10"
 log = "0.4"

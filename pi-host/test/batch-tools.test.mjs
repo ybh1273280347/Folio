@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { batchTools } from '../tools/local/batch/index.mjs';
-import { validateReadonlyGitArgs } from '../tools/local/batch/search.mjs';
+import { nativeLocalTools } from '../tools/workspace/native-local-tools.mjs';
+import { WorkspaceToolBridge } from '../tools/workspace/bridge.mjs';
 
 async function makeTempProject(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-batch-tools-'));
@@ -21,9 +22,10 @@ function getTool(cwd, name) {
   return tool;
 }
 
-test('batchTools exposes the 4 batch tools without run_checks or apply_edits.verify', async t => {
+test('batchTools and nativeLocalTools expose the 4 batch tools without run_checks or apply_edits.verify', async t => {
   const cwd = await makeTempProject(t);
-  const tools = batchTools(cwd);
+  const nativeTools = nativeLocalTools(async () => ({ status: 'ok', text: '', isError: false }));
+  const tools = [...nativeTools, ...batchTools(cwd)];
   assert.deepEqual(
     tools.map(item => item.name),
     ['batch_search', 'quick_outline', 'read_slices', 'apply_edits'],
@@ -32,61 +34,41 @@ test('batchTools exposes the 4 batch tools without run_checks or apply_edits.ver
   assert.equal(editTool.parameters.properties.verify, undefined);
 });
 
-test('batch_search handles text, regex, glob (mtime), fuzzy CJK paths, and read-only git', async t => {
-  const cwd = await makeTempProject(t);
-  await fs.mkdir(path.join(cwd, 'notes'), { recursive: true });
-  await fs.mkdir(path.join(cwd, 'paper'), { recursive: true });
-  await fs.writeFile(path.join(cwd, 'notes', '数据结构笔记.md'), '# 树\n红黑树插入复杂度 O(log n)\n', 'utf8');
-  await fs.writeFile(path.join(cwd, 'paper', 'main.tex'), '\\section{Intro}\nHello Folio Batch\n', 'utf8');
+test('native batch_search forwards requests, results, and cancellations over WorkspaceToolBridge', async () => {
+  const sent = [];
+  const bridge = new WorkspaceToolBridge(msg => sent.push(msg), 'native_local', { timeoutMs: 5000 });
+  const owner = { projectKey: 'c:\\project', sessionId: 'session-1' };
+  const [searchTool] = nativeLocalTools((op, params, signal) => bridge.request(owner, op, params, signal));
 
-  // Set older mtime on notes file so main.tex sorts first for mtime.
-  const oldTime = new Date(Date.now() - 60_000);
-  await fs.utimes(path.join(cwd, 'notes', '数据结构笔记.md'), oldTime, oldTime);
+  const queryParams = { queries: [{ type: 'text', pattern: '红黑树', fileType: 'md' }] };
+  const pending = searchTool.execute('call-1', queryParams);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'workspace_tool_request');
+  assert.equal(sent[0].channel, 'native_local');
+  assert.equal(sent[0].operation, 'batch_search');
+  assert.deepEqual(sent[0].params, queryParams);
 
-  execFileSync('git', ['init', '-q'], { cwd });
-  const tool = getTool(cwd, 'batch_search');
-  const res = await tool.execute('call-1', {
-    queries: [
-      { type: 'text', pattern: '红黑树', fileType: 'md' },
-      { type: 'regex', pattern: 'Hello\\s+Folio', outputMode: 'files_with_matches' },
-      { type: 'glob', pattern: '**/*', sortBy: 'mtime' },
-      { type: 'fuzzy', pattern: '结构 笔记' },
-      { type: 'git', pattern: 'status --short' },
-    ],
+  bridge.respond({
+    ...owner,
+    id: sent[0].id,
+    result: { status: 'ok', text: '## Query 1 [text] 红黑树\nnotes/tree.md:1:红黑树', isError: false, details: { queryCount: 1 } },
   });
+  const res = await pending;
   assert.equal(res.isError, false);
-  const text = res.content[0].text;
-  assert.match(text, /Query 1 \[text\][\s\S]*数据结构笔记\.md/);
-  assert.match(text, /Query 2 \[regex\][\s\S]*paper\/main\.tex/);
-  assert.match(text, /Query 3 \[glob\][\s\S]*paper\/main\.tex[\s\S]*notes\/数据结构笔记\.md/);
-  assert.match(text, /Query 4 \[fuzzy\][\s\S]*notes\/数据结构笔记\.md/);
-  assert.match(text, /Query 5 \[git\][\s\S]*paper\//);
-});
+  assert.match(res.content[0].text, /notes\/tree\.md:1:红黑树/);
+  assert.deepEqual(res.details, { queryCount: 1 });
 
-test('batch_search blocks mutating git subcommands, shell operators, and path escapes', async t => {
-  assert.throws(() => validateReadonlyGitArgs('commit -m nope'), /not allowed/);
-  assert.throws(() => validateReadonlyGitArgs('clean -fd'), /not allowed/);
-  assert.throws(() => validateReadonlyGitArgs('branch new-branch'), /--list/);
-  assert.throws(() => validateReadonlyGitArgs('status && rm -rf .'), /Shell operator/);
-  assert.throws(() => validateReadonlyGitArgs('diff --ext-diff'), /not allowed/);
-  assert.throws(() => validateReadonlyGitArgs('diff --out=report.txt'), /not allowed/);
-
-  const cwd = await makeTempProject(t);
-  const tool = getTool(cwd, 'batch_search');
-  const res = await tool.execute('call-escape', {
-    queries: [{ type: 'text', pattern: 'abc', path: '..' }],
-  });
-  assert.match(res.content[0].text, /escapes the current Folio project root/i);
-  assert.equal(res.isError, true);
-});
-
-test('search output preserves literal backslashes for subsequent exact edits', async t => {
-  const cwd = await makeTempProject(t);
-  await fs.writeFile(path.join(cwd, 'paper.tex'), '\\section{Folio}');
-  const res = await getTool(cwd, 'batch_search').execute('tex', {
-    queries: [{ type: 'text', pattern: 'Folio', path: 'paper.tex' }],
-  });
-  assert.match(res.content[0].text, /paper\.tex:1:\\section\{Folio\}/);
+  // Cancellation propagates workspace_tool_cancel on native_local.
+  const abort = new AbortController();
+  const cancelling = searchTool.execute('call-2', queryParams, abort.signal);
+  const reqId = sent[1].id;
+  abort.abort();
+  const cancelRes = await cancelling;
+  assert.equal(cancelRes.isError, true);
+  assert.deepEqual(cancelRes.details, { cancelled: true });
+  assert.equal(sent[2].type, 'workspace_tool_cancel');
+  assert.equal(sent[2].channel, 'native_local');
+  assert.equal(sent[2].id, reqId);
 });
 
 test('quick_outline and read_slices extract Markdown, LaTeX, Rust, and exact line ranges', async t => {

@@ -153,19 +153,22 @@ try {
     toolStream = true;
     const run = await command({ type: 'prompt', sessionId: ready.data.sessionId, message: 'write' });
     if (!run.success || fs.readFileSync(path.join(cwd, 'result.txt'), 'utf8') !== payload) throw new Error(run.error ?? 'write mismatch');
-    const { executeBatchSearch } = await import(new URL('./tools/local/batch/search.mjs', pathToFileURL(host)));
+    const searchModulePath = fileURLToPath(new URL('./tools/local/batch/search.mjs', pathToFileURL(host)));
     for (let i = 0; i < 40; i++) {
       const dir = path.join(cwd, 'folder-' + i);
       fs.mkdirSync(dir);
       for (let j = 0; j < 50; j++) fs.writeFileSync(path.join(dir, j + '.md'), 'abc');
     }
-    metrics.searchMs = [];
-    const queries = Array.from({ length: 6 }, (_, i) => ({ type: 'glob', pattern: `**/*${i}.md`, sortBy: 'mtime' }));
-    for (let i = 0; i < 3; i++) {
-      const t = performance.now();
-      const result = await executeBatchSearch(cwd, { queries });
-      metrics.searchMs.push(performance.now() - t);
-      if (result.isError || !result.text.includes('.md')) throw new Error(result.text);
+    if (fs.existsSync(searchModulePath)) {
+      const { executeBatchSearch } = await import(pathToFileURL(searchModulePath));
+      metrics.searchMs = [];
+      const queries = Array.from({ length: 6 }, (_, i) => ({ type: 'glob', pattern: `**/*${i}.md`, sortBy: 'mtime' }));
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now();
+        const result = await executeBatchSearch(cwd, { queries });
+        metrics.searchMs.push(performance.now() - t);
+        if (result.isError || !result.text.includes('.md')) throw new Error(result.text);
+      }
     }
     const { executeApplyEdits } = await import(new URL('./tools/local/batch/edit.mjs', pathToFileURL(host)));
     metrics.editMs = [];
