@@ -78,12 +78,6 @@ impl Render for Workspace {
             .map(|project| project.main_file.clone())
             .filter(|path| !path.is_empty())
             .unwrap_or_else(|| crate::i18n::workspace::SELECT_MAIN_FILE.get().into());
-        let main_files: Vec<_> = self
-            .tree.files()
-            .iter()
-            .filter(|file| files::is_tex(Path::new(&file.path)))
-            .map(|file| file.path.clone())
-            .collect();
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
             self.finish_sidebar_drag(cx);
         }
@@ -700,7 +694,7 @@ impl Render for Workspace {
                                 .accessibility_label(
                                     crate::i18n::workspace::TOOLTIP_BUILD_SETTINGS.get(),
                                 )
-                                .folio_dropdown_menu(move |menu, _, _| {
+                                .folio_dropdown_menu(move |menu, _, cx| {
                                     let menu =
                                         [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex]
                                             .into_iter()
@@ -721,13 +715,20 @@ impl Render for Workspace {
                                                     )
                                                 },
                                             );
-                                    let menu = main_files.iter().fold(
+                                    let main_files: Vec<String> = main_app
+                                        .read(cx)
+                                        .tree
+                                        .files()
+                                        .iter()
+                                        .filter(|file| files::is_tex(Path::new(&file.path)))
+                                        .map(|file| file.path.clone())
+                                        .collect();
+                                    let menu = main_files.into_iter().fold(
                                         menu.separator().label(
                                             crate::i18n::workspace::LABEL_MAIN_FILE.get(),
                                         ),
                                         |menu, file| {
                                             let app = main_app.clone();
-                                            let file = file.clone();
                                             menu.item(
                                                 FolioMenuItem::new(file.clone())
                                                     .checked(file == main_label)

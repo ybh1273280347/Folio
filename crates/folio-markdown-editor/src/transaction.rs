@@ -66,10 +66,25 @@ impl Transaction {
         self.steps.is_empty()
     }
 
-    /// Re-apply recorded steps (redo) or their inverses (undo).
+    /// Re-apply recorded steps (redo).
     pub(crate) fn replay(steps: &[Step], doc: &mut EditorDocument) -> Result<(), StepError> {
+        Self::replay_iter(steps.iter(), doc)
+    }
+
+    /// Re-apply inverse steps stored in forward-application order (undo).
+    pub(crate) fn replay_rev(steps: &[Step], doc: &mut EditorDocument) -> Result<(), StepError> {
+        Self::replay_iter(steps.iter().rev(), doc)
+    }
+
+    fn replay_iter<'a>(
+        steps: impl IntoIterator<Item = &'a Step>,
+        doc: &mut EditorDocument,
+    ) -> Result<(), StepError> {
         for step in steps {
             step.apply(doc)?;
+        }
+        if doc.footnotes_dirty {
+            doc.footnote_numbers.borrow_mut().take();
         }
         doc.footnotes_dirty = false;
         doc.revision += 1;

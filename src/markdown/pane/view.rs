@@ -209,15 +209,59 @@ impl Render for MarkdownPane {
             if !self.source && !self.questions.is_empty() {
                 let editor = self.visual_editor.read(cx);
                 let revision = editor.model().revision();
-                if self.question_ranges.as_ref().is_none_or(|(rev, _)| *rev != revision) {
-                    let ranges = self.questions.iter().enumerate().filter_map(|(index, q)| {
-                        let crate::ai::QuestionSource::Markdown { path, occurrence } = &q.source else { return None };
-                        if path != &self.path { return None; }
-                        Some((index, editor.model().quote_selection(&q.text, *occurrence, false)?))
-                    }).collect();
-                    self.question_ranges = Some((revision, ranges));
+                let structure_revision = editor.structure_revision();
+                let needs_question_refresh = match &self.question_ranges {
+                    Some((cached_rev, cached_struct, _, _))
+                        if *cached_rev == revision && *cached_struct == structure_revision =>
+                    {
+                        false
+                    }
+                    Some((cached_rev, cached_struct, false, ranges))
+                        if *cached_struct == structure_revision =>
+                    {
+                        editor
+                            .edited_leaves_since(*cached_rev)
+                            .is_none_or(|mut edited| {
+                                edited.any(|id| {
+                                    ranges.iter().any(|(_, sel)| match sel {
+                                        BlockSelection::Text { anchor, head } => {
+                                            anchor.block == id
+                                                || head.block == id
+                                                || anchor.block != head.block
+                                        }
+                                        _ => true,
+                                    })
+                                })
+                            })
+                    }
+                    _ => true,
+                };
+                if needs_question_refresh {
+                    let mut matching_total = 0usize;
+                    let ranges: Vec<_> = self
+                        .questions
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, q)| {
+                            let crate::ai::QuestionSource::Markdown { path, occurrence } =
+                                &q.source
+                            else {
+                                return None;
+                            };
+                            if path != &self.path {
+                                return None;
+                            }
+                            matching_total += 1;
+                            Some((index, editor.model().quote_selection(&q.text, *occurrence, false)?))
+                        })
+                        .collect();
+                    let has_unresolved = ranges.len() < matching_total;
+                    self.question_ranges =
+                        Some((revision, structure_revision, has_unresolved, ranges));
+                } else if let Some((cached_rev, _, _, _)) = &mut self.question_ranges {
+                    *cached_rev = revision;
                 }
-                for (index, selection) in &self.question_ranges.as_ref().unwrap().1 {
+                for (index, selection) in &self.question_ranges.as_ref().unwrap().3 {
                     let index = *index;
                     let rects = editor.text_range_window_rects(selection);
                     for rect in &rects {
@@ -244,10 +288,13 @@ impl Render for MarkdownPane {
                     let revision = editor.model().revision();
                     let structure_revision = editor.structure_revision();
                     let needs_canvas_refresh = match &self.canvas_highlight_ends {
-                        Some((cached_rev, cached_struct, ends)) if *cached_rev == revision && *cached_struct == structure_revision => false,
-                        Some((cached_rev, cached_struct, ends))
-                            if *cached_struct == structure_revision
-                                && ends.len() == self.canvas_backlinks.len() =>
+                        Some((cached_rev, cached_struct, _, _))
+                            if *cached_rev == revision && *cached_struct == structure_revision =>
+                        {
+                            false
+                        }
+                        Some((cached_rev, cached_struct, false, ends))
+                            if *cached_struct == structure_revision =>
                         {
                             // Reuse cached backlink positions unless an edited leaf holds one of them.
                             editor
@@ -259,10 +306,15 @@ impl Render for MarkdownPane {
                         _ => true,
                     };
                     if needs_canvas_refresh {
-                        let ends = self.canvas_backlinks.iter().enumerate()
+                        let mut quote_links = 0usize;
+                        let ends: Vec<_> = self
+                            .canvas_backlinks
+                            .iter()
+                            .enumerate()
                             .filter_map(|(index, link)| {
                                 let (occurrence, quote) =
                                     link.anchor_ref.strip_prefix("md_quote_at:")?.split_once(':')?;
+                                quote_links += 1;
                                 let selection = editor.model().quote_selection(
                                     quote, occurrence.parse().ok()?, false,
                                 )?;
@@ -272,12 +324,14 @@ impl Render for MarkdownPane {
                                 Some((head, index))
                             })
                             .collect();
-                        self.canvas_highlight_ends = Some((revision, structure_revision, ends));
-                    } else if let Some((cached_rev, _, _)) = &mut self.canvas_highlight_ends {
+                        let has_unresolved = ends.len() < quote_links;
+                        self.canvas_highlight_ends =
+                            Some((revision, structure_revision, has_unresolved, ends));
+                    } else if let Some((cached_rev, _, _, _)) = &mut self.canvas_highlight_ends {
                         *cached_rev = revision;
                     }
                     let mut canvas_badges = std::collections::HashMap::new();
-                    if let Some((_, _, ends)) = &self.canvas_highlight_ends {
+                    if let Some((_, _, _, ends)) = &self.canvas_highlight_ends {
                         for &(end, index) in ends {
                             if let Some(bounds) = editor.highlighted_end_bounds(end) {
                                 // The first backlink follows the index's stable canvas/node order.

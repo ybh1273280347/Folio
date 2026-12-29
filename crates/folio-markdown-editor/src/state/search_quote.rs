@@ -160,10 +160,16 @@ impl BlockEditorState {
 impl BlockEditorModel {
     /// Return a saved quote's document-order key using the same anchor as navigation.
     pub fn quote_order_key(&self, quote: &str, occurrence: usize) -> Option<(u32, usize)> {
+        let (_, rank, offset) = self.quote_order_block(quote, occurrence)?;
+        Some((rank, offset))
+    }
+
+    /// Return `(anchor_block, rank, offset)` for incremental annotation-order caching.
+    pub fn quote_order_block(&self, quote: &str, occurrence: usize) -> Option<(BlockId, u32, usize)> {
         let BlockSelection::Text { anchor, .. } = self.quote_selection(quote, occurrence, true)? else {
             unreachable!("quote selection always returns a text range");
         };
-        Some((self.doc.order.rank(anchor.block)?, anchor.offset))
+        Some((anchor.block, self.doc.order.rank(anchor.block)?, anchor.offset))
     }
 
     /// Match the same saved range that deletion will edit, even when the
@@ -465,43 +471,87 @@ impl BlockEditorState {
                 .filter(|(start, end)| start < end)
                 .collect();
         }
+        if query.is_empty() {
+            return Vec::new();
+        }
         let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let query_chars: Vec<char> = if options.case_sensitive {
-            Vec::new()
-        } else {
-            query.chars().flat_map(char::to_lowercase).collect()
-        };
+        if options.case_sensitive {
+            let mut matches = Vec::new();
+            let mut cursor = 0usize;
+            while let Some(rel) = text[cursor..].find(query) {
+                let start = cursor + rel;
+                let end = start + query.len();
+                if options.whole_word {
+                    let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                    let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                    if prev_word || next_word {
+                        cursor = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                        continue;
+                    }
+                }
+                matches.push((start, end));
+                cursor = end;
+            }
+            return matches;
+        }
+        if query.is_ascii() {
+            let qbytes = query.as_bytes();
+            let qlen = qbytes.len();
+            let tbytes = text.as_bytes();
+            let first_lo = qbytes[0].to_ascii_lowercase();
+            let first_hi = qbytes[0].to_ascii_uppercase();
+            let mut matches = Vec::new();
+            let mut i = 0usize;
+            while i + qlen <= tbytes.len() {
+                let b = tbytes[i];
+                if (b == first_lo || b == first_hi)
+                    && tbytes[i..i + qlen].eq_ignore_ascii_case(qbytes)
+                {
+                    let start = i;
+                    let end = i + qlen;
+                    if options.whole_word {
+                        let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                        let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                        if prev_word || next_word {
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    matches.push((start, end));
+                    i = end;
+                    continue;
+                }
+                i += 1;
+            }
+            return matches;
+        }
+        let query_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
         let mut matches = Vec::new();
         let mut previous_end = 0usize;
         for (start, _) in text.char_indices() {
             if start < previous_end {
                 continue;
             }
-            let matched_end = if options.case_sensitive {
-                text[start..].starts_with(query).then_some(start + query.len())
-            } else {
-                let mut qi = 0usize;
-                let mut end = start;
-                let mut matched = true;
-                for (offset, ch) in text[start..].char_indices() {
-                    for lc in ch.to_lowercase() {
-                        if qi < query_chars.len() && lc == query_chars[qi] {
-                            qi += 1;
-                        } else {
-                            matched = false;
-                            break;
-                        }
-                    }
-                    end = start + offset + ch.len_utf8();
-                    if !matched || qi == query_chars.len() {
+            let mut qi = 0usize;
+            let mut end = start;
+            let mut matched = true;
+            for (offset, ch) in text[start..].char_indices() {
+                for lc in ch.to_lowercase() {
+                    if qi < query_chars.len() && lc == query_chars[qi] {
+                        qi += 1;
+                    } else {
+                        matched = false;
                         break;
                     }
                 }
-                (matched && qi == query_chars.len()).then_some(end)
-            };
-            let Some(end) = matched_end else {
+                end = start + offset + ch.len_utf8();
+                if !matched || qi == query_chars.len() {
+                    break;
+                }
+            }
+            if !(matched && qi == query_chars.len()) {
                 continue;
-            };
+            }
             if options.whole_word {
                 let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
                 let next_word = text[end..].chars().next().is_some_and(is_word_char);
@@ -759,28 +809,11 @@ impl BlockEditorState {
                 (block, start, end, resolved)
             })
             .collect();
-        // Reverse order keeps earlier byte offsets valid within each leaf block.
+        // Apply all single-line matches in one batched transaction so SourceDocument
+        // commits once and undo history stays O(M).
         self.edit(
             EditOrigin::Api,
-            |model| {
-                model.history.begin_transaction();
-                let mut result: Result<(), CommandError> = Ok(());
-                for (block, start, end, resolved) in edits.into_iter().rev() {
-                    if let Err(err) = model
-                        .set_selection(BlockSelection::Text {
-                            anchor: BlockPosition::new(block, start),
-                            head: BlockPosition::new(block, end),
-                        })
-                        .map_err(CommandError::from)
-                        .and_then(|_| model.insert_text(&resolved, EditOrigin::Api))
-                    {
-                        result = Err(err);
-                        break;
-                    }
-                }
-                model.history.commit_transaction();
-                result
-            },
+            |model| model.replace_text_ranges(edits, EditOrigin::Api),
             cx,
         );
         (count, false)

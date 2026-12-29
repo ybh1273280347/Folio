@@ -20,6 +20,7 @@ use std::collections::HashMap;
 pub(super) struct TagPanel {
     snapshot: Snapshot,
     filter: Vec<String>,
+    revision: u64,
     input: Entity<InputState>,
     rename_input: Entity<InputState>,
     open: bool,
@@ -67,8 +68,16 @@ impl TagPanel {
         &self.snapshot
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn is_filtered(&self) -> bool {
         !self.filter.is_empty()
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.open
     }
 
     pub(super) fn matches(&self, path: &str) -> bool {
@@ -106,6 +115,7 @@ impl TagPanel {
         Self {
             snapshot: Snapshot::default(),
             filter: Vec::new(),
+            revision: 0,
             input,
             rename_input,
             open: false,
@@ -136,6 +146,7 @@ impl TagPanel {
         self.scan = None;
         self.snapshot = Snapshot::default();
         self.filter.clear();
+        self.revision += 1;
         self.open = false;
         self.mode = Mode::Browse;
         self.editor_open = false;

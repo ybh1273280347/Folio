@@ -348,7 +348,9 @@ impl SourceDocument {
             }
             return;
         }
-        let mut changed = Vec::new();
+        let mut changed: Vec<BlockId> = Vec::new();
+        let mut changed_index: FastMap<BlockId, usize> = FastMap::default();
+        let mut unit_steps: Vec<Vec<&Step>> = Vec::new();
         let mut reorder = false;
         for step in &tx.steps {
             let id = match step {
@@ -368,20 +370,54 @@ impl SourceDocument {
             };
             if let Some(unit) = Self::unit(doc, id)
                 && self.id_to_chunk.contains(unit)
-                && !changed.contains(&unit)
             {
-                changed.push(unit);
+                let slot = *changed_index.entry(unit).or_insert_with(|| {
+                    let ix = changed.len();
+                    changed.push(unit);
+                    unit_steps.push(Vec::new());
+                    ix
+                });
+                unit_steps[slot].push(step);
+            }
+        }
+        let mut unit_inverse: Vec<Vec<&Step>> = Vec::new();
+        if changed.len() > 1 {
+            unit_inverse.resize_with(changed.len(), Vec::new);
+            for step in &tx.inverse {
+                let id = match step {
+                    Step::ReplaceText { block, .. }
+                    | Step::ReplacePlain { block, .. }
+                    | Step::SetKind { block, .. }
+                    | Step::SetStyle { block, .. } => *block,
+                    Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => *parent,
+                };
+                if let Some(unit) = Self::unit(doc, id)
+                    && let Some(&slot) = changed_index.get(&unit)
+                {
+                    unit_inverse[slot].push(step);
+                }
             }
         }
         let mut fragments = super::source_structure::plan(self, doc, tx);
-        for id in changed {
+        let multi_unit = changed.len() > 1;
+        for (slot, id) in changed.into_iter().enumerate() {
             let range = self.range(id);
             if let Some(value) = fragments.remove(&id) {
                 self.replace(id, range, &value);
                 continue;
             }
             let original = self.text.byte_slice(range.clone()).to_string();
-            let (edit, value) = super::source_edit::plan(doc, tx, id, &original);
+            let (edit, value) = if multi_unit {
+                super::source_edit::plan_unit(
+                    doc,
+                    &unit_steps[slot],
+                    &unit_inverse[slot],
+                    id,
+                    &original,
+                )
+            } else {
+                super::source_edit::plan(doc, tx, id, &original)
+            };
             if let Some((block, at, inserted)) = literal
                 && edit.is_empty()
                 && value == inserted

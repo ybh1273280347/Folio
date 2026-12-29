@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use super::{
     id::{BlockId, FastMap},
@@ -92,6 +92,10 @@ pub(crate) struct EditorDocument {
     /// Set by steps that touch footnote references or footnote sections so
     /// `normalize_footnote_numbers` stays O(1) for ordinary prose edits.
     pub(crate) footnotes_dirty: bool,
+    /// Cached lowercase footnote identifier -> 1-based display number.
+    /// Populated by `normalize_footnote_numbers` or lazily on first lookup and
+    /// cleared whenever a footnote step mutates the document.
+    pub(crate) footnote_numbers: RefCell<Option<HashMap<String, usize>>>,
     /// O(1) count of caret-bearing leaves currently attached in `blocks`.
     pub(crate) leaf_count: usize,
     /// Per-block content revision, bumped for a block and all its ancestors
@@ -155,6 +159,7 @@ impl EditorDocument {
             unreferenced_footnotes: Vec::new(),
             has_footnotes: false,
             footnotes_dirty: false,
+            footnote_numbers: RefCell::new(None),
             leaf_count: 1,
             block_revisions: FastMap::default(),
             edit_counter: 0,
@@ -788,7 +793,13 @@ impl EditorDocument {
                     if !entry.kind.is_container() {
                         return Err(format!("{:?} has children", entry.kind));
                     }
-                    if children.is_empty() && entry.kind != BlockKindData::Root {
+                    // A row may be entirely covered by cells starting above it.
+                    if children.is_empty()
+                        && !matches!(
+                            entry.kind,
+                            BlockKindData::Root | BlockKindData::HtmlTableRow(_)
+                        )
+                    {
                         return Err(format!("empty container {:?}", entry.kind));
                     }
                     if matches!(entry.kind, BlockKindData::Fold { .. })

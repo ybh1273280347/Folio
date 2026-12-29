@@ -4,7 +4,7 @@
 pub mod agent;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -28,9 +28,22 @@ pub struct Snapshot {
     pub tags: Vec<Tag>,
     pub assigned: BTreeMap<String, Vec<String>>,
     pub missing: Vec<(String, String)>,
+    tag_index: HashMap<String, usize>,
+    tag_counts: HashMap<String, usize>,
 }
 
 impl Snapshot {
+    pub fn tag_by_id(&self, id: &str) -> Option<&Tag> {
+        if let Some(&idx) = self.tag_index.get(id) {
+            return self.tags.get(idx);
+        }
+        self.tags.iter().find(|tag| tag.id == id)
+    }
+
+    pub fn count_for(&self, id: &str) -> usize {
+        self.tag_counts.get(id).copied().unwrap_or(0)
+    }
+
     pub fn has(&self, path: &str, tag: &str) -> bool {
         self.assigned
             .get(path)
@@ -38,7 +51,28 @@ impl Snapshot {
     }
 
     pub fn has_all(&self, path: &str, tags: &[String]) -> bool {
-        tags.iter().all(|tag| self.has(path, tag))
+        if tags.is_empty() {
+            return true;
+        }
+        let Some(ids) = self.assigned.get(path) else {
+            return false;
+        };
+        tags.iter().all(|tag| ids.iter().any(|id| id == tag))
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.tag_index.clear();
+        self.tag_index.reserve(self.tags.len());
+        for (idx, tag) in self.tags.iter().enumerate() {
+            self.tag_index.insert(tag.id.clone(), idx);
+        }
+        self.tag_counts.clear();
+        self.tag_counts.reserve(self.tags.len());
+        for ids in self.assigned.values() {
+            for id in ids {
+                *self.tag_counts.entry(id.clone()).or_insert(0) += 1;
+            }
+        }
     }
 }
 
@@ -733,6 +767,7 @@ fn snapshot(db: &Connection) -> Result<Snapshot> {
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    result.rebuild_indexes();
     Ok(result)
 }
 

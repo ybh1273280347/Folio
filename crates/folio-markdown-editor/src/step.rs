@@ -207,6 +207,7 @@ impl Step {
                 if insert_has_fn || inline_has_footnote_ref(&removed) {
                     doc.has_footnotes = true;
                     doc.footnotes_dirty = true;
+                    doc.footnote_numbers.borrow_mut().take();
                 }
                 let inverse = Step::ReplaceText {
                     block: *block,
@@ -241,6 +242,7 @@ impl Step {
                 if touches_fn {
                     doc.has_footnotes = true;
                     doc.footnotes_dirty = true;
+                    doc.footnote_numbers.borrow_mut().take();
                 }
                 let inverse = Step::RemoveBlocks {
                     parent: *parent,
@@ -266,6 +268,7 @@ impl Step {
                     || removed.iter().any(detached_has_footnote)
                 {
                     doc.footnotes_dirty = true;
+                    doc.footnote_numbers.borrow_mut().take();
                 }
                 let mut ids = Vec::new();
                 for block in &removed {
@@ -326,6 +329,7 @@ impl Step {
                 ) {
                     doc.has_footnotes = true;
                     doc.footnotes_dirty = true;
+                    doc.footnote_numbers.borrow_mut().take();
                 }
                 doc.mark_kind_changed(*block);
                 Ok((

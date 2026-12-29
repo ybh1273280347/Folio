@@ -268,3 +268,86 @@ fn block_colors_round_trip_preserve_source_and_undo() {
     assert_eq!(editor.block_style(para_id), para_style);
     assert!(editor.source_snapshot().text().contains("<!-- folio:bg=yellow -->"));
 }
+
+#[test]
+fn footnote_number_cache_stays_consistent_across_edits_and_undo_redo() {
+    let source = "Alpha [^b] then [^a].\n\n[^a]: First def\n[^b]: Second def\n";
+    let mut editor = open(source);
+    assert_eq!(editor.footnote_number("b"), Some(1));
+    assert_eq!(editor.footnote_number("a"), Some(2));
+    assert_eq!(editor.footnote_number("missing"), None);
+
+    // Insert a new footnote reference before [^b] via typing + input rule.
+    let first_leaf = editor.document().leaves().next().unwrap().id();
+    editor
+        .set_selection(BlockSelection::caret(BlockPosition::new(first_leaf, 0)))
+        .unwrap();
+    editor.insert_text("[^c] ", EditOrigin::Typing).unwrap();
+    editor
+        .set_selection(BlockSelection::caret(BlockPosition::new(first_leaf, 4)))
+        .unwrap();
+    assert!(
+        editor
+            .apply_footnote_rules_in_blocks(&[first_leaf], EditOrigin::InputRule("footnote"))
+            .unwrap()
+    );
+    assert_eq!(editor.footnote_number("c"), Some(1));
+    assert_eq!(editor.footnote_number("b"), Some(2));
+    assert_eq!(editor.footnote_number("a"), Some(3));
+
+    // Undo and redo must invalidate and refresh the cached numbers cleanly.
+    assert!(editor.undo());
+    assert_eq!(editor.footnote_number("c"), None);
+    assert_eq!(editor.footnote_number("b"), Some(1));
+    assert_eq!(editor.footnote_number("a"), Some(2));
+    assert!(editor.redo());
+    assert_eq!(editor.footnote_number("c"), Some(1));
+    assert_eq!(editor.footnote_number("b"), Some(2));
+    assert_eq!(editor.footnote_number("a"), Some(3));
+}
+
+#[test]
+fn plain_prefix_and_suffix_edits_preserve_untouched_underscore_emphasis() {
+    let source = "prefix target and __keep__ then suffix target.\n";
+    let mut editor = open(source);
+    let leaf = editor.document().leaves().next().unwrap().id();
+    // Edit prefix before __keep__
+    editor
+        .set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(leaf, 7),
+            head: BlockPosition::new(leaf, 13),
+        })
+        .unwrap();
+    editor.insert_text("REPL1", EditOrigin::Api).unwrap();
+    assert_eq!(
+        editor.source(),
+        "prefix REPL1 and __keep__ then suffix target.\n"
+    );
+    // Edit suffix after __keep__
+    let text = editor.document().block(leaf).unwrap().text().unwrap().to_owned();
+    let suffix_pos = text.rfind("target").unwrap();
+    editor
+        .set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(leaf, suffix_pos),
+            head: BlockPosition::new(leaf, suffix_pos + 6),
+        })
+        .unwrap();
+    editor.insert_text("REPL2", EditOrigin::Api).unwrap();
+    assert_eq!(
+        editor.source(),
+        "prefix REPL1 and __keep__ then suffix REPL2.\n"
+    );
+    assert!(editor.undo());
+    assert_eq!(
+        editor.source(),
+        "prefix REPL1 and __keep__ then suffix target.\n"
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.source(), source);
+    assert!(editor.redo());
+    assert!(editor.redo());
+    assert_eq!(
+        editor.source(),
+        "prefix REPL1 and __keep__ then suffix REPL2.\n"
+    );
+}

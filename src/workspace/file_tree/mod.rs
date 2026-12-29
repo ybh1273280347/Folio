@@ -98,12 +98,34 @@ pub(super) struct TreeClipboard {
     pub(super) os_fingerprint: Option<u64>,
 }
 
+pub(super) struct CachedTreeEntry {
+    pub(super) path: String,
+    pub(super) folder: bool,
+    pub(super) file_index: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SortedTreeCacheKey {
+    pub(super) is_directory: bool,
+    pub(super) project_id: Option<String>,
+    pub(super) listing_revision: u64,
+    pub(super) loose_files: Option<BTreeSet<String>>,
+    pub(super) tag_revision: u64,
+    pub(super) query: String,
+}
+
+pub(super) struct SortedTreeCache {
+    pub(super) key: SortedTreeCacheKey,
+    pub(super) entries: Rc<Vec<CachedTreeEntry>>,
+}
+
 /// The file listing comes from disk. Search, selection, drag and trash visibility
 /// are view state, while collapsed folders are captured in the workspace session.
 pub(super) struct FileTree {
     files: Vec<ProjectFile>,
     folders: Vec<String>,
     pub(super) listing_revision: u64,
+    sorted_cache: Option<SortedTreeCache>,
     searching: bool,
     search_input: Entity<InputState>,
     collapsed_folders: BTreeSet<String>,
@@ -157,6 +179,7 @@ impl FileTree {
             files: Vec::new(),
             folders: Vec::new(),
             listing_revision: 0,
+            sorted_cache: None,
             searching: false,
             search_input,
             collapsed_folders: BTreeSet::new(),
@@ -390,6 +413,8 @@ impl FileTree {
     pub(super) fn clear_directory(&mut self) {
         self.files.clear();
         self.folders.clear();
+        self.listing_revision += 1;
+        self.sorted_cache = None;
         self.collapsed_folders.clear();
         self.tag_collapsed_folders.clear();
         self.folder_folds.clear();

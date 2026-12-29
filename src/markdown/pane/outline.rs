@@ -572,6 +572,11 @@ fn render_panel_body(
                 }),
         );
 
+    const VIRTUALIZE_THRESHOLD: usize = 64;
+    let outline_scroll_y = f32::from(-pane.outline_scroll.offset().y).max(0.0);
+    let outline_viewport_h = f32::from(pane.outline_scroll.bounds().size.height).max(600.0);
+    let use_virtualized = pane.headings.len() > VIRTUALIZE_THRESHOLD;
+
     let list_content = if tree.is_empty() {
         div()
             .px(SPACING.inline)
@@ -579,6 +584,25 @@ fn render_panel_body(
             .text_size(px(12.5))
             .text_color(colors.header_text)
             .child(crate::i18n::markdown::OUTLINE_EMPTY.get())
+            .into_any_element()
+    } else if use_virtualized {
+        div()
+            .w_full()
+            .min_w_0()
+            .ml(SPACING.inline_tight)
+            .pl(px(1.))
+            .border_l_1()
+            .border_color(colors.guide_line)
+            .child(render_virtualized_nodes(
+                tree,
+                has_any_parents,
+                pane.active_heading,
+                &pane.outline_collapsed,
+                outline_scroll_y,
+                outline_viewport_h,
+                colors,
+                cx,
+            ))
             .into_any_element()
     } else {
         div()
@@ -612,10 +636,36 @@ fn render_panel_body(
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&pane.outline_scroll)
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_scroll(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    if use_virtualized {
+                        cx.notify();
+                    }
+                }))
                 .pl(SPACING.inset_surface)
                 .pr(px(16.))
                 .pb(SPACING.section)
+                .when(use_virtualized, |scroll_div| {
+                    let scroll = pane.outline_scroll.clone();
+                    let entity = cx.entity().downgrade();
+                    scroll_div.child(
+                        canvas(
+                            move |_, window, _| {
+                                let current_y = f32::from(-scroll.offset().y).max(0.0);
+                                if (current_y - outline_scroll_y).abs() > 1.0 {
+                                    let entity = entity.clone();
+                                    window.on_next_frame(move |_, cx| {
+                                        let _ = entity.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .h_0()
+                        .w_0()
+                        .flex_shrink_0(),
+                    )
+                })
                 .child(list_content),
         )
         .child(
@@ -648,6 +698,214 @@ fn render_panel_body(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(header)
         .child(scroll_area)
+}
+
+struct FlatOutlineItem<'a> {
+    node: &'a OutlineNode,
+    depth: usize,
+    has_children: bool,
+    is_collapsed: bool,
+}
+
+fn collect_flat_outline<'a>(
+    nodes: &'a [OutlineNode],
+    depth: usize,
+    collapsed: &BTreeSet<usize>,
+    out: &mut Vec<FlatOutlineItem<'a>>,
+) {
+    for node in nodes {
+        let has_children = !node.children.is_empty();
+        let is_collapsed = has_children && collapsed.contains(&node.index);
+        out.push(FlatOutlineItem {
+            node,
+            depth,
+            has_children,
+            is_collapsed,
+        });
+        if has_children && !is_collapsed {
+            collect_flat_outline(&node.children, depth + 1, collapsed, out);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_virtualized_nodes(
+    nodes: &[OutlineNode],
+    reserve_chevron_slot: bool,
+    active_heading: Option<usize>,
+    collapsed: &BTreeSet<usize>,
+    scroll_y: f32,
+    viewport_h: f32,
+    colors: OutlineColors,
+    cx: &mut Context<MarkdownPane>,
+) -> Div {
+    let mut flat = Vec::new();
+    collect_flat_outline(nodes, 0, collapsed, &mut flat);
+
+    const GAP_PX: f32 = 4.0;
+    const ROOT_ROW_H: f32 = 25.0; // 18px line_height + 2 * 3.5px py
+    const NESTED_ROW_H: f32 = 22.5; // 17.5px line_height + 2 * 2.5px py
+    let overscan = 8.0 * (ROOT_ROW_H + GAP_PX);
+    let viewport_top = (scroll_y - overscan).max(0.0);
+    let viewport_bottom = scroll_y + viewport_h + overscan;
+
+    let mut children: Vec<AnyElement> = Vec::new();
+    let mut layout_y = 0.0_f32;
+    let mut skipped_height = 0.0_f32;
+    let flush_spacer = |out: &mut Vec<AnyElement>, skipped: &mut f32| {
+        if *skipped > 0.0 {
+            out.push(div().h(px(*skipped)).flex_shrink_0().into_any_element());
+            *skipped = 0.0;
+        }
+    };
+
+    for item in &flat {
+        let row_h = if item.depth == 0 {
+            ROOT_ROW_H
+        } else {
+            NESTED_ROW_H
+        };
+        let slot_h = row_h + GAP_PX;
+        let top = layout_y;
+        layout_y += slot_h;
+        if layout_y <= viewport_top || top >= viewport_bottom {
+            skipped_height += slot_h;
+            continue;
+        }
+        flush_spacer(&mut children, &mut skipped_height);
+
+        let node = item.node;
+        let depth = item.depth;
+        let index = node.index;
+        let is_direct_active = active_heading == Some(index);
+        let is_collapsed_ancestor_active =
+            item.is_collapsed && active_heading.is_some_and(|active_ix| node.contains_index(active_ix));
+        let is_active = is_direct_active || is_collapsed_ancestor_active;
+
+        let font_size = if depth == 0 { px(13.) } else { px(12.5) };
+        let line_height = if depth == 0 { px(18.) } else { px(17.5) };
+        let row_py = if depth == 0 { px(3.5) } else { px(2.5) };
+        let rest_color = if is_active {
+            colors.item_text_active
+        } else if depth == 0 {
+            colors.item_text_root
+        } else {
+            colors.item_text_nested
+        };
+        let full_title = node.title.clone();
+        let (guide_ml, guide_pl) = child_guide_insets(0);
+        let step_x = guide_ml + 1.0 + guide_pl;
+        let indent_px = depth as f32 * step_x;
+
+        let row = div()
+            .id(("md-outline-item", index))
+            .relative()
+            .flex()
+            .items_start()
+            .gap(px(ROW_GAP))
+            .w_full()
+            .min_w_0()
+            .px(px(ROW_PX))
+            .py(row_py)
+            .rounded(RADIUS.chip)
+            .cursor_pointer()
+            .text_size(font_size)
+            .line_height(line_height)
+            .text_color(rest_color)
+            .when(is_active, |row| {
+                row.bg(colors.item_bg_active).font_medium().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(colors.accent_bar),
+                )
+            })
+            .when(!is_active, |row| {
+                row.hover(move |s| {
+                    s.bg(colors.item_bg_hover)
+                        .text_color(colors.item_text_hover)
+                })
+                .active(move |s| s.bg(colors.item_bg_pressed))
+            })
+            .when(reserve_chevron_slot, |row| {
+                if item.has_children {
+                    let open = if item.is_collapsed { 0.0 } else { 1.0 };
+                    row.child(
+                        div()
+                            .id(("md-outline-fold", index))
+                            .w(px(CHEVRON_SLOT_W))
+                            .h(line_height)
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(RADIUS.chip)
+                            .text_color(colors.chevron)
+                            .hover(move |s| s.text_color(colors.chevron_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
+                                if !pane.outline_collapsed.remove(&index) {
+                                    pane.outline_collapsed.insert(index);
+                                }
+                                cx.notify();
+                            }))
+                            .child(crate::ui::fold_chevron(open, px(10.), colors.chevron)),
+                    )
+                } else {
+                    row.child(div().w(px(CHEVRON_SLOT_W)).h(line_height).flex_shrink_0())
+                }
+            })
+            .map(|row| {
+                let title_truncated = crate::ui::TruncationProbe::new();
+                row.folio_tooltip_when("md-outline", full_title.clone(), title_truncated.clone())
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(node.title.clone())
+                            .child(crate::ui::measure_text_truncation(
+                                node.title.clone(),
+                                title_truncated,
+                            )),
+                    )
+            })
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                pane.on_outline_heading_click(index, window, cx);
+            }));
+
+        let wrapper = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .h(px(slot_h))
+            .pb(px(GAP_PX))
+            .pl(px(indent_px))
+            .flex_shrink_0()
+            .children((0..depth).map(|d| {
+                let x = d as f32 * step_x + guide_ml;
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(x))
+                    .w(px(1.))
+                    .bg(colors.guide_line)
+            }))
+            .child(row);
+        children.push(wrapper.into_any_element());
+    }
+    flush_spacer(&mut children, &mut skipped_height);
+
+    div().flex().flex_col().w_full().min_w_0().children(children)
 }
 
 fn render_nodes(

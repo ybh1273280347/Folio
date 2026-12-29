@@ -73,6 +73,7 @@ impl Workspace {
             self.documents.keep_document(path);
         }
         self.tags.snapshot = snapshot;
+        self.tags.revision += 1;
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
         if self.projects.directory().is_none() {
@@ -262,6 +263,7 @@ impl Workspace {
         } else {
             self.tags.filter.push(tag);
         }
+        self.tags.revision += 1;
         self.apply_tree_filter(cx);
         cx.notify();
     }
@@ -271,6 +273,7 @@ impl Workspace {
             return;
         }
         self.tags.filter.clear();
+        self.tags.revision += 1;
         self.apply_tree_filter(cx);
         cx.notify();
     }

@@ -63,11 +63,26 @@ pub fn set_tooltip_theme(theme: FolioTooltipTheme, cx: &mut App) {
     cx.set_global(theme);
 }
 
-/// Shared per-row probe updated during prepaint by [`measure_text_truncation`]
-/// with the true pixel overflow state of a single-line ellipsis text box.
+#[derive(Clone, Debug)]
+struct PendingTruncation {
+    text: SharedString,
+    font_size: Pixels,
+    run: gpui::TextRun,
+    max_width: Pixels,
+}
+
+#[derive(Clone, Debug)]
+struct TruncationState {
+    truncated: bool,
+    pending: Option<PendingTruncation>,
+}
+
+/// Shared per-row probe populated during prepaint by [`measure_text_truncation`]
+/// and evaluated lazily on hover so non-hovered and off-screen rows do zero
+/// text shaping per frame.
 #[derive(Clone, Debug)]
 pub struct TruncationProbe {
-    truncated: Rc<Cell<bool>>,
+    state: Rc<std::cell::RefCell<TruncationState>>,
     always_show: bool,
 }
 
@@ -82,7 +97,10 @@ impl TruncationProbe {
     /// exceeds the container's painted pixel width.
     pub fn new() -> Self {
         Self {
-            truncated: Rc::new(Cell::new(false)),
+            state: Rc::new(std::cell::RefCell::new(TruncationState {
+                truncated: false,
+                pending: None,
+            })),
             always_show: false,
         }
     }
@@ -92,22 +110,65 @@ impl TruncationProbe {
     /// title) or when the rendered text overflows its box.
     pub fn with_fallback(always_show: bool) -> Self {
         Self {
-            truncated: Rc::new(Cell::new(always_show)),
+            state: Rc::new(std::cell::RefCell::new(TruncationState {
+                truncated: always_show,
+                pending: None,
+            })),
             always_show,
         }
     }
 
     pub fn set_truncated(&self, truncated: bool) {
-        self.truncated.set(self.always_show || truncated);
+        let mut state = self.state.borrow_mut();
+        state.truncated = self.always_show || truncated;
+        state.pending = None;
+    }
+
+    fn set_pending(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        run: gpui::TextRun,
+        max_width: Pixels,
+    ) {
+        let mut state = self.state.borrow_mut();
+        state.truncated = self.always_show;
+        state.pending = Some(PendingTruncation {
+            text,
+            font_size,
+            run,
+            max_width,
+        });
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.always_show || self.truncated.get()
+        self.always_show || self.state.borrow().truncated
+    }
+
+    fn is_enabled_in(&self, window: &Window) -> bool {
+        if self.always_show {
+            return true;
+        }
+        let mut state = self.state.borrow_mut();
+        if let Some(pending) = state.pending.take() {
+            let shaped = window.text_system().shape_line(
+                pending.text,
+                pending.font_size,
+                &[pending.run],
+                None,
+            );
+            // Tiny 0.5 px safety margin avoids subpixel rounding false positives
+            // while catching any visible ellipsis truncation across CJK & ASCII.
+            state.truncated = shaped.width() > pending.max_width + px(0.5);
+        }
+        state.truncated
     }
 }
 
 /// Zero-layout overlay placed inside a single-line `.overflow_hidden().text_ellipsis()`
 /// text container to record whether `text` actually overflows its painted pixel width.
+/// Text shaping is deferred until hover evaluation, and off-screen rows are skipped
+/// completely during prepaint.
 pub fn measure_text_truncation(
     text: impl Into<SharedString>,
     probe: TruncationProbe,
@@ -119,19 +180,17 @@ pub fn measure_text_truncation(
                 probe.set_truncated(true);
                 return;
             }
-            if text.is_empty() || bounds.size.width <= px(0.0) {
+            if text.is_empty()
+                || bounds.size.width <= px(0.0)
+                || !window.content_mask().bounds.intersects(&bounds)
+            {
                 probe.set_truncated(false);
                 return;
             }
             let style = window.text_style();
             let font_size = style.font_size.to_pixels(window.rem_size());
             let run = style.to_run(text.len());
-            let shaped = window
-                .text_system()
-                .shape_line(text.clone(), font_size, &[run], None);
-            // Tiny 0.5 px safety margin avoids subpixel rounding false positives
-            // while catching any visible ellipsis truncation across CJK & ASCII.
-            probe.set_truncated(shaped.width() > bounds.size.width + px(0.5));
+            probe.set_pending(text.clone(), font_size, run, bounds.size.width);
         },
         |_, _, _, _| {},
     )
@@ -945,14 +1004,15 @@ pub trait FolioTooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                     (id, hitbox, was_hovered)
                 },
                 move |bounds, (id, hitbox, was_hovered), window, cx| {
-                    let is_enabled = |gate: &Option<TruncationProbe>| {
-                        gate.as_ref().is_none_or(TruncationProbe::is_enabled)
+                    let is_enabled = |gate: &Option<TruncationProbe>, window: &Window| {
+                        gate.as_ref()
+                            .is_none_or(|probe| probe.is_enabled_in(window))
                     };
 
                     // Stationary-mouse sync (e.g. list scrolls or layout shifts under pointer).
-                    let currently_hovered = is_enabled(&gate_paint)
-                        && !cx.has_active_drag()
-                        && hitbox.is_hovered(window);
+                    let currently_hovered = !cx.has_active_drag()
+                        && hitbox.is_hovered(window)
+                        && is_enabled(&gate_paint, window);
                     if currently_hovered != was_hovered.get() {
                         was_hovered.set(currently_hovered);
                         let entry = HoveredTrigger {
@@ -983,9 +1043,9 @@ pub trait FolioTooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
-                        let now_hovered = is_enabled(&move_gate)
-                            && !cx.has_active_drag()
-                            && move_hitbox.is_hovered(window);
+                        let now_hovered = !cx.has_active_drag()
+                            && move_hitbox.is_hovered(window)
+                            && is_enabled(&move_gate, window);
                         if now_hovered != move_was_hovered.get() {
                             move_was_hovered.set(now_hovered);
                             if let Some(host) = host_for_window(window, cx) {
@@ -1028,8 +1088,8 @@ pub trait FolioTooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                         }
                         match event.phase {
                             TouchPhase::Started
-                                if is_enabled(&lp_gate)
-                                    && lp_hitbox.is_hovered_at(event.position, window) =>
+                                if lp_hitbox.is_hovered_at(event.position, window)
+                                    && is_enabled(&lp_gate, window) =>
                             {
                                 if let Some(host) = host_for_window(window, cx) {
                                     host.update(cx, |host, cx| {
