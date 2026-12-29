@@ -1,0 +1,257 @@
+{
+  "timestamp": "2026-12-29T16:36:50.304Z",
+  "commit": "bbf9546d",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 3,
+  "modes": [
+    "node"
+  ],
+  "only": [
+    "search",
+    "outline",
+    "edit"
+  ],
+  "scales": {
+    "2000": {
+      "fileCount": 2000,
+      "corpusCreateMs": 1525.463,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 80.22,
+            "glob6MtimeColdBytes": 5776,
+            "glob6MtimeWarmMs": [
+              60.79,
+              59.045,
+              61.36
+            ],
+            "glob6MtimeWarmMedianMs": 60.79,
+            "externalMutationMs": 646.279,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                287.161,
+                255.62,
+                283.941
+              ],
+              "medianMs": 283.941,
+              "outputBytes": 1225,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                956.534,
+                998.273,
+                1026.274
+              ],
+              "medianMs": 998.273,
+              "outputBytes": 6197,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                3506.308,
+                3431.515,
+                3731.472
+              ],
+              "medianMs": 3506.308,
+              "outputBytes": 15597,
+              "lineCount": 485,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                49.922,
+                69.321,
+                35.482
+              ],
+              "medianMs": 49.922,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 5.627,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                19.681,
+                11.107,
+                12.152
+              ],
+              "medianMs": 12.152,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                8.089,
+                6.721,
+                5.897
+              ],
+              "medianMs": 6.721,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                12.607,
+                8.347,
+                12.858
+              ],
+              "medianMs": 12.607
+            },
+            "files_10": {
+              "samplesMs": [
+                68.513,
+                64.547,
+                59.677
+              ],
+              "medianMs": 64.547
+            },
+            "files_25": {
+              "samplesMs": [
+                127.97,
+                119.622,
+                91.52
+              ],
+              "medianMs": 119.622
+            },
+            "files_50": {
+              "samplesMs": [
+                160.803,
+                157.169,
+                137.215
+              ],
+              "medianMs": 157.169
+            }
+          }
+        }
+      }
+    },
+    "10000": {
+      "fileCount": 10000,
+      "corpusCreateMs": 5298.236,
+      "modes": {
+        "node": {
+          "search": {
+            "glob6MtimeColdMs": 251.11,
+            "glob6MtimeColdBytes": 5782,
+            "glob6MtimeWarmMs": [
+              189.467,
+              190.955,
+              202.972
+            ],
+            "glob6MtimeWarmMedianMs": 190.955,
+            "externalMutationMs": 2071.858,
+            "externalMutationVerified": true,
+            "text1": {
+              "samplesMs": [
+                899.354,
+                951.317,
+                849.581
+              ],
+              "medianMs": 899.354,
+              "outputBytes": 1228,
+              "lineCount": 52,
+              "isError": false
+            },
+            "text6": {
+              "samplesMs": [
+                3968.71,
+                4152.552,
+                4306.492
+              ],
+              "medianMs": 4152.552,
+              "outputBytes": 6193,
+              "lineCount": 257,
+              "isError": false
+            },
+            "text20": {
+              "samplesMs": [
+                13081.224,
+                13765.483,
+                13797.985
+              ],
+              "medianMs": 13765.483,
+              "outputBytes": 15830,
+              "lineCount": 490,
+              "isError": false
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                162.377,
+                150.741,
+                144.884
+              ],
+              "medianMs": 150.741,
+              "outputBytes": 105,
+              "lineCount": 5,
+              "isError": false
+            },
+            "cancelElapsedMs": 6.993,
+            "cancelObserved": true
+          },
+          "outline": {
+            "outline20": {
+              "samplesMs": [
+                6.051,
+                7.331,
+                5.743
+              ],
+              "medianMs": 6.051,
+              "outputBytes": 3324
+            },
+            "largeSlices": {
+              "samplesMs": [
+                4.877,
+                4.167,
+                4.155
+              ],
+              "medianMs": 4.167,
+              "outputBytes": 15878
+            }
+          },
+          "edit": {
+            "files_1": {
+              "samplesMs": [
+                4.676,
+                5.195,
+                5.058
+              ],
+              "medianMs": 5.058
+            },
+            "files_10": {
+              "samplesMs": [
+                36.315,
+                38.677,
+                39.445
+              ],
+              "medianMs": 38.677
+            },
+            "files_25": {
+              "samplesMs": [
+                114.47,
+                116.566,
+                112.31
+              ],
+              "medianMs": 114.47
+            },
+            "files_50": {
+              "samplesMs": [
+                233.749,
+                239.121,
+                223.832
+              ],
+              "medianMs": 233.749
+            }
+          }
+        }
+      }
+    }
+  }
+}

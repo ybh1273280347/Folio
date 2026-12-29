@@ -1,0 +1,30 @@
+[package]
+name = "folio-ai-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+dunce = "1.0.5"
+encoding_rs = "0.8.44"
+memchr = "2.8.3"
+notify = "8.2.2"
+pdf-inspector = "1.27.0"
+rayon = "1.12.0"
+regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+similar = "2.7.0"
+url = "2.5.8"
+uuid = { version = "1.29.2", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+
+[dev-dependencies]
+tempfile = "3.24.0"
+
+[[bin]]
+name = "folio-ai-tools-bench"
+path = "src/bin/bench.rs"

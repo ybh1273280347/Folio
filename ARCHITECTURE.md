@@ -47,7 +47,7 @@ flowchart LR
 | 编译与构建预览 | [build/](src/build/)、[workspace/build.rs](src/workspace/build.rs) | `build` 提供公共的构建结果、LaTeX 执行和后台批量策略。Workspace 的构建模块协调前台任务、日志和已发布的 PDF 预览。编译工具通过 [workspace/documents.rs](src/workspace/documents.rs) 的 `save_open_buffers` 完成冲突预检和脏文档保存，再启动后台构建。Markdown、图片各自生成 PDF，通过共享的构建结果回到前台。 |
 | 标签、批注与撤销 | [tags/](src/tags/)、[annotations/](src/annotations/) | 标签查询、变更与撤销规则由 `tags` 管理。批注记录、定位和文件搬移由 `annotations` 管理。Workspace 与面板负责把结果反映到文件树、编辑区或阅读区。 |
 | 知识库索引、搜索与 PDF 精修 | [rag/](src/rag/)、[workspace/panels/kb.rs](src/workspace/panels/kb.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | [ProjectIndex](src/rag/project_index.rs) 为侧栏任务和 AI 工具提供重建、索引状态与 PDF 精修入口；AI 查询可按需首次建索引，侧栏查询只读取已有索引快照。查询可叠加打开的 Markdown 草稿，但不把草稿写入索引。Workspace 提供项目及草稿快照，并管理请求取消、面板进度和结果发布。 |
-| AI 会话、工具和取消 | [ai/](src/ai/)、[workspace/tools/](src/workspace/tools/)、[pi-host/](pi-host/) | Rust AI 层负责面板、会话视图和消息路由，[composer](src/ai/composer.rs) 管理发送确认与草稿恢复。Node 负责 Pi 会话和工具注册。Workspace 工具模块持有待完成的请求，按通道分派；项目切换时取消旧知识库请求，不把其结果发布到新项目的面板。 |
+| AI 会话、工具和取消 | [ai/](src/ai/)、[folio-ai-tools](crates/folio-ai-tools/src/lib.rs)、[workspace/tools/](src/workspace/tools/)、[pi-host/](pi-host/) | Rust AI 层负责面板、会话视图和消息路由，[composer](src/ai/composer.rs) 管理发送确认与草稿恢复。Node 负责 Pi Agent Loop、会话存储、命令/Python 执行和工具注册。`native_local`（`batch_search`、`quick_outline`、`read_slices`、`apply_edits`）与 `native_web`（`exa_search`、`baidu_qianfan_search`、HTTP/PDF `web_fetch`）由 `ai::rpc::Host` 直接按可信项目根分派到无窗口的 `folio-ai-tools` 后台线程执行，避免多窗口重复执行并在切走活动项目后保持后台会话项目隔离；动态 JS 网页抓取保留由 Python `fetch.py --mode dynamic` 承接。需要活动空间、草稿或面板状态的 Workspace 工具继续由 `workspace/tools` 按通道分派；项目切换时取消旧知识库请求，不把其结果发布到新项目的面板。 |
 | 设置、主题、文案与终端 | [model/settings.rs](src/model/settings.rs)、[preferences/](src/preferences/)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | `AppSettings` 定义默认值和显示范围。`storage` 负责旧设置迁移，界面和快捷操作使用相同范围，Workspace 应用变更并同步各面板。[theme.rs](src/theme.rs) 将设置投影到全局主题。[i18n/](src/i18n/) 与 [terminal/](src/terminal/) 分别负责文案和终端生命周期。 |
 
 新增代码先按行为归属现有模块。顶层只放应用入口与进程生命周期、已有多个业务调用方的基础能力、跨模块数据契约，或没有合适上级的独立业务。一个领域拆成多个文件时，用同名目录的 `mod.rs` 作为入口，子模块收纳实现、状态和测试。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
@@ -125,7 +125,7 @@ flowchart LR
 
 ### 新增或修改 AI 工具
 
-1. **确认运行位置。** 独立联网或 Python 工具由 Node 宿主注册并执行。需要活动空间、未保存文档、画布或原生存储时，复用已有 workspace tool 通道，或在确有独立归属时登记一个新通道。
+1. **确认运行位置。** 依赖 Python 浏览器生态的动态网页抓取（`web_fetch` `mode=dynamic`）及 `run_python`/命令执行由 Node 宿主调度；本地批量查询/编辑（`native_local`）与 Exa/百度搜索、HTTP/PDF 抓取（`native_web`）由 `ai::rpc::Host` 直接路由至无窗口的 `folio-ai-tools` 后台执行，其中 Exa 经 WinHTTP 校验系统代理（禁用环境代理覆盖且系统返回 DIRECT 时拒绝），`apply_edits` 在宿主侧与 Pi 内置 `edit`/`write` 共享 `withFileMutationQueue`。需要活动空间、未保存文档、画布或原生存储时，复用已有 workspace tool 通道，或在确有独立归属时登记一个新通道。
 2. **沿现有调用链。** Node 侧在 [host.mjs](pi-host/host.mjs) 注册工具及超时，由现有 bridge 发送 `workspace_tool_request`。Rust RPC 解码，Workspace 按 `channel` 分派到 [workspace/tools/](src/workspace/tools/)，功能模块返回结果后，由 Rust AI 层发送 `workspace_tool_response`。
 3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。Workspace 各通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
 

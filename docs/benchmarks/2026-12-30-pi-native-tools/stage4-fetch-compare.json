@@ -1,0 +1,84 @@
+{
+  "python": {
+    "html": [
+      883.479,
+      380.143,
+      378.147
+    ],
+    "pdf": [
+      331.515,
+      286.111,
+      268.061
+    ]
+  },
+  "rustDirect": {
+    "html": [
+      63.681,
+      54.532,
+      50.856
+    ],
+    "pdf": [
+      65.601,
+      84.473,
+      100.536
+    ]
+  },
+  "rustRpc": {
+    "html": {
+      "samplesMs": [
+        23.335,
+        5.359,
+        4.268
+      ],
+      "wireBytes": 2461
+    },
+    "pdf": {
+      "samplesMs": [
+        19.589,
+        9.069,
+        8.701
+      ],
+      "wireBytes": 1285
+    }
+  },
+  "equivalence": {
+    "html": {
+      "python": {
+        "kind": "html",
+        "title": "Folio",
+        "needs_ocr_pages": [],
+        "markdownLen": 1481
+      },
+      "rust": {
+        "kind": "html",
+        "title": "Folio",
+        "needs_ocr_pages": [],
+        "markdownLen": 1476
+      }
+    },
+    "pdf": {
+      "python": {
+        "kind": "pdf",
+        "title": "untitled",
+        "pdf_type": "text_based",
+        "page_count": 2,
+        "needs_ocr_pages": [
+          1,
+          2
+        ],
+        "markdownLen": 50
+      },
+      "rust": {
+        "kind": "pdf",
+        "title": "untitled",
+        "pdf_type": "text_based",
+        "page_count": 2,
+        "needs_ocr_pages": [
+          1,
+          2
+        ],
+        "markdownLen": 50
+      }
+    }
+  }
+}

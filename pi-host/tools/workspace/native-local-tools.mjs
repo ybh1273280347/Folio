@@ -1,25 +1,66 @@
-/**
- * Folio local batch query & edit tools (adapted from agy-fast, MIT License).
- * Exposes batch_search, quick_outline, read_slices, and apply_edits directly inside pi-host.
- */
+/** Native Rust local tools routed over the `native_local` JSONL RPC channel. */
+import path from 'node:path';
 import { Type } from '@sinclair/typebox';
-import { executeApplyEdits } from './edit.mjs';
-import { executeQuickOutline, executeReadSlices } from './outline.mjs';
-import { executeBatchSearch } from './search.mjs';
+import { loadPiSdk } from '../../sessions/pi-sdk.mjs';
 
-function textToolResult(text, isError = false, details) {
+// Lazy-load Pi's bundled SDK only when `apply_edits` executes so host.mjs startup
+// stays eager-free while sharing the exact same queue Map as bundled built-in `edit`/`write`.
+let mutationQueuePromise;
+function getWithFileMutationQueue() {
+  mutationQueuePromise ??= loadPiSdk().then(mod => mod.withFileMutationQueue);
+  return mutationQueuePromise;
+}
+
+function collectMutationQueuePaths(cwd, edits) {
+  if (!cwd || !Array.isArray(edits)) return [];
+  const seen = new Map();
+  for (const entry of edits) {
+    if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) continue;
+    const resolved = path.resolve(cwd, entry.path.trim());
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (!seen.has(key)) seen.set(key, resolved);
+  }
+  return [...seen.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([, absPath]) => absPath);
+}
+
+async function runInMutationQueue(paths, fn) {
+  if (!paths.length) return fn();
+  const withFileMutationQueue = await getWithFileMutationQueue();
+  const step = index => (
+    index >= paths.length
+      ? fn()
+      : withFileMutationQueue(paths[index], () => step(index + 1))
+  );
+  return step(0);
+}
+
+function toPiToolResult(res) {
+  if (res?.status === 'cancelled') {
+    return {
+      content: [{ type: 'text', text: 'Operation cancelled.' }],
+      details: { cancelled: true },
+      isError: true,
+    };
+  }
+  if (res?.status === 'error') {
+    const message = res.error?.message ?? 'Native tool request failed.';
+    return {
+      content: [{ type: 'text', text: `Error: ${message}` }],
+      details: { error: res.error },
+      isError: true,
+    };
+  }
   return {
-    content: [{ type: 'text', text }],
-    ...(details !== undefined ? { details } : {}),
-    isError,
+    content: [{ type: 'text', text: String(res?.text ?? '') }],
+    ...(res?.details !== undefined ? { details: res.details } : {}),
+    isError: Boolean(res?.isError),
   };
 }
 
-function abortedResult() {
-  return textToolResult('Operation cancelled.', true, { cancelled: true });
-}
-
-export function batchTools(cwd) {
+export function nativeLocalTools(request, record) {
+  const cwd = record?.cwd;
   return [
     {
       name: 'batch_search',
@@ -56,13 +97,8 @@ export function batchTools(cwd) {
         maxChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 24000 })),
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeBatchSearch(cwd, params, signal);
-          return textToolResult(res.text, res.isError, { queryCount: res.queryCount ?? 0 });
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
+        const res = await request('batch_search', params, signal);
+        return toPiToolResult(res);
       },
     },
     {
@@ -75,13 +111,8 @@ export function batchTools(cwd) {
         maxChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 24000 })),
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeQuickOutline(cwd, params, signal);
-          return textToolResult(res.text, res.isError, { fileCount: res.fileCount ?? 0 });
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
+        const res = await request('quick_outline', params, signal);
+        return toPiToolResult(res);
       },
     },
     {
@@ -95,16 +126,8 @@ export function batchTools(cwd) {
         maxChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 24000 })),
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeReadSlices(cwd, params, signal);
-          return textToolResult(res.text, res.isError, {
-            outlineCount: res.outlineCount ?? 0,
-            sliceCount: res.sliceCount ?? 0,
-          });
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
+        const res = await request('read_slices', params, signal);
+        return toPiToolResult(res);
       },
     },
     {
@@ -136,13 +159,10 @@ export function batchTools(cwd) {
         dryRun: Type.Optional(Type.Boolean({ description: 'Validate edits without writing to disk' })),
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
-        try {
-          const res = await executeApplyEdits(cwd, params, signal);
-          return textToolResult(res.text, res.isError, res.details);
-        } catch (err) {
-          if (err?.name === 'AbortError' || signal?.aborted) return abortedResult();
-          return textToolResult(`Error: ${err instanceof Error ? err.message : String(err)}`, true);
-        }
+        // Share Pi's per-file mutation queue with built-in `edit` and `write` without whole-file RPC.
+        const queuePaths = params?.dryRun ? [] : collectMutationQueuePaths(cwd, params?.edits);
+        const res = await runInMutationQueue(queuePaths, () => request('apply_edits', params, signal));
+        return toPiToolResult(res);
       },
     },
   ];

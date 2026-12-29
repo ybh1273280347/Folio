@@ -1,0 +1,138 @@
+{
+  "timestamp": "2026-12-29T16:53:05.370Z",
+  "commit": "76d2c1be",
+  "platform": "win32-x64",
+  "nodeVersion": "v24.15.0",
+  "rounds": 3,
+  "modes": [
+    "rust",
+    "rpc"
+  ],
+  "only": [
+    "search"
+  ],
+  "scales": {
+    "50000": {
+      "fileCount": 50000,
+      "corpusCreateMs": 0,
+      "corpusReused": true,
+      "modes": {
+        "rust": {
+          "search": {
+            "cancelElapsedMs": 4.92,
+            "cancelObserved": true,
+            "externalMutationMs": 811.296,
+            "externalMutationVerified": true,
+            "fuzzyCjk": {
+              "isError": false,
+              "lineCount": 5,
+              "medianMs": 173.155,
+              "outputBytes": 86,
+              "samplesMs": [
+                193.786,
+                173.155,
+                162.104
+              ]
+            },
+            "glob6MtimeColdBytes": 5788,
+            "glob6MtimeColdMs": 153.75,
+            "glob6MtimeWarmMedianMs": 95.212,
+            "glob6MtimeWarmMs": [
+              98.786,
+              94.949,
+              95.212
+            ],
+            "incompleteIndexExactMatch": true,
+            "incompleteIndexFallbackMs": 157.406,
+            "text1": {
+              "isError": false,
+              "lineCount": 52,
+              "medianMs": 683.844,
+              "outputBytes": 1227,
+              "samplesMs": [
+                683.844,
+                602.141,
+                700.843
+              ]
+            },
+            "text20": {
+              "isError": false,
+              "lineCount": 490,
+              "medianMs": 783.108,
+              "outputBytes": 15786,
+              "samplesMs": [
+                801.394,
+                661.62,
+                783.108
+              ]
+            },
+            "text6": {
+              "isError": false,
+              "lineCount": 257,
+              "medianMs": 675.81,
+              "outputBytes": 6201,
+              "samplesMs": [
+                675.81,
+                695.505,
+                640.502
+              ]
+            }
+          }
+        },
+        "rpc": {
+          "search": {
+            "glob6MtimeColdMs": 175.597,
+            "glob6MtimeColdWireBytes": 7185,
+            "glob6MtimeWarmMs": [
+              104.038,
+              103.26,
+              96.499
+            ],
+            "glob6MtimeWarmMedianMs": 103.26,
+            "glob6MtimeWarmWireBytes": 7185,
+            "text1": {
+              "samplesMs": [
+                552.758,
+                727.467,
+                598.208
+              ],
+              "medianMs": 598.208,
+              "wireBytes": 2188,
+              "outputBytes": 1227
+            },
+            "text6": {
+              "samplesMs": [
+                696.164,
+                665.815,
+                726.979
+              ],
+              "medianMs": 696.164,
+              "wireBytes": 7794,
+              "outputBytes": 6201
+            },
+            "text20": {
+              "samplesMs": [
+                715.792,
+                710.69,
+                724.096
+              ],
+              "medianMs": 715.792,
+              "wireBytes": 18894,
+              "outputBytes": 15786
+            },
+            "fuzzyCjk": {
+              "samplesMs": [
+                193.927,
+                162.595,
+                166.268
+              ],
+              "medianMs": 166.268,
+              "wireBytes": 988,
+              "outputBytes": 86
+            }
+          }
+        }
+      }
+    }
+  }
+}

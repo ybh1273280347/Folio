@@ -14,6 +14,7 @@ import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
+import { nativeLocalTools } from './tools/workspace/native-local-tools.mjs';
 import { deletesFiles } from './tools/local/command-policy.mjs';
 import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
@@ -124,6 +125,22 @@ const workspaceToolChannels = new Map([
     timeoutMessage: 'Folio 标签工具在 60 秒内没有响应。',
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['list', 'query'].includes(operation),
+  },
+  {
+    channel: 'native_local',
+    factory: nativeLocalTools,
+    timeoutMs: 60_000,
+    timeoutMessage: 'Folio 本地原生工具在 60 秒内没有响应。',
+    retryableForError: (operation, error) =>
+      error.code === 'workspace_tool_timeout' && ['batch_search', 'quick_outline', 'read_slices'].includes(operation),
+  },
+  {
+    channel: 'native_web',
+    factory: (request, record) => webTools(request, record.cwd, root),
+    timeoutMs: 45_000,
+    timeouts: { web_fetch: 65_000 },
+    timeoutMessage: 'Folio 原生联网工具在限定时间内没有响应。',
+    retryableForError: (_operation, error) => error.code === 'workspace_tool_timeout',
   },
 ].map(({ channel, factory, ...bridgeOptions }) => [channel, {
   bridge: new WorkspaceToolBridge(send, channel, bridgeOptions),
@@ -315,12 +332,11 @@ async function createRecord(cwd, manager, replacement) {
     },
     { name: 'resources_module', run: () => import('./sessions/resources.mjs') },
     { name: 'python_tool', run: () => import('./tools/local/python.mjs') },
-    { name: 'batch_tools', run: () => import('./tools/local/batch/index.mjs') },
     { name: 'path_utils', run: () => import(new URL('./core/tools/path-utils.js', sdk)) },
   ]);
   // Overlap Magpie model discovery (including remote /v1/models RTT) with SDK/tool imports.
   const [[{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
-    { folioResources, folioMcp }, { pythonTool }, { batchTools }, { resolveToCwd }], prefetchedModels] = await Promise.all([
+    { folioResources, folioMcp }, { pythonTool }, { resolveToCwd }], prefetchedModels] = await Promise.all([
     runtime,
     resolveMagpieModels(),
   ]);
@@ -378,7 +394,7 @@ async function createRecord(cwd, manager, replacement) {
   record.models = models;
   await configureModels(record, prefetchedModels);
   const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
-    resourceLoader: loader, customTools: [pythonTool(cwd), ...batchTools(cwd), ...webTools(() => settings, cwd, root),
+    resourceLoader: loader, customTools: [pythonTool(cwd),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] }));
   record.session = session;

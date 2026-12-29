@@ -8,7 +8,6 @@ import readline from 'node:readline';
 import http from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { searchExa, searchBaidu } from '../tools/web/tools.mjs';
 
 /** The driver exercises the public JSONL boundary; server gates replace timed waits. */
 function driver(child) {
@@ -113,11 +112,30 @@ test('partial batch edits keep only committed diffs across SDK and JSONL', { tim
     ] },
     message: '批量修改两个文件',
   });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'apply_edits');
+  assert.equal(pending.channel, 'native_local');
+  assert.equal(pending.projectKey, project.projectKey);
+  const result = {
+    status: 'ok',
+    text: 'Failed (retry ONLY failed files):\n- missing.md: file not found\n\nPartial apply (1 written, 0 unchanged, 1 failed):\n\n- ok.md: created (+1 -0)',
+    isError: true,
+    details: {
+      files: [{ path: 'ok.md', action: 'created', patch: '--- ok.md\n+++ ok.md\n@@ -0,0 +1 @@\n+saved', added: 1, removed: 0 }],
+      summary: { written: 0, created: 1, unchanged: 0, failed: 1, dryRun: false },
+    },
+  };
+  assert.equal((await client.request({
+    ...project,
+    sessionId,
+    type: 'workspace_tool_response',
+    channel: 'native_local',
+    id: pending.id,
+    result,
+  })).success, true);
   const ended = await client.event(sessionId, 'tool_execution_end');
   assert.equal(ended.isError, true);
   assert.equal(ended.result.details.files.length, 1);
   assert.equal(ended.result.details.files[0].path, 'ok.md');
-  assert.equal(fs.readFileSync(path.join(project.cwd, 'ok.md'), 'utf8'), 'saved');
   assert.equal((await run).success, true);
 });
 
@@ -733,54 +751,68 @@ test('editing a conversation replaces the turn and preserves tool side effects',
   assert.equal(fs.readFileSync(path.join(cwd, '新建文件.md'), 'utf8'), '# 覆盖\n修改后\n');
 });
 
-test('Exa supports academic scope, focused evidence, domain filters and provider metadata', async () => {
-  const transport = test.mock.fn(async () => ({ results: [
-    { title: '论文', url: 'https://example.com/paper', publishedDate: '2026-11-01', highlights: ['关键证据'],
-      author: '作者', highlightScores: [0.9], entities: [{ id: 'entity' }] },
-    { title: '重复论文', url: 'https://example.com/paper', highlights: ['重复'] },
-    { title: '无 URL 论文一', highlights: ['证据一'] }, { title: '无 URL 论文二', highlights: ['证据二'] },
-  ] }));
-  const result = await searchExa({ query: ' 查询 ', mode: 'academic', focus: ' 训练数据 ', recency: 'week',
-    include_domains: ['Example.com'], exclude_domains: ['excluded.com'] }, { exaApiKey: 'exa-secret' },
-  new AbortController().signal, transport);
-  const [url, headers, body] = transport.mock.calls[0].arguments;
-  assert.equal(url, 'https://api.exa.ai/search');
-  assert.equal(headers['x-api-key'], 'exa-secret');
-  assert.equal(body.query, '查询');
-  assert.equal(body.category, 'research paper');
-  assert.equal(body.numResults, 10);
-  assert.deepEqual(body.contents, { highlights: { query: '训练数据' }, text: false, summary: false });
-  assert.deepEqual(body.includeDomains, ['example.com']);
-  assert.deepEqual(body.excludeDomains, ['excluded.com']);
-  assert.match(body.startPublishedDate, /^\d{4}-\d{2}-\d{2}T/);
-  assert.equal(result.mode, 'academic');
-  assert.equal(result.candidates.length, 3);
-  assert.deepEqual(result.candidates[0].evidences, ['关键证据']);
-  assert.deepEqual(result.candidates[0].metadata, { author: '作者', highlight_scores: [0.9], entities: [{ id: 'entity' }] });
-  assert.doesNotMatch(JSON.stringify(result), /secret/);
+test('native web tools cross the real SDK and native_web JSONL boundary', { timeout: 45000 }, async t => {
+  const args = { query: 'Folio Rust', mode: 'academic' };
+  const { client, project, sessionId, requests, run } = await runWorkspaceTool(t, {
+    name: 'exa_search',
+    args,
+    message: '用 Exa 搜索 Folio Rust',
+  });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'exa_search');
+  assert.equal(pending.channel, 'native_web');
+  assert.equal(pending.projectKey, project.projectKey);
+  assert.deepEqual(pending.params, args);
+  const result = {
+    status: 'ok',
+    provider: 'exa',
+    query: 'Folio Rust',
+    mode: 'academic',
+    candidates: [{ title: 'Paper', url: 'https://example.com/paper', evidences: ['key result'] }],
+  };
+  assert.equal((await client.request({
+    ...project,
+    sessionId,
+    type: 'workspace_tool_response',
+    channel: 'native_web',
+    id: pending.id,
+    result,
+  })).success, true);
+  const ended = await client.event(sessionId, 'tool_execution_end');
+  assert.equal(ended.isError, false);
+  assert.deepEqual(ended.result.details, result);
+  assert.equal((await run).success, true);
+  assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
 });
 
-test('Baidu preserves site and Beijing-day filters and source evidence scores', async t => {
-  const today = '2026-11-17';
-  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-17T00:30:00+08:00') });
-  const transport = test.mock.fn(async () => ({ references: [{ title: '来源', url: 'https://example.com',
-    markdown_content: 'Markdown 证据', content: '备用正文', snippet: '片段', authority_score: 0, rerank_score: 0.9, aladdin: { type: 'news' } }] }));
-  const result = await searchBaidu({ query: '查询', recency: 'day', include_domains: ['example.com'] },
-    { baiduQianfanApiKey: 'baidu-secret' }, new AbortController().signal, transport);
-  const [url, headers, body] = transport.mock.calls[0].arguments;
-  assert.equal(url, 'https://qianfan.baidubce.com/v2/ai_search/web_search');
-  assert.equal(headers['X-Appbuilder-Authorization'], 'Bearer baidu-secret');
-  assert.equal(result.provider, 'baidu_qianfan');
-  assert.deepEqual(result.candidates[0].evidences, ['Markdown 证据']);
-  assert.deepEqual(result.candidates[0].metadata, { authority_score: 0, rerank_score: 0.9, aladdin: { type: 'news' } });
-  assert.deepEqual(body.search_filter, { match: { site: ['example.com'] }, range: { page_time: { gte: today, lte: today } } });
-  assert.equal(body.resource_type_filter[0].top_k, 10);
-  assert.doesNotMatch(JSON.stringify(result), /secret/);
-});
-
-test('cancelling Exa stops the request without calling another provider', async () => {
-  const controller = new AbortController();
-  const transport = test.mock.fn(async () => { controller.abort(new Error('cancelled')); throw controller.signal.reason; });
-  await assert.rejects(searchExa({ query: 'query' }, { exaApiKey: 'x', baiduQianfanApiKey: 'y' }, controller.signal, transport), /cancelled/);
-  assert.equal(transport.mock.callCount(), 1);
+test('native batch_search crosses the real SDK and native_local JSONL boundary', { timeout: 45000 }, async t => {
+  const args = { queries: [{ type: 'text', pattern: 'Folio', fileType: 'md' }] };
+  const { client, project, sessionId, requests, run } = await runWorkspaceTool(t, {
+    name: 'batch_search',
+    args,
+    message: '在项目里搜索 Folio',
+  });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'batch_search');
+  assert.equal(pending.channel, 'native_local');
+  assert.equal(pending.projectKey, project.projectKey);
+  assert.deepEqual(pending.params, args);
+  const result = {
+    status: 'ok',
+    text: '## Query 1 [text] Folio\nnotes/a.md:1:Hello Folio',
+    isError: false,
+    details: { queryCount: 1 },
+  };
+  assert.equal((await client.request({
+    ...project,
+    sessionId,
+    type: 'workspace_tool_response',
+    channel: 'native_local',
+    id: pending.id,
+    result,
+  })).success, true);
+  const ended = await client.event(sessionId, 'tool_execution_end');
+  assert.equal(ended.isError, false);
+  assert.equal(ended.result.content[0].text, result.text);
+  assert.deepEqual(ended.result.details, { queryCount: 1 });
+  assert.equal((await run).success, true);
+  assert.equal(requests[1].messages.at(-1).content, result.text);
 });
