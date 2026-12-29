@@ -322,7 +322,7 @@ fn run_rpc_server(root_arg: &str) -> Result<(), Box<dyn std::error::Error>> {
         };
         let msg_type = value["type"].as_str().unwrap_or("");
         let channel = value["channel"].as_str().unwrap_or("").to_owned();
-        if channel != "native_local" {
+        if !matches!(channel.as_str(), "native_local" | "native_web") {
             continue;
         }
         let id = value["id"].as_str().unwrap_or("").to_owned();
@@ -372,7 +372,11 @@ fn run_rpc_server(root_arg: &str) -> Result<(), Box<dyn std::error::Error>> {
         let seq_c = Arc::clone(&seq);
 
         std::thread::spawn(move || {
-            let result = engine_c.dispatch_local(&root, &operation, params, &cancel_flag);
+            let result = if channel == "native_web" {
+                engine_c.dispatch_web(&operation, params, &cancel_flag)
+            } else {
+                engine_c.dispatch_local(&root, &operation, params, &cancel_flag)
+            };
             cancels_c.lock().expect("cancels lock").remove(&key);
             if cancel_flag.load(Ordering::Acquire) {
                 return;
@@ -410,8 +414,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get(2)
             .ok_or("missing project root after --rpc-server")?;
         run_rpc_server(root)
+    } else if args.get(1).map(String::as_str) == Some("--fetch") {
+        let url = args.get(2).ok_or("missing url")?;
+        let output_dir = args.get(3).ok_or("missing output dir")?;
+        let mode = args.get(4).map(String::as_str).unwrap_or("http");
+        let engine = NativeToolEngine::with_web_settings(folio_ai_tools::web::WebSettings {
+            artifacts_root: Some(PathBuf::from(output_dir)),
+            ..Default::default()
+        });
+        let res = engine.dispatch_web(
+            "web_fetch",
+            json!({ "url": url, "mode": mode, "outputDir": output_dir }),
+            &AtomicBool::new(false),
+        );
+        println!("{}", serde_json::to_string(&res)?);
+        Ok(())
     } else {
-        eprintln!("Usage: folio-ai-tools-bench --direct | --rpc-server <project-root>");
+        eprintln!("Usage: folio-ai-tools-bench --direct | --rpc-server <project-root> | --fetch <url> <out> [mode]");
         std::process::exit(2);
     }
 }

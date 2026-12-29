@@ -1,108 +1,67 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
-import http from 'node:http';
-import { once } from 'node:events';
 import { webTools } from '../tools/web/tools.mjs';
+import { WorkspaceToolBridge } from '../tools/workspace/bridge.mjs';
 
-test.beforeEach(t => {
-  t.mock.method(childProcess, 'execFile', (_command, _args, _options, callback) => {
-    callback(null, 'http://127.0.0.1:7897/\r\n');
+test('webTools routes exa_search, baidu_qianfan_search, and web_fetch over native_web bridge', async () => {
+  const sent = [];
+  const bridge = new WorkspaceToolBridge(msg => sent.push(msg), 'native_web', { timeoutMs: 5000 });
+  const owner = { projectKey: 'c:\\project', sessionId: 'session-1' };
+  const tools = webTools((op, params, signal) => bridge.request(owner, op, params, signal), 'c:\\project', 'c:\\data');
+  assert.deepEqual(tools.map(t => t.name), ['exa_search', 'baidu_qianfan_search', 'web_fetch']);
+
+  // 1. Exa search forwards params without secrets and normalizes ok result
+  const pExa = tools[0].execute('c1', { query: '测试', mode: 'academic', focus: '方法' });
+  assert.equal(sent[0].channel, 'native_web');
+  assert.equal(sent[0].operation, 'exa_search');
+  assert.deepEqual(sent[0].params, { query: '测试', mode: 'academic', focus: '方法' });
+  bridge.respond({
+    ...owner,
+    id: sent[0].id,
+    result: { status: 'ok', provider: 'exa', query: '测试', mode: 'academic', candidates: [{ title: 'T', url: 'https://example.com', evidences: ['E'] }] },
   });
-});
+  const rExa = await pExa;
+  assert.equal(rExa.isError, false);
+  assert.equal(rExa.details.provider, 'exa');
+  assert.equal(rExa.details.candidates.length, 1);
 
-test('Exa reaches its destination through the system proxy instead of a direct connection', { timeout: 10000 }, async t => {
-  const connections = [];
-  const proxy = http.createServer();
-  proxy.on('connect', (request, socket) => {
-    connections.push(request.url);
-    socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  // 2. Baidu error preserves retryable and type without leaking diagnostics
+  const pBaidu = tools[1].execute('c2', { query: '测试' });
+  assert.equal(sent[1].operation, 'baidu_qianfan_search');
+  bridge.respond({
+    ...owner,
+    id: sent[1].id,
+    result: { status: 'error', error: { type: 'rate_limited', message: 'qianfan.baidubce.com 返回 HTTP 429（rate_limited）。', retryable: true, http_status: 429 } },
   });
-  proxy.listen(0, '127.0.0.1');
-  await once(proxy, 'listening');
-  t.after(() => proxy.close());
-  childProcess.execFile.mock.mockImplementation((_command, _args, options, callback) => {
-    assert.deepEqual(Object.keys(options.env).filter(name => /^(https?|all|no)_proxy$/i.test(name)), []);
-    callback(null, `http://127.0.0.1:${proxy.address().port}/`);
+  const rBaidu = await pBaidu;
+  assert.equal(rBaidu.isError, true);
+  assert.equal(rBaidu.details.error.type, 'rate_limited');
+  assert.equal(rBaidu.details.error.http_status, 429);
+  assert.equal(rBaidu.details.error.retryable, true);
+
+  // 3. web_fetch forwards PDF/HTML result directly from Rust
+  const pFetch = tools[2].execute('c3', { url: 'https://example.com/paper.pdf', mode: 'http' });
+  assert.equal(sent[2].operation, 'web_fetch');
+  bridge.respond({
+    ...owner,
+    id: sent[2].id,
+    result: { status: 'ok', kind: 'pdf', pdf_type: 'text_based', page_count: 2, needs_ocr_pages: [], markdown: '# Title', truncated: false },
   });
-  const result = await webTools(() => ({ exaApiKey: 'key' }))[0].execute('call', { query: '测试' });
-  assert.deepEqual(connections, ['api.exa.ai:443']);
-  assert.equal(result.isError, true);
-  assert.equal(result.details.error.type, 'connection_error');
+  const rFetch = await pFetch;
+  assert.equal(rFetch.isError, false);
+  assert.equal(rFetch.details.kind, 'pdf');
+  assert.equal(rFetch.details.page_count, 2);
 });
 
-test('consecutive Exa calls reuse the same mandatory proxy', async t => {
-  const network = t.mock.method(globalThis, 'fetch', async () => Response.json({ results: [] }));
-  const tool = webTools(() => ({ exaApiKey: 'key' }))[0];
-  await tool.execute('first', { query: 'first' });
-  await tool.execute('second', { query: 'second' });
-  assert.equal(childProcess.execFile.mock.callCount(), 1);
-  const first = network.mock.calls[0].arguments[1].dispatcher;
-  assert.ok(first);
-  assert.equal(network.mock.calls[1].arguments[1].dispatcher, first);
-});
-
-test('Exa reports missing system proxy configuration without trying a direct request', async t => {
-  childProcess.execFile.mock.mockImplementation((_command, _args, _options, callback) => {
-    callback(null, 'https://api.exa.ai/search');
-  });
-  const network = t.mock.method(globalThis, 'fetch', async () => Response.json({ results: [] }));
-  const result = await webTools(() => ({ exaApiKey: 'key' }))[0].execute('call', { query: '测试' });
-  assert.equal(result.details.error.type, 'configuration_error');
-  assert.equal(result.isError, true);
-  assert.equal(network.mock.callCount(), 0);
-});
-
-test('connection errors are concise failures rather than empty search results or stack traces', async t => {
-  const network = t.mock.method(globalThis, 'fetch', async () => {
-    throw new TypeError('fetch failed', { cause: new Error('private transport diagnostics') });
-  });
-  const tool = webTools(() => ({ exaApiKey: 'private-key' }))[0];
-  const result = await tool.execute('call', { query: '测试' }, new AbortController().signal);
-  assert.equal(result.isError, true);
-  assert.deepEqual(result.details, { status: 'error', error: {
-    type: 'connection_error', message: '无法连接搜索服务，请检查网络、代理或 DNS。', retryable: true,
-  } });
-  assert.doesNotMatch(result.content[0].text, /private|TypeError|\n\s+at /);
-  assert.equal(network.mock.callCount(), 1);
-});
-
-test('rate limits retain their HTTP status and retry guidance without returning the remote body', async t => {
-  t.mock.method(globalThis, 'fetch', async () => new Response('private remote diagnostics', { status: 429 }));
-  const result = await webTools(() => ({ exaApiKey: 'key' }))[0].execute('call', { query: '测试' });
-  assert.equal(result.isError, true);
-  assert.equal(result.details.error.type, 'rate_limited');
-  assert.equal(result.details.error.http_status, 429);
-  assert.equal(result.details.error.retryable, true);
-  assert.doesNotMatch(result.content[0].text, /private/);
-});
-
-test('empty search results remain successful requests with an explicit empty status', async t => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ results: [] }));
-  const result = await webTools(() => ({ exaApiKey: 'key' }))[0].execute('call', { query: '测试' });
-  assert.equal(result.isError, false);
-  assert.equal(result.details.status, 'empty');
-  assert.deepEqual(result.details.candidates, []);
-  assert.equal(result.details.error, undefined);
-});
-
-test('malformed provider responses are distinguished from searches without matches', async t => {
-  t.mock.method(globalThis, 'fetch', async () => new Response('<html>gateway error</html>'));
-  const result = await webTools(() => ({ baiduQianfanApiKey: 'key' }))[1].execute('call', { query: '测试' });
-  assert.equal(result.isError, true);
-  assert.equal(result.details.status, 'error');
-  assert.equal(result.details.error.type, 'invalid_response');
-  assert.doesNotMatch(result.content[0].text, /SyntaxError|gateway error/);
-});
-
-test('cancellation is explicitly reported and never starts a request', async t => {
-  const network = t.mock.method(globalThis, 'fetch', async () => Response.json({ results: [] }));
+test('webTools cancellation reports cancelled without starting a request', async () => {
+  let called = 0;
+  const tools = webTools(() => { called += 1; return Promise.resolve({ status: 'ok' }); }, 'c:\\project', 'c:\\data');
   const controller = new AbortController();
   controller.abort(new Error('private cancellation reason'));
-  const result = await webTools(() => ({ exaApiKey: 'key' }))[0].execute('call', { query: '测试' }, controller.signal);
+  const result = await tools[0].execute('call', { query: '测试' }, controller.signal);
+  assert.equal(result.isError, true);
   assert.equal(result.details.status, 'cancelled');
   assert.equal(result.details.error.type, 'cancelled');
-  assert.equal(result.isError, true);
-  assert.equal(network.mock.callCount(), 0);
+  assert.equal(called, 0);
   assert.doesNotMatch(result.content[0].text, /private/);
 });

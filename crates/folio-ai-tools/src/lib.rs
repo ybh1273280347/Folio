@@ -4,10 +4,13 @@
 //! on background threads, independent of GPUI windows) as well as standalone benchmarks.
 
 pub mod edit;
+pub mod html_md;
 pub mod index;
 pub mod outline;
 pub mod search;
 pub mod shared;
+pub mod web;
+pub mod web_http;
 
 use serde_json::{Value, json};
 use std::{
@@ -61,11 +64,24 @@ pub fn error_rpc_result(code: &str, message: impl Into<String>, retryable: bool)
 pub struct NativeToolEngine {
     pub index: index::ProjectIndexStore,
     pub mutation_locks: edit::FileMutationLocks,
+    pub web: web::WebEngine,
 }
 
 impl NativeToolEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_web_settings(settings: web::WebSettings) -> Self {
+        Self {
+            index: index::ProjectIndexStore::new(),
+            mutation_locks: edit::FileMutationLocks::default(),
+            web: web::WebEngine::new(settings),
+        }
+    }
+
+    pub fn dispatch_web(&self, operation: &str, params: Value, cancel: &AtomicBool) -> Value {
+        self.web.dispatch(operation, params, cancel)
     }
 
     pub fn dispatch_local(

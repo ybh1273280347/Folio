@@ -111,7 +111,7 @@ pub struct Host {
     stdin: mpsc::Sender<Option<String>>,
     routes: Arc<Mutex<HashMap<String, Route>>>,
     project_roots: Arc<Mutex<HashMap<String, PathBuf>>>,
-    _native_tools: Arc<folio_ai_tools::NativeToolEngine>,
+    native_tools: Arc<folio_ai_tools::NativeToolEngine>,
     native_cancels: Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>>,
     child: Arc<Mutex<Child>>,
     alive: Arc<AtomicBool>,
@@ -122,7 +122,7 @@ pub struct Host {
 }
 
 fn is_native_tool_channel(channel: &str) -> bool {
-    matches!(channel, "native_local")
+    matches!(channel, "native_local" | "native_web")
 }
 
 fn handle_native_tool_message(
@@ -200,6 +200,7 @@ fn handle_native_tool_message(
     std::thread::spawn(move || {
         let result = match request.channel.as_str() {
             "native_local" => tools.dispatch_local(&root, &operation, params, &cancel),
+            "native_web" => tools.dispatch_web(&operation, params, &cancel),
             other => folio_ai_tools::error_rpc_result(
                 "unknown_channel",
                 format!("Unsupported native channel: {other}"),
@@ -312,7 +313,16 @@ impl Host {
         });
         let routes: Arc<Mutex<HashMap<String, Route>>> = Arc::default();
         let project_roots: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::default();
-        let native_tools = Arc::new(folio_ai_tools::NativeToolEngine::new());
+        let artifacts_root = crate::storage::data_directory()
+            .ok()
+            .map(|dir| dir.join("ai-artifacts"));
+        let native_tools = Arc::new(folio_ai_tools::NativeToolEngine::with_web_settings(
+            folio_ai_tools::web::WebSettings {
+                exa_api_key: settings.exa_api_key.clone(),
+                baidu_qianfan_api_key: settings.baidu_qianfan_api_key.clone(),
+                artifacts_root,
+            },
+        ));
         let native_cancels: Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>> =
             Arc::default();
         let next = Arc::new(AtomicU64::new(1));
@@ -433,7 +443,7 @@ impl Host {
             stdin: tx,
             routes,
             project_roots,
-            _native_tools: native_tools,
+            native_tools,
             native_cancels,
             child,
             alive,
@@ -680,6 +690,19 @@ impl RpcClient {
         }
     }
     pub fn send(&self, mut payload: Value) -> Result<String, String> {
+        if payload.get("type").and_then(Value::as_str) == Some("configure") {
+            if let Some(settings) = payload.get("settings") {
+                if let Ok(parsed) = serde_json::from_value::<AiSettings>(settings.clone()) {
+                    self.host.native_tools.web.update_settings(
+                        folio_ai_tools::web::WebSettings {
+                            exa_api_key: parsed.exa_api_key,
+                            baidu_qianfan_api_key: parsed.baidu_qianfan_api_key,
+                            artifacts_root: None,
+                        },
+                    );
+                }
+            }
+        }
         let id = format!("req-{}", self.host.next.fetch_add(1, Ordering::Relaxed));
         let obj = payload.as_object_mut().expect("host command object");
         obj.insert("requestId".into(), json!(id));

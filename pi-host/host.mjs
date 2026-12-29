@@ -114,6 +114,14 @@ const workspaceToolChannels = new Map([
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['batch_search', 'quick_outline', 'read_slices'].includes(operation),
   },
+  {
+    channel: 'native_web',
+    factory: (request, record) => webTools(request, record.cwd, root),
+    timeoutMs: 45_000,
+    timeouts: { web_fetch: 65_000 },
+    timeoutMessage: 'Folio 原生联网工具在限定时间内没有响应。',
+    retryableForError: (_operation, error) => error.code === 'workspace_tool_timeout',
+  },
 ].map(({ channel, factory, ...bridgeOptions }) => [channel, {
   bridge: new WorkspaceToolBridge(send, channel, bridgeOptions),
   factory,
@@ -298,7 +306,7 @@ async function createRecord(cwd, manager, replacement) {
   ] });
   await loader.reload();
   const { session } = await createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
-    resourceLoader: loader, customTools: [pythonTool(cwd), ...webTools(() => settings, cwd, root),
+    resourceLoader: loader, customTools: [pythonTool(cwd),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] });
   record.session = session;

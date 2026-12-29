@@ -21,9 +21,9 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 
 - 运行时入口：[host.mjs](host.mjs)
 - 会话生命周期与初始化去重：[sessions/registry.mjs](sessions/registry.mjs)。宿主持有 Pi SDK 装配、JSONL 命令分派和与 GPUI 的通信。
-- Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、rag、tag 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
-- 本地工具：[tools/local/](tools/local/) 管理本机执行工具（`python.mjs`、`command-policy.mjs` 以及 `batch/` 下的 `batch_search`、`quick_outline`、`read_slices`、`apply_edits`）。
-- 联网工具：[tools/web/](tools/web/) 管理搜索、抓取和抓取脚本。
+- Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、rag、tag、trash、native_local 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
+- 本地工具：[tools/local/](tools/local/) 管理本机子进程工具（`python.mjs`、`command-policy.mjs`）。批量检索、大纲、切片与编辑（`batch_search`、`quick_outline`、`read_slices`、`apply_edits`）已迁入 Rust [folio-ai-tools](../crates/folio-ai-tools/src/lib.rs)，经 `native_local` 通道执行，并在宿主侧与 Pi 内置 `edit`/`write` 共享 `withFileMutationQueue`。
+- 联网工具：[tools/web/](tools/web/) 的 `exa_search`、`baidu_qianfan_search` 与静态/PDF `web_fetch` 经 `native_web` 通道由 Rust `folio-ai-tools` 执行（API Key 留在 Rust 进程，Exa 经 WinHTTP 强制校验系统代理并拒绝直连）；动态 JS 网页（`mode=dynamic`）继续委托 `fetch.py` 与 Patchright/Scrapling。
 - 共用工具错误类型：[ToolFailure](tools/tool-result.mjs)
 - 开发测试：`test/`（仅测试用，不进入发行包）
 - 打包脚本：[../scripts/package.ps1](../scripts/package.ps1)
