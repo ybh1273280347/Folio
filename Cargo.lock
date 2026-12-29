@@ -2611,6 +2611,7 @@ dependencies = [
  "roughr",
  "serde",
  "serde_json",
+ "unicode-segmentation",
  "usvg 0.47.0",
  "uuid",
  "windows 0.62.2",

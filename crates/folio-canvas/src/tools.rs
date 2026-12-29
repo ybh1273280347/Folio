@@ -80,6 +80,8 @@ pub enum DragState {
     /// Freehand stroke in progress.
     Freedraw {
         collector: crate::ink::InkCollector,
+        ribbon: crate::ink::outline::LiveRibbon,
+        sampled: crate::render::rough::WorldGeom,
         seed: u64,
     },
     /// Moving the current selection.

@@ -2,6 +2,8 @@
 //! with Folio bidirectional document anchors and SQLite backlink indexing.
 
 pub mod board;
+mod draft;
+pub use draft::CanvasDraft;
 pub mod index;
 
 pub use board::{

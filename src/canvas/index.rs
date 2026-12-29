@@ -1,7 +1,8 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
 use crate::files::remap_project_path;
-use folio_canvas::{ElementKind, ElementLink, SceneFile};
+use folio_canvas::SceneFile;
+use super::draft::{LinkRow, extract_links};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{fs, path::Path};
 
@@ -41,7 +42,8 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
         let rows = stmt
             .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?)))
             .map_err(|e| e.to_string())?;
-        for (name, pk) in rows.filter_map(Result::ok) {
+        for row in rows {
+            let (name, pk) = row.map_err(|e| e.to_string())?;
             if name == "trash_id" {
                 has_trash_col = true;
                 trash_in_pk = pk > 0;
@@ -99,61 +101,46 @@ pub fn sync_canvas_links(
     canvas_path: &str,
     doc: &SceneFile,
 ) -> Result<(), String> {
-    let normalized_canvas = canvas_path.replace('\\', "/");
-    let mut links = Vec::new();
-    for el in &doc.elements {
-        if let ElementKind::NoteCard { anchor, file, .. } = &el.kind {
-            let target_path = if !anchor.target_path().is_empty() {
-                anchor.target_path().replace('\\', "/")
-            } else if let Some(f) = file.as_deref() {
-                f.replace('\\', "/")
-            } else {
-                continue;
-            };
-            if target_path.is_empty() {
-                continue;
-            }
-            let preview = el.note_card_display_label();
-            links.push((
-                el.id.to_string(),
-                target_path,
-                anchor.kind_label(),
-                preview,
-                anchor.anchor_ref(),
-            ));
-        } else if let Some(ElementLink::Document { anchor }) = &el.link {
-            let target_path = anchor.target_path().replace('\\', "/");
-            if target_path.is_empty() {
-                continue;
-            }
-            let label = el
-                .text()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.lines().next().unwrap_or("").chars().take(48).collect())
-                .unwrap_or_else(|| {
-                    Path::new(&target_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&target_path)
-                        .to_owned()
-                });
-            links.push((
-                el.id.to_string(),
-                target_path,
-                anchor.kind_label(),
-                label,
-                anchor.anchor_ref(),
-            ));
+    CanvasIndex::default().sync(db_path, canvas_path, &extract_links(doc)).map(|_| ())
+}
+
+#[derive(Default)]
+pub struct CanvasIndex {
+    db: Option<(std::path::PathBuf, Connection)>,
+}
+
+impl CanvasIndex {
+    pub fn sync(&mut self, path: &Path, canvas: &str, links: &[LinkRow]) -> Result<bool, String> {
+        if self.db.as_ref().is_none_or(|(old, _)| old != path) || !path.exists() {
+            self.db = open_links_db(path, !links.is_empty())?.map(|conn| (path.to_owned(), conn));
+        }
+        let Some((_, conn)) = &mut self.db else { return Ok(false) };
+        let normalized = canvas.replace('\\', "/");
+        if links_match(conn, &normalized, links).map_err(|e| e.to_string())? {
+            return Ok(false);
+        }
+        write_links(conn, &normalized, links)?;
+        Ok(true)
+    }
+}
+
+fn links_match(conn: &Connection, path: &str, links: &[LinkRow]) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT node_id, target_path, anchor_kind, label, anchor_ref FROM canvas_links
+         WHERE canvas_path = ?1 AND trash_id = '' ORDER BY node_id")?;
+    let mut rows = stmt.query([path])?;
+    for (id, target, kind, label, anchor) in links {
+        let Some(row) = rows.next()? else { return Ok(false) };
+        if row.get_ref(0)?.as_str()? != id || row.get_ref(1)?.as_str()? != target
+            || row.get_ref(2)?.as_str()? != *kind || row.get_ref(3)?.as_str()? != label
+            || row.get_ref(4)?.as_str()? != anchor {
+            return Ok(false);
         }
     }
+    Ok(rows.next()?.is_none())
+}
 
-    if links.is_empty() && !db_path.exists() {
-        return Ok(());
-    }
-    let Some(mut conn) = open_links_db(db_path, !links.is_empty())? else {
-        return Ok(());
-    };
+fn write_links(conn: &mut Connection, normalized_canvas: &str, links: &[LinkRow]) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
@@ -354,7 +341,21 @@ pub fn relocate_canvas_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_canvas::{Element, ElementStyle, KnowledgeAnchor, Scene, WPoint};
+    use folio_canvas::{Element, ElementKind, ElementLink, ElementStyle, KnowledgeAnchor, Scene, WPoint};
+
+    #[test]
+    fn cached_writer_tracks_latest_saved_links_across_removal_and_restore() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("links.sqlite3");
+        let mut writer = CanvasIndex::default();
+        let row = [("node".into(), "a.md".into(), "quote", "A".into(), "md_quote:1".into())];
+        writer.sync(&db, "board.canvas", &row).unwrap();
+        remove_canvas_links(&db, "board.canvas").unwrap();
+        writer.sync(&db, "board.canvas", &row).unwrap();
+        assert_eq!(backlinks_for(&db, "a.md")[0].anchor_ref, "md_quote:1");
+        writer.sync(&db, "board.canvas", &[]).unwrap();
+        assert!(backlinks_for(&db, "a.md").is_empty());
+    }
 
     #[test]
     fn sync_and_query_canvas_backlinks() {

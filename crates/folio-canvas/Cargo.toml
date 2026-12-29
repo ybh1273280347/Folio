@@ -22,6 +22,7 @@ rough_piet = "0.13"
 roughr = "0.12"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+unicode-segmentation = "1"
 usvg = { version = "0.47.0", features = ["system-fonts", "text"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 

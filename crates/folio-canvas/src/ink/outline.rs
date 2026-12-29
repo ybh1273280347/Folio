@@ -26,6 +26,81 @@ fn width_at(widths: &[f64], i: usize) -> f64 {
     }
 }
 
+/// A new sample only changes the previous end normal and the end cap.
+/// Keep a single contour so self-intersections and opacity match the final fill.
+#[derive(Debug, Default)]
+pub struct LiveRibbon {
+    left: Vec<WPoint>,
+    right: Vec<WPoint>,
+    cap: Vec<WPoint>,
+    width: f64,
+}
+
+impl LiveRibbon {
+    pub fn update(&mut self, points: &[WPoint], ratios: &[f64], width: f64) {
+        if self.width != width {
+            self.left.clear();
+            self.right.clear();
+            self.width = width;
+        }
+        if points.len() == 1 {
+            self.cap = dot_outline(points[0], (width * ratios[0]).max(0.5));
+            return;
+        }
+        let next = if self.left.is_empty() {
+            2
+        } else {
+            self.right.len() + 3
+        };
+        for end in next..=points.len() {
+            let start = end.saturating_sub(3);
+            let mut widths = [0.; 3];
+            for (w, ratio) in widths.iter_mut().zip(&ratios[start..end]) {
+                *w = width * ratio;
+            }
+            let tail = ribbon_outline(&points[start..end], &widths);
+            let cap = CAP_SEGMENTS + 1;
+            if end == 2 {
+                self.left.extend_from_slice(&tail[..cap]);
+            } else {
+                self.left.push(tail[cap]);
+                self.right.push(*tail.last().unwrap());
+            }
+            let offset = cap + usize::from(end > 2);
+            self.cap.clear();
+            self.cap.extend_from_slice(&tail[offset..offset + cap]);
+        }
+    }
+
+    pub fn contour(&self) -> impl Iterator<Item = WPoint> + '_ {
+        self.left
+            .iter()
+            .chain(&self.cap)
+            .chain(self.right.iter().rev())
+            .copied()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn live_ribbon_preserves_pressure_caps_and_reversals() {
+    let p = [
+        WPoint::new(0., 2.),
+        WPoint::new(1., 3.),
+        WPoint::new(0., 2.),
+        WPoint::new(6., 3.),
+    ];
+    let widths = [0.2, 1., 0.5, 1.5];
+    let mut ribbon = LiveRibbon::default();
+    ribbon.update(&p[..2], &widths[..2], 1.);
+    ribbon.update(&p[..3], &widths[..3], 1.);
+    ribbon.update(&p, &widths, 1.);
+    assert_eq!(
+        ribbon.contour().collect::<Vec<_>>(),
+        ribbon_outline(&p, &widths)
+    );
+}
+
 pub fn ribbon_outline(points: &[WPoint], widths: &[f64]) -> Vec<WPoint> {
     let n = points.len();
     if n < 2 {

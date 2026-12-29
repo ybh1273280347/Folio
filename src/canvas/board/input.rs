@@ -397,7 +397,15 @@ impl CanvasPane {
                 let hw_p = stylus.map(|s| f64::from(s.pressure));
                 collector.push_with_pressure(world, hw_p);
                 self.selection.clear();
-                self.drag = DragState::Freedraw { collector, seed };
+                self.drag = DragState::Freedraw {
+                    collector, seed, ribbon: Default::default(),
+                    sampled: folio_canvas::render::rough::WorldGeom::Empty,
+                };
+                let mut draft = Element::new(ElementKind::Freedraw {
+                    points: Vec::new(), widths: Vec::new(),
+                }, WBounds::default(), self.style.clone());
+                draft.seed = seed;
+                self.draft = Some(draft);
                 self.update_freedraw_draft();
                 cx.notify();
             }
@@ -869,7 +877,7 @@ impl CanvasPane {
                     }
                 }
             }
-            DragState::Freedraw { collector, seed } => {
+            DragState::Freedraw { collector, seed, .. } => {
                 self.draft = None;
                 let stroke = collector.finish();
                 if !stroke.points.is_empty() {
@@ -902,6 +910,7 @@ impl CanvasPane {
                 if !pending.is_empty() {
                     self.history.record(&self.scene);
                     self.scene.remove_selection(&pending);
+                    self.render_cache.retain_scene(&self.scene);
                     self.selection.retain(|id| !pending.contains(id));
                     mutated = true;
                 }
@@ -1190,22 +1199,24 @@ impl CanvasPane {
     }
 
     fn update_freedraw_draft(&mut self) {
-        let DragState::Freedraw { collector, seed } = &self.drag else {
+        use folio_canvas::render::rough::WorldGeom;
+        let DragState::Freedraw { collector, ribbon, sampled, seed } = &mut self.drag else {
             return;
         };
-        let pts = collector.points().to_vec();
-        let widths = collector.widths().to_vec();
-        let seed = *seed;
-        if pts.is_empty() {
-            return;
+        let draft = self.draft.as_mut().unwrap();
+        if draft.style != self.style {
+            draft.style.clone_from(&self.style);
+            *sampled = WorldGeom::Empty;
         }
-        let mut el = Element::from_absolute_points(
-            |points| ElementKind::Freedraw { points, widths },
-            pts,
-            self.style.clone(),
-        );
-        el.seed = seed;
-        self.draft = Some(el);
+        if self.style.brush.is_none() || collector.len() == 1 {
+            ribbon.update(collector.points(), collector.widths(), self.style.stroke_width);
+        } else {
+            if matches!(sampled, WorldGeom::Empty) {
+                *sampled = WorldGeom::Sampled(Default::default());
+            }
+            let WorldGeom::Sampled(stroke) = sampled else { unreachable!() };
+            stroke.update(collector.points(), &self.style, *seed, 0.);
+        }
     }
 
     pub(super) fn begin_new_text_at(

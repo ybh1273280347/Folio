@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+use super::CanvasDraft;
 
 use folio_canvas::assets::{ImageCache, probe_image_dimensions};
 use folio_canvas::export::{ExportFormat, ExportOptions, collect_export_elements, export_to_file};
@@ -146,7 +147,7 @@ impl Render for CanvasExcerptDragView {
 
 #[derive(Clone, Debug)]
 pub enum CanvasEvent {
-    Change(String),
+    Change(Arc<CanvasDraft>),
     Focus,
     FilesChanged,
     Notice(String),
@@ -184,7 +185,7 @@ pub(super) struct EditingState {
 
 pub struct CanvasPane {
     file_path: PathBuf,
-    last_synced_json: String,
+    published: Arc<CanvasDraft>,
     parse_error: Option<String>,
 
     pub(super) scene: Scene,
@@ -233,6 +234,7 @@ pub struct CanvasPane {
     pub(super) focus_handle: FocusHandle,
 
     pub(super) render_cache: RenderCache,
+    grid_cache: folio_canvas::render::DotGrid,
     pub(super) text_cache: TextCache,
     pub(super) image_cache: ImageCache,
 
@@ -258,7 +260,7 @@ impl Focusable for CanvasPane {
 
 impl CanvasPane {
     pub fn new(
-        text: &str,
+        published: Arc<CanvasDraft>,
         file_path: PathBuf,
         math: Entity<MathRenderer>,
         window: &mut Window,
@@ -276,12 +278,12 @@ impl CanvasPane {
             }
         });
         let (scene, camera, show_grid, canvas_background, parse_error, needs_fit) =
-            match SceneFile::parse(text) {
+            match &published.file {
                 Ok(file) => {
                     let needs_fit =
                         !file.elements.is_empty() && file.camera == Camera::default();
                     (
-                        Scene::from_elements(file.elements),
+                        Scene::from_elements(file.elements.clone()),
                         file.camera,
                         file.show_grid,
                         file.background,
@@ -308,7 +310,7 @@ impl CanvasPane {
 
         Self {
             file_path,
-            last_synced_json: text.to_owned(),
+            published,
             parse_error,
             scene,
             camera,
@@ -352,6 +354,7 @@ impl CanvasPane {
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             focus_handle: cx.focus_handle(),
             render_cache: RenderCache::new(),
+            grid_cache: Default::default(),
             text_cache: TextCache::new(),
             image_cache: ImageCache::new(),
             md_extensions,
@@ -406,8 +409,8 @@ impl CanvasPane {
         cx.notify();
     }
 
-    pub fn is_current_draft(&self, text: &str) -> bool {
-        self.last_synced_json == text
+    pub fn is_current_draft(&self, draft: &Arc<CanvasDraft>) -> bool {
+        Arc::ptr_eq(&self.published, draft)
     }
 
     pub fn show_grid(&self) -> bool {
@@ -425,7 +428,7 @@ impl CanvasPane {
 
     pub fn to_json_pretty(&self) -> String {
         if self.parse_error.is_some() {
-            return self.last_synced_json.clone();
+            return self.published.text().to_owned();
         }
         SceneFile::new(
             &self.scene,
@@ -442,18 +445,18 @@ impl CanvasPane {
         self.selection.iter().map(|id| id.to_string()).collect()
     }
 
-    pub fn sync_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.last_synced_json == text {
+    pub fn sync_draft(&mut self, draft: Arc<CanvasDraft>, cx: &mut Context<Self>) {
+        if self.is_current_draft(&draft) {
             return;
         }
-        self.last_synced_json = text.to_owned();
-        match SceneFile::parse(text) {
+        self.published = draft;
+        match &self.published.file {
             Ok(file) => {
-                if self.scene.elements() != file.elements {
+                if !file.same_elements(self.scene.elements()) {
                     self.history.clear();
                     self.drag = DragState::Idle;
                     self.draft = None;
-                    self.scene = Scene::from_elements(file.elements);
+                    self.scene = Scene::from_elements(file.elements.clone());
                     self.render_cache.retain_scene(&self.scene);
                 }
                 self.show_grid = file.show_grid;
@@ -519,7 +522,7 @@ impl CanvasPane {
         moves: &[(String, String)],
         is_folder: bool,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
+    ) -> Option<Arc<CanvasDraft>> {
         self.history.relocate_paths(moves, is_folder);
         for el in &mut self.clipboard_elements {
             el.relocate_paths(moves, is_folder);
@@ -527,10 +530,10 @@ impl CanvasPane {
         if self.parse_error.is_some() || !self.scene.relocate_paths(moves, is_folder) {
             return None;
         }
-        let next = self.to_json_pretty();
-        self.last_synced_json = next.clone();
+        self.published = CanvasDraft::new(SceneFile::new(&self.scene, self.camera,
+            self.show_grid, self.canvas_background));
         cx.notify();
-        Some(next)
+        Some(self.published.clone())
     }
 
     pub fn export_to(
@@ -1044,6 +1047,7 @@ impl CanvasPane {
         }
         self.history.record(&self.scene);
         self.scene.remove_selection(&self.selection.drain(..).collect());
+        self.render_cache.retain_scene(&self.scene);
         self.emit_change(cx);
         cx.notify();
     }
@@ -1099,6 +1103,7 @@ impl CanvasPane {
 
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
         if self.history.undo(&mut self.scene) {
+            self.render_cache.retain_scene(&self.scene);
             self.selection.retain(|id| self.scene.get(*id).is_some());
             self.emit_change(cx);
             cx.notify();
@@ -1107,6 +1112,7 @@ impl CanvasPane {
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
         if self.history.redo(&mut self.scene) {
+            self.render_cache.retain_scene(&self.scene);
             self.selection.retain(|id| self.scene.get(*id).is_some());
             self.emit_change(cx);
             cx.notify();
@@ -1178,10 +1184,9 @@ impl CanvasPane {
         if self.parse_error.is_some() {
             return;
         }
-        self.render_cache.retain_scene(&self.scene);
-        let json = self.to_json_pretty();
-        self.last_synced_json = json.clone();
-        cx.emit(CanvasEvent::Change(json));
+        self.published = CanvasDraft::new(SceneFile::new(&self.scene, self.camera,
+            self.show_grid, self.canvas_background));
+        cx.emit(CanvasEvent::Change(self.published.clone()));
     }
 
     fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1413,8 +1418,8 @@ impl Render for CanvasPane {
             },
             move |_bounds, paint: BoardPaint, window, cx| {
                 window.paint_quad(paint.background);
-                for q in paint.grid {
-                    window.paint_quad(q);
+                for row in paint.grid {
+                    window.paint_path(row.path, row.color);
                 }
                 for item in paint.items {
                     match item {

@@ -355,6 +355,7 @@ pub(super) struct Documents {
     source_version: u64,
     document_watch: DocumentWatch,
     canvas_links_indexed: bool,
+    canvas_index: crate::canvas::index::CanvasIndex,
 }
 
 impl Documents {
@@ -870,17 +871,28 @@ impl Workspace {
         });
     }
 
-    pub(super) fn edit_canvas_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
-        self.edit_document(path, text, cx);
+    pub(super) fn edit_canvas_document(&mut self, path: &str, draft: std::sync::Arc<crate::canvas::CanvasDraft>, cx: &mut Context<Self>) {
+        let document = self.documents.open.get_mut(path).unwrap();
+        let snapshot = draft.clone();
+        let delay = cx.background_executor().timer(Duration::from_millis(120));
+        let prepare = cx.background_executor().spawn(async move {
+            delay.await;
+            snapshot.links();
+            snapshot.text();
+        });
+        document.buffer.set_canvas(draft, prepare);
+        document.last_edit = Instant::now();
+        self.documents.source_version += 1;
         self.documents.canvas_changed.remove(path);
         self.sync_canvas_panes(path, cx);
     }
 
-    fn sync_canvas_panes(&self, path: &str, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.open.get(path) {
+    fn sync_canvas_panes(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.open.get_mut(path) {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.canvas_panes.get(&PaneKey::new(path, role)) {
-                    pane.update(cx, |pane, cx| pane.sync_text(document.buffer.text(), cx));
+                    let draft = document.buffer.canvas_draft();
+                    pane.update(cx, |pane, cx| pane.sync_draft(draft, cx));
                 }
             }
         }
@@ -989,9 +1001,14 @@ impl Workspace {
         };
         match result {
             Ok(saved) => {
-                let saved_text = saved.text.clone();
+                let draft = document.buffer.canvas().cloned();
+                let saved_text = if draft.is_some() { String::new() } else { saved.text.clone() };
                 document.buffer.apply_save(SaveOutcome::Saved(saved));
-                self.sync_canvas_index_from_text(path, &saved_text, cx);
+                if let Some(draft) = draft {
+                    self.sync_saved_canvas(path, &draft, cx);
+                } else {
+                    self.sync_canvas_index_from_text(path, &saved_text, cx);
+                }
                 if files::is_markdown(path) {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);

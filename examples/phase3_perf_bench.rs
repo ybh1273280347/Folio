@@ -1,6 +1,9 @@
 use folio_canvas::{Element, Scene};
+#[path = "../src/canvas/draft.rs"]
+mod draft;
+use draft::CanvasDraft;
 use folio_canvas::{
-    render::{self, cache::RenderCache, rough},
+    render::{self, cache::RenderCache},
     *,
 };
 use gpui_kit::{prelude::*, *};
@@ -27,10 +30,23 @@ fn measure<T>(name: &str, n: usize, mut f: impl FnMut(usize) -> T) {
     );
 }
 
-struct Bench;
+struct Bench(Arc<render::DotGrid>);
 impl Render for Bench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let grid = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                let rows = grid.paths(&Camera::default(), bounds, black());
+                rows
+            },
+            |_, rows, window, _| {
+                for row in rows {
+                    window.paint_path(row.path, row.color);
+                }
+            },
+        )
+        .w(px(900.))
+        .h(px(560.))
     }
 }
 
@@ -64,12 +80,15 @@ fn main() {
     if stage == "a" {
         return;
     }
-    if stage.is_empty() || stage == "b" {
+    if stage.is_empty() || stage == "b" || stage == "samples" {
         let mut e = Arc::new((*scene.elements()[0]).clone());
         let cache = RenderCache::new();
         let mut camera = Camera::default();
         let mut last = cache.geometry(&e);
-        for mode in ["still", "move", "zoom", "width"] {
+        for mode in ["still", "move", "zoom", "width"]
+            .into_iter()
+            .filter(|_| stage != "samples")
+        {
             let mut hits = 0;
             measure(mode, 100, |_| {
                 match mode {
@@ -78,7 +97,8 @@ fn main() {
                     "width" => Arc::make_mut(&mut e).style.stroke_width += 0.01,
                     _ => (),
                 }
-                let (geom, paths) = cache.paths(&e, &camera, point(px(0.), px(0.)), 1., e.style.stroke);
+                let (geom, paths) =
+                    cache.paths(&e, &camera, point(px(0.), px(0.)), 1., e.style.stroke);
                 hits += Arc::ptr_eq(&last, &geom) as usize;
                 last = geom;
                 paths
@@ -110,6 +130,10 @@ fn main() {
             vec![WPoint::new(-100., 30.), WPoint::new(0., 30.)],
             ElementStyle::default(),
         ));
+        if stage == "samples" {
+            samples(&scene, &big);
+            return;
+        }
         measure("lookup", 1000, |i| big.get(ids[3999 + i]));
         measure("selection", 60, |_| {
             ids[2999..]
@@ -125,37 +149,60 @@ fn main() {
     if stage == "b" {
         return;
     }
-    let file = SceneFile::new(&scene, Camera::default(), true, None);
-    let json = file.to_json_pretty().unwrap();
-    println!("bytes={}", json.len());
-    measure("commit", 10, |_| {
-        SceneFile::new(&scene, Camera::default(), true, None)
-            .to_json_pretty()
-            .unwrap()
-    });
-    measure("parse", 10, |_| SceneFile::parse(&json).unwrap());
-    for n in [500, 2000, 5000] {
+    let frames = stage == "frames";
+    let preview_only = stage == "preview" || frames;
+    if !preview_only {
+        let file = SceneFile::new(&scene, Camera::default(), true, None);
+        let json = file.to_json_pretty().unwrap();
+        println!("bytes={}", json.len());
+        measure("commit", 10, |_| {
+            SceneFile::new(&scene, Camera::default(), true, None)
+                .to_json_pretty()
+                .unwrap()
+        });
+        measure("parse", 10, |_| SceneFile::parse(&json).unwrap());
+        let mut latest = CanvasDraft::parse(&json);
+        let moving = scene.elements()[0].id;
+        measure("publish", 10, |_| {
+            scene.translate_selection(&[moving], 1., 0.);
+            latest = CanvasDraft::new(SceneFile::new(&scene, Camera::default(), true, None));
+        });
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                black_box(latest.links());
+                black_box(latest.text());
+            });
+        });
+        println!("prepare latest {:?}", start.elapsed());
+        measure("prepared", 100, |_| (latest.text(), latest.links()));
+        assert_eq!(
+            SceneFile::parse(latest.text()).unwrap(),
+            *latest.file.as_ref().unwrap()
+        );
+    }
+    for n in [500, 2000, 5000].into_iter().filter(|_| !frames) {
         let mut ink = ink::InkCollector::new(1., true);
+        let mut ribbon = ink::outline::LiveRibbon::default();
+        let style = ElementStyle::default();
         measure("preview", n, |i| {
             ink.push_at(
                 WPoint::new(i as f64 * 3., (i % 17) as f64),
                 i as f64 * 4.,
                 None,
             );
-            let widths = ink.widths().to_vec();
-            let mut el = Element::from_absolute_points(
-                |points| ElementKind::Freedraw { points, widths },
-                ink.points().to_vec(),
-                ElementStyle::default(),
-            );
-            el.seed = 42;
-            rough::world_geometry(&el)
+            ribbon.update(ink.points(), ink.widths(), style.stroke_width);
+            black_box(&ribbon);
         });
     }
-    for (w, z) in [(1920., 1.), (2560., 0.8)] {
+    for (w, z) in [(1920., 1.), (2560., 0.8)]
+        .into_iter()
+        .filter(|_| !preview_only)
+    {
         let viewport = Bounds::new(point(px(0.), px(0.)), size(px(w), px(w * 0.5625)));
+        let grid = render::DotGrid::default();
         measure("grid", 60, |_| {
-            render::dot_grid(
+            grid.paths(
                 &Camera {
                     zoom: z,
                     ..Default::default()
@@ -165,17 +212,21 @@ fn main() {
             )
         });
     }
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         let open = gpui_kit::open_window(
             WindowOptions {
-                show: false,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(40.), px(40.)),
+                    size(px(960.), px(640.)),
+                ))),
+                show: frames,
                 focus: false,
                 ..Default::default()
             },
             cx,
-            |window, cx| {
-                for n in [16, 64, 256] {
+            move |window, cx| {
+                for n in [16, 64, 256].into_iter().filter(|_| !preview_only) {
                     let s = "画布 Folio abc e\u{301} 🖊️ ".repeat(n);
                     println!("chars={}", s.chars().count());
                     measure("wrap", 10, |i| {
@@ -194,13 +245,164 @@ fn main() {
                         )
                     });
                 }
-                cx.new(|_| Bench)
+                let s = "中  e\u{301}👨‍👩‍👧‍👦\n\nFolio";
+                let (lines, _) = render::shape_text(
+                    s,
+                    16.,
+                    &Camera::default(),
+                    black(),
+                    Some(1.),
+                    render::SYSTEM_FONT,
+                    &Default::default(),
+                    window,
+                );
+                let parts: Vec<_> = lines.iter().map(|l| &s[l.byte_range.clone()]).collect();
+                assert_eq!(parts.concat(), s.replace('\n', ""));
+                assert!(parts.contains(&"e\u{301}"));
+                assert!(parts.contains(&"👨‍👩‍👧‍👦"));
+                cx.new(|_| Bench(Default::default()))
             },
         );
         cx.spawn(async move |cx| {
-            let _window = open.await.unwrap();
+            let (win, _view) = open.await.unwrap();
+            win.update(cx, |_, window, cx| {
+                if !frames {
+                    return;
+                }
+                println!("grid frame {:?}", window.viewport_size());
+                assert!(
+                    window.viewport_size().width >= px(800.)
+                        && window.viewport_size().height >= px(480.)
+                );
+                measure("window.draw grid", 20, |_| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            })
+            .unwrap();
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
+}
+
+fn samples(ink: &Scene, big: &Scene) {
+    use std::fs;
+    let dir = std::path::Path::new("target/phase3-acceptance/samples");
+    fs::create_dir_all(dir.join(".folio")).unwrap();
+    let write = |name: &str, scene: &Scene, zoom: f64| {
+        let json = SceneFile::new(
+            scene,
+            Camera {
+                x: -48.,
+                y: -48.,
+                zoom,
+            },
+            true,
+            None,
+        )
+        .to_json_pretty()
+        .unwrap();
+        assert_eq!(
+            SceneFile::parse(&json).unwrap().elements.len(),
+            scene.elements().len()
+        );
+        fs::write(dir.join(name), json).unwrap();
+    };
+    write("02-Ink.canvas", ink, 0.55);
+    write("03-Layers.canvas", big, 0.6);
+    let mut scene = Scene::new();
+    let mut text = Element::new_text(
+        WPoint::new(10., 300.),
+        "画布 Folio  中文与 English 🖊️ e\u{301}   longwordwithoutspaces1234567890\n".repeat(42),
+        17.,
+        render::SYSTEM_FONT.into(),
+        folio_canvas::TextAlign::Left,
+        ElementStyle::default(),
+    );
+    if let ElementKind::Text { wrap_width, .. } = &mut text.kind {
+        *wrap_width = Some(470.);
+    }
+    scene.add(text);
+    for (i, brush) in [
+        None,
+        Some(Brush::Ink),
+        Some(Brush::Pencil),
+        Some(Brush::DryBrush),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut e = Element::new(
+            ElementKind::Freedraw {
+                points: (0..180)
+                    .map(|x| WPoint::new(x as f64 * 2., 20. + 20. * (x as f64 / 12.).sin()))
+                    .collect(),
+                widths: (0..180).map(|x| 0.25 + x as f64 / 180.).collect(),
+            },
+            WBounds::new(560., 310. + i as f64 * 85., 358., 40.),
+            ElementStyle {
+                brush,
+                stroke: 0x2467bc,
+                stroke_width: 6.,
+                opacity: 0.8,
+                ..Default::default()
+            },
+        );
+        e.seed = 42;
+        scene.add(e);
+    }
+    let a = scene.add(Element::new_note_card(
+        WPoint::new(10., 10.),
+        KnowledgeAnchor::MarkdownQuote {
+            path: "Note.md".into(),
+            quote: "Folio 画布反链验收".into(),
+            occurrence: 0,
+            heading_path: vec![],
+            line_hint: None,
+        },
+        Some("移动这张卡片，检查箭头起点。".into()),
+        ElementStyle::default(),
+    ));
+    let b = scene.add(Element::new_note_card(
+        WPoint::new(560., 10.),
+        KnowledgeAnchor::PdfAnnotation {
+            path: "Paper.pdf".into(),
+            annotation_id: 1,
+            page: 1,
+            quote: "Folio".into(),
+            rects: vec![NormalizedRect {
+                x: 0.05882353,
+                y: 0.03156566,
+                w: 0.03594771,
+                h: 0.01010101,
+            }],
+        },
+        Some("打开第一页批注，检查反链。".into()),
+        ElementStyle::default(),
+    ));
+    scene.add(Element::from_absolute_points(
+        |points| ElementKind::Arrow {
+            points,
+            start_arrowhead: false,
+            end_arrowhead: true,
+            start_binding: Some(EndpointBinding {
+                element_id: a,
+                rel_x: 1.,
+                rel_y: 0.5,
+            }),
+            end_binding: Some(EndpointBinding {
+                element_id: b,
+                rel_x: 0.,
+                rel_y: 0.5,
+            }),
+        },
+        vec![
+            scene.get(a).unwrap().bounds.anchor_point(1., 0.5),
+            scene.get(b).unwrap().bounds.anchor_point(0., 0.5),
+        ],
+        ElementStyle::default(),
+    ));
+    write("01-Links.canvas", &scene, 0.85);
+    fs::write(dir.join("Note.md"), "# Phase 3\n\nFolio 画布反链验收\n").unwrap();
 }

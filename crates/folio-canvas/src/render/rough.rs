@@ -45,77 +45,67 @@ fn sets_of(drawable: &rough_piet::KurboDrawable<f64>) -> Vec<RoughOpSet> {
         .collect()
 }
 
-fn brush_sampled_passes(
-    style: &ElementStyle,
-    seed: u64,
+/// All but the last Catmull-Rom segment are stable when a sample arrives.
+/// Dry-brush runs are ranges into the same samples as their undercoat.
+#[derive(Debug, Default, PartialEq)]
+pub struct SampledStroke {
     passes: Vec<Vec<WPoint>>,
-) -> Vec<SampledPass> {
-    match style.brush {
-        Some(crate::scene::Brush::Pencil) => {
-            let wf = (style.stroke_width * 0.3).max(0.5);
-            let color = color_u32(style.stroke, style.opacity * 0.6);
-            passes
-                .into_iter()
-                .map(|points| SampledPass {
-                    points,
-                    paint: Some(PaintOverride {
-                        color: Some(color),
-                        width: Some(wf),
-                    }),
-                })
-                .collect()
+    dry: Vec<std::ops::Range<usize>>,
+    knots: usize,
+}
+
+impl SampledStroke {
+    pub fn update(&mut self, points: &[WPoint], style: &ElementStyle, seed: u64, origin_x: f64) {
+        const STEPS: usize = 12;
+        let first = self.knots.saturating_sub(2);
+        let context = first.saturating_sub(1);
+        let samples = curve_samples(&points[context..], STEPS);
+        let roughness = style.roughness.clamp(0., 3.) as f64;
+        let count = if roughness >= 2. { 2 } else { 1 };
+        self.passes.resize_with(count, Vec::new);
+        for (pass, dst) in self.passes.iter_mut().enumerate() {
+            dst.truncate(first * STEPS);
+            let shift = pass as f64 * roughness;
+            let amp = roughness * 3.;
+            dst.extend(samples[(first-context)*STEPS..].iter().map(|p| {
+                if roughness < 0.01 { return *p; }
+                let phase = (p.x + origin_x) * 0.05 + seed as f64 * 0.1 + pass as f64 * 1.7;
+                WPoint::new(p.x + (amp * phase.sin() + shift),
+                    p.y + (amp * (phase * 1.3 + 1.5).cos() + shift))
+            }));
         }
-        Some(crate::scene::Brush::DryBrush) => {
-            let density = style.dry_density.map_or(6.0 / 9.0, |v| v.clamp(0.05, 0.95));
-            let wf = (style.dry_width.map_or(0.5, |v| v.clamp(0.2, 2.0)) * style.stroke_width)
-                .max(0.6);
-            let color = color_u32(style.stroke, style.opacity * 0.85);
-            let mut runs: Vec<SampledPass> = Vec::new();
-            for points in passes {
-                let under = SampledPass {
-                    points: points.clone(),
-                    paint: Some(PaintOverride {
-                        color: Some(color_u32(style.stroke, style.opacity * 0.45)),
-                        width: Some((style.stroke_width * 0.22).max(0.4)),
-                    }),
-                };
-                runs.push(under);
-                let mut run: Vec<WPoint> = Vec::new();
-                for (i, p) in points.iter().enumerate() {
-                    let keep = (((i + seed as usize) % 9) as f64 / 9.0) < density || i == 0;
-                    if keep {
-                        run.push(*p);
-                    } else if run.len() > 1 {
-                        runs.push(SampledPass {
-                            points: std::mem::take(&mut run),
-                            paint: Some(PaintOverride {
-                                color: Some(color),
-                                width: Some(wf),
-                            }),
-                        });
+        if style.brush == Some(crate::scene::Brush::DryBrush) {
+            let density = style.dry_density.map_or(6. / 9., |v| v.clamp(0.05, 0.95));
+            let start = if self.knots == 0 { 0 } else { (self.knots - 1) * STEPS + 1 };
+            for i in start..self.passes[0].len() {
+                if i == 0 || (i.wrapping_add(seed as usize) % 9) as f64 / 9. < density {
+                    if let Some(run) = self.dry.last_mut() && run.end == i {
+                        run.end += 1;
                     } else {
-                        run.clear();
+                        self.dry.push(i..i+1);
                     }
                 }
-                if run.len() > 1 {
-                    runs.push(SampledPass {
-                        points: run,
-                        paint: Some(PaintOverride {
-                            color: Some(color),
-                            width: Some(wf),
-                        }),
-                    });
-                }
             }
-            runs
         }
-        _ => passes
-            .into_iter()
-            .map(|points| SampledPass {
-                points,
-                paint: None,
-            })
-            .collect(),
+        self.knots = points.len();
+    }
+
+    pub(crate) fn runs(&self, style: &ElementStyle) -> impl Iterator<Item = SampledPass<'_>> {
+        let paint = |alpha, width: f64| Some(PaintOverride {
+            color: Some(color_u32(style.stroke, style.opacity * alpha)),
+            width: Some(width),
+        });
+        let base = match style.brush {
+            Some(crate::scene::Brush::Pencil) => paint(0.6, (style.stroke_width * 0.3).max(0.5)),
+            Some(crate::scene::Brush::DryBrush) => paint(0.45, (style.stroke_width * 0.22).max(0.4)),
+            _ => None,
+        };
+        let dry = paint(0.85, (style.dry_width.map_or(0.5, |v| v.clamp(0.2, 2.)) * style.stroke_width).max(0.6));
+        self.passes.iter().flat_map(move |points| {
+            std::iter::once(SampledPass { points, paint: base }).chain(
+                self.dry.iter().filter(|r| r.len() > 1)
+                    .map(move |r| SampledPass { points: &points[r.clone()], paint: dry }))
+        })
     }
 }
 
@@ -123,13 +113,13 @@ fn brush_sampled_passes(
 pub enum WorldGeom {
     Empty,
     Rough(Vec<RoughOpSet>),
-    Sampled(Vec<SampledPass>),
+    Sampled(SampledStroke),
     Outline(Vec<WPoint>),
 }
 
 #[derive(Debug)]
-pub struct SampledPass {
-    pub points: Vec<WPoint>,
+pub(crate) struct SampledPass<'a> {
+    pub points: &'a [WPoint],
     pub paint: Option<PaintOverride>,
 }
 
@@ -529,28 +519,8 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
             let curved = !is_freedraw && style.line_type == LineType::Curved;
 
             if is_freedraw {
-                let roughness = style.roughness.clamp(0.0, 3.0) as f64;
-                let seed_f = el.seed as f64;
-                let samples = curve_samples(&points, 12);
-                let amp = roughness * 3.0;
-                let n_passes = if roughness >= 2.0 { 2 } else { 1 };
-                let mut passes = Vec::with_capacity(n_passes);
-                for pass in 0..n_passes {
-                    let pass_f = pass as f64;
-                    let offset_fn = |p: &WPoint| {
-                        if roughness < 0.01 {
-                            *p
-                        } else {
-                            let phase = (p.x + el.bounds.x) * 0.05 + seed_f * 0.1 + pass_f * 1.7;
-                            let shift = pass_f * roughness * 2.0;
-                            let dx = amp * phase.sin() + shift * 0.5;
-                            let dy = amp * (phase * 1.3 + 1.5).cos() + shift * 0.5;
-                            WPoint::new(p.x + dx, p.y + dy)
-                        }
-                    };
-                    passes.push(samples.iter().map(offset_fn).collect());
-                }
-                let sampled: Vec<SampledPass> = brush_sampled_passes(style, el.seed, passes);
+                let mut sampled = SampledStroke::default();
+                sampled.update(points, style, el.seed, el.bounds.x);
                 WorldGeom::Sampled(sampled)
             } else {
                 let generator = KurboGenerator::new(options_for(style, el.seed, false));
@@ -701,7 +671,7 @@ pub fn paint_colored(
             if !stroke_visible {
                 return out;
             }
-            let mut passes = passes.iter().peekable();
+            let mut passes = passes.runs(style).peekable();
             while let Some(pass) = passes.next() {
                 let Some(first) = pass.points.first() else {
                     continue;
@@ -752,28 +722,24 @@ pub fn paint_colored(
             if outline.len() < 2 || !stroke_visible {
                 return out;
             }
-            let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-                fill_rule: FillRule::NonZero,
-            }));
-            for (i, wp) in outline.iter().enumerate() {
-                let sp = camera.world_to_screen(*wp, canvas_origin);
-                if i == 0 {
-                    builder.move_to(sp);
-                } else {
-                    builder.line_to(sp);
-                }
-            }
-            builder.close();
-            if let Ok(path) = builder.build() {
-                out.push(ReadyPath {
-                    path,
-                    color: stroke_color.into(),
-                });
-            }
+            out.extend(paint_outline(outline.iter().copied(), camera, canvas_origin, stroke_color));
         }
     }
 
     out
+}
+
+pub fn paint_outline(points: impl Iterator<Item = WPoint>, camera: &Camera,
+    origin: Point<Pixels>, color: Hsla) -> Option<ReadyPath> {
+    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    for (i, p) in points.enumerate() {
+        let sp = camera.world_to_screen(p, origin);
+        if i == 0 { builder.move_to(sp); } else { builder.line_to(sp); }
+    }
+    builder.close();
+    builder.build().ok().map(|path| ReadyPath { path, color: color.into() })
 }
 
 fn push_arrowhead(
@@ -810,6 +776,21 @@ fn push_arrowhead(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_dry_brush_matches_final_curves_and_gaps() {
+        let style = ElementStyle { brush: Some(crate::Brush::DryBrush), roughness: 2., ..Default::default() };
+        let p = [WPoint::new(1.,2.), WPoint::new(5.,8.), WPoint::new(9.,1.),
+            WPoint::new(14.,3.), WPoint::new(12.,0.)];
+        let mut live = SampledStroke::default();
+        live.update(&p[..2], &style, 42, 0.);
+        live.update(&p[..3], &style, 42, 0.);
+        live.update(&p[..4], &style, 42, 0.);
+        live.update(&p, &style, 42, 0.);
+        let mut final_stroke = SampledStroke::default();
+        final_stroke.update(&p, &style, 42, 0.);
+        assert_eq!(live, final_stroke);
+    }
 
     #[test]
     fn all_fill_and_corner_styles_generate_ops() {

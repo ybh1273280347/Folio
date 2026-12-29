@@ -467,7 +467,7 @@ impl Scene {
 }
 
 /// On-disk Folio `.canvas` v2 JSON format.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneFile {
     pub r#type: String,
     pub version: u32,
@@ -495,6 +495,11 @@ impl Default for SceneFile {
 }
 
 impl SceneFile {
+    pub fn same_elements(&self, elements: &[Arc<Element>]) -> bool {
+        self.elements.len() == elements.len() && self.elements.iter().zip(elements)
+            .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+    }
+
     pub fn new(scene: &Scene, camera: Camera, show_grid: bool, background: Option<u32>) -> Self {
         Self {
             r#type: SCENE_TYPE.to_string(),

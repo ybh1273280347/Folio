@@ -8,6 +8,24 @@ use crate::canvas::{CanvasBacklink, KnowledgeAnchor, index as canvas_index};
 use folio_canvas::{Scene, SceneFile};
 
 impl Workspace {
+    pub(super) fn sync_saved_canvas(
+        &mut self, path: &str, draft: &crate::canvas::CanvasDraft, cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.metadata_db_path() else { return };
+        match self.documents.canvas_index.sync(&db, path, draft.links()) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.documents.canvas_index = Default::default();
+                self.invalidate_canvas_link_backfill();
+                self.report(error, cx);
+            }
+        }
+        self.refresh_active_canvas_backlinks();
+        self.push_canvas_backlinks_to_open_panes(cx);
+        self.mark_graph_dirty(cx);
+    }
+
     pub(in crate::workspace) fn invalidate_canvas_link_backfill(&mut self) {
         self.documents.canvas_links_indexed = false;
     }
@@ -855,14 +873,16 @@ impl Workspace {
         // normal buffer synchronization update the other view.
         let open_canvases: BTreeSet<_> = self.documents.canvas_panes.keys().map(|key| key.path.clone()).collect();
         for path in &open_canvases {
-            let pane = self.documents.canvas_pane(path).expect("open canvas has a pane").clone();
-            let buffer = self.documents.open_buffer(path).expect("canvas pane has an open buffer");
-            let text = pane.update(cx, |pane, cx| {
-                pane.sync_text(buffer.text(), cx);
-                pane.relocate_paths(moves, is_folder, cx)
-            });
-            if let Some(text) = text {
-                self.edit_canvas_document(path, text, cx);
+            self.sync_canvas_panes(path, cx);
+            let mut changed = None;
+            for (key, pane) in &self.documents.canvas_panes {
+                if key.path == *path {
+                    let next = pane.update(cx, |pane, cx| pane.relocate_paths(moves, is_folder, cx));
+                    changed = changed.or(next);
+                }
+            }
+            if let Some(draft) = changed {
+                self.edit_canvas_document(path, draft, cx);
             }
         }
         if let Some(project) = self.projects.directory() {

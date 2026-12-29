@@ -4,7 +4,7 @@ pub mod cache;
 pub mod rough;
 
 use gpui::{
-    Bounds, Font, Hsla, PaintQuad, Pixels, Point, ShapedLine, Size, TextRun, Window, fill, point,
+    Bounds, Font, Hsla, PathBuilder, Pixels, Point, ShapedLine, Size, TextRun, Window, point,
     px,
 };
 
@@ -83,8 +83,25 @@ pub fn canvas_font_with(family: &str, font_cfg: &CanvasFontConfig) -> Font {
 
 pub const GRID_SPACING: f64 = 20.0;
 
-/// Build tiny quads for the dot grid covering the viewport.
-pub fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<PaintQuad> {
+/// One logical-pixel path per row, retained for the current viewport only.
+#[derive(Default)]
+pub struct DotGrid {
+    rows: std::cell::RefCell<Option<(Camera, Bounds<Pixels>, Vec<gpui::Path>)>>,
+}
+
+impl DotGrid {
+    pub fn paths(&self, camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<rough::ReadyPath> {
+        let mut rows = self.rows.borrow_mut();
+        if rows.as_ref().is_none_or(|(cam, bounds, _)| cam != camera || *bounds != viewport) {
+            *rows = Some((*camera, viewport, dot_grid(camera, viewport)));
+        }
+        rows.as_ref().unwrap().2.iter().map(|path| rough::ReadyPath {
+            path: path.clone(), color: color.into(),
+        }).collect()
+    }
+}
+
+fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>) -> Vec<gpui::Path> {
     let mut spacing = GRID_SPACING;
     while spacing * camera.zoom < 14.0 {
         spacing *= 2.0;
@@ -93,33 +110,30 @@ pub fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<P
         spacing /= 2.0;
     }
 
-    let dot_size = px(2.0);
+    let r = px(1.);
     let origin = viewport.origin;
     // Step in viewport pixels. At large world coordinates adding spacing can round to zero.
     let step = spacing * camera.zoom;
     let start_x = -camera.x.rem_euclid(spacing) * camera.zoom;
     let start_y = -camera.y.rem_euclid(spacing) * camera.zoom;
-    let mut quads = Vec::new();
+    let mut rows = Vec::new();
     let mut wy = start_y;
     while wy <= f64::from(viewport.size.height) {
         let mut wx = start_x;
+        let mut row = PathBuilder::fill();
         while wx <= f64::from(viewport.size.width) {
             let s = point(origin.x + px(wx as f32), origin.y + px(wy as f32));
-            quads.push(fill(
-                Bounds {
-                    origin: point(s.x - dot_size * 0.5, s.y - dot_size * 0.5),
-                    size: Size {
-                        width: dot_size,
-                        height: dot_size,
-                    },
-                },
-                color,
-            ));
+            row.move_to(point(s.x-r, s.y-r));
+            row.line_to(point(s.x+r, s.y-r));
+            row.line_to(point(s.x+r, s.y+r));
+            row.line_to(point(s.x-r, s.y+r));
+            row.close();
             wx += step;
         }
+        rows.push(row.build().expect("closed grid squares"));
         wy += step;
     }
-    quads
+    rows
 }
 
 /// One shaped line of canvas text.
@@ -142,7 +156,7 @@ pub fn shape_text(
 ) -> (Vec<ShapedTextLine>, Pixels) {
     let font_size = camera.scale(font_size_world).max(px(1.0));
     let line_height = font_size * LINE_HEIGHT as f32;
-    let wrap_px = wrap_width_world.map(|w| camera.scale(w).max(px(1.0)));
+    let wrap_px = wrap_width_world.map(|w| px(w as f32).max(px(1.0)));
     let font = canvas_font_with(font_family, font_cfg);
     // On Windows DirectWrite, embedded fonts do not participate in system fallback chains,
     // so split CJK runs onto Xiaolai explicitly when the handwritten style is selected.
@@ -150,7 +164,7 @@ pub fn shape_text(
         (font_family == HANDWRITTEN_FONT).then(|| canvas_font_with(HANDWRITTEN_CJK_FONT, font_cfg));
     let text_system = window.text_system();
 
-    let shape_one = |s: &str| {
+    let shape_one = |s: &str, font_size| {
         let line_text = if s.is_empty() { " " } else { s };
         let runs = match &cjk_font {
             Some(cjk) => build_script_runs(line_text, &font, cjk, color),
@@ -174,9 +188,9 @@ pub fn shape_text(
     let mut lines = Vec::new();
     let mut offset = 0usize;
     for raw in text.split('\n') {
-        let segments = wrap_segment(raw, wrap_px, &shape_one);
+        let segments = wrap_segment(raw, wrap_px, &|s| shape_one(s, px(font_size_world as f32).max(px(1.))));
         for seg in segments {
-            let shaped = shape_one(&seg);
+            let shaped = shape_one(seg, font_size);
             let width = shaped.width;
             lines.push(ShapedTextLine {
                 line: shaped,
@@ -255,42 +269,50 @@ fn build_script_runs(
     runs
 }
 
-fn wrap_segment(
-    s: &str,
+fn wrap_segment<'a>(
+    s: &'a str,
     wrap_px: Option<Pixels>,
     shape: &impl Fn(&str) -> ShapedLine,
-) -> Vec<String> {
+) -> Vec<&'a str> {
+    use unicode_segmentation::UnicodeSegmentation;
     let Some(wrap) = wrap_px else {
-        return vec![s.to_string()];
+        return vec![s];
     };
     if s.is_empty() {
-        return vec![String::new()];
+        return vec![s];
     }
-    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let line = shape(s);
+    if line.width <= wrap { return vec![s]; }
+    // A ligature or composed grapheme may span multiple scalar values.
+    let mut glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter()).peekable();
     let mut out = Vec::new();
     let mut start = 0usize;
+    let mut start_x = px(0.);
+    let mut prev = (0, px(0.));
     let mut last_space = None;
-    for &(byte_off, ch) in &chars {
-        let candidate = &s[start..byte_off + ch.len_utf8()];
-        let width = shape(candidate).width;
-        if width > wrap && byte_off > start {
-            let break_at = last_space.unwrap_or(byte_off);
-            out.push(s[start..break_at].to_string());
-            start = break_at;
-            if s[start..].starts_with(' ') {
-                start += 1;
+    for (i, cluster) in s.grapheme_indices(true) {
+        let end = i + cluster.len();
+        while glyphs.peek().is_some_and(|g| g.index < end) { glyphs.next(); }
+        let x = match glyphs.peek() {
+            Some(g) if g.index == end => g.position.x,
+            _ if end == s.len() => line.width,
+            _ => continue,
+        };
+        if x - start_x > wrap && prev.0 > start {
+            let (at, origin) = last_space.take().unwrap_or(prev);
+            out.push(&s[start..at]);
+            start = at;
+            start_x = origin;
+            if x - start_x > wrap && prev.0 > start {
+                out.push(&s[start..prev.0]);
+                (start, start_x) = prev;
             }
-            last_space = None;
         }
-        if ch == ' ' {
-            last_space = Some(byte_off + 1);
-        }
+        prev = (end, x);
+        if cluster == " " { last_space = Some(prev); }
     }
     if start < s.len() {
-        out.push(s[start..].to_string());
-    }
-    if out.is_empty() {
-        out.push(String::new());
+        out.push(&s[start..]);
     }
     out
 }

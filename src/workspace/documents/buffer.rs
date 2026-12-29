@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::sync::Arc;
+use crate::canvas::CanvasDraft;
 
 use crate::files::{DiskDocument, nonspace_char_count};
 use gpui_kit::SharedString;
@@ -7,6 +9,13 @@ use markdown_editor::SourceSnapshot;
 enum BufferContent {
     Shared(SharedString),
     Snapshot(SourceSnapshot),
+    Canvas(Box<CanvasContent>),
+}
+
+struct CanvasContent {
+    current: Arc<CanvasDraft>,
+    saved: Arc<CanvasDraft>,
+    prepare: Option<gpui_kit::Task<()>>,
 }
 
 impl BufferContent {
@@ -14,6 +23,7 @@ impl BufferContent {
         match self {
             Self::Shared(text) => text.as_str(),
             Self::Snapshot(snapshot) => snapshot.text().as_str(),
+            Self::Canvas(canvas) => canvas.current.text(),
         }
     }
 
@@ -21,6 +31,7 @@ impl BufferContent {
         match self {
             Self::Shared(text) => text.as_str() == other,
             Self::Snapshot(snapshot) => snapshot.eq_str(other),
+            Self::Canvas(canvas) => canvas.current.text() == other,
         }
     }
 
@@ -28,6 +39,7 @@ impl BufferContent {
         match self {
             Self::Shared(text) => other.eq_str(text.as_str()),
             Self::Snapshot(snapshot) => snapshot.eq_snapshot(other),
+            Self::Canvas(canvas) => other.eq_str(canvas.current.text()),
         }
     }
 
@@ -37,6 +49,7 @@ impl BufferContent {
                 markdown_editor::split_frontmatter(text.as_str()).map(|h| Cow::Borrowed(h.yaml))
             }
             Self::Snapshot(snapshot) => snapshot.frontmatter_yaml().map(Cow::Owned),
+            Self::Canvas(_) => None,
         }
     }
 }
@@ -78,6 +91,36 @@ impl DocumentBuffer {
 
     pub fn text(&self) -> &str {
         self.content.as_str()
+    }
+
+    pub(super) fn canvas(&self) -> Option<&Arc<CanvasDraft>> {
+        match &self.content {
+            BufferContent::Canvas(canvas) => Some(&canvas.current),
+            _ => None,
+        }
+    }
+
+    pub(super) fn canvas_draft(&mut self) -> Arc<CanvasDraft> {
+        if let Some(draft) = self.canvas() {
+            return draft.clone();
+        }
+        let current = CanvasDraft::parse(self.text());
+        let saved = if self.dirty { CanvasDraft::parse(&self.saved.text) } else { current.clone() };
+        self.content = BufferContent::Canvas(Box::new(CanvasContent {
+            current: current.clone(), saved, prepare: None,
+        }));
+        current
+    }
+
+    pub(super) fn set_canvas(&mut self, next: Arc<CanvasDraft>, prepare: gpui_kit::Task<()>) {
+        let BufferContent::Canvas(canvas) = &mut self.content else { unreachable!() };
+        // Original v2 files can have noncanonical whitespace. Only an undo to the
+        // saved structure needs a byte comparison.
+        self.dirty = !next.matches_saved(&canvas.saved, &self.saved.text);
+        canvas.current = next;
+        canvas.prepare = Some(prepare);
+        self.unused = None;
+        self.char_count.take();
     }
 
     pub(super) fn frontmatter_yaml(&self) -> Option<Cow<'_, str>> {
@@ -143,6 +186,9 @@ impl DocumentBuffer {
         if !self.content.eq_str(&document.text) {
             self.char_count.take();
             self.content = BufferContent::Shared(document.text.clone().into());
+        } else if let BufferContent::Canvas(canvas) = &mut self.content {
+            canvas.saved = canvas.current.clone();
+            canvas.prepare = None;
         }
         self.saved = document;
         self.conflict = None;

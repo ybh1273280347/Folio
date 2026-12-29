@@ -489,6 +489,7 @@ impl Workspace {
             pane.update(cx, |pane, cx| pane.release(window, cx));
         }
         self.documents.canvas_panes.clear();
+        self.documents.canvas_index = Default::default();
         self.database.close_fullscreen(cx);
         self.documents.base_panes.clear();
         self.documents.clear_reading_focus();
@@ -1230,10 +1231,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.documents.open[path].buffer.text().to_owned();
+        let draft = self.documents.open.get_mut(path).unwrap().buffer.canvas_draft();
         let full = self.documents.open[path].path.clone();
         let math = self.math.clone();
-        let pane = cx.new(|cx| CanvasPane::new(&text, full, math, window, cx));
+        let pane = cx.new(|cx| CanvasPane::new(draft.clone(), full, math, window, cx));
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app
@@ -1246,9 +1247,9 @@ impl Workspace {
                 return;
             };
             match event {
-                CanvasEvent::Change(next_text) => {
-                    if pane.read(cx).is_current_draft(next_text) {
-                        app.edit_canvas_document(&file, next_text.clone(), cx);
+                CanvasEvent::Change(next) => {
+                    if pane.read(cx).is_current_draft(next) {
+                        app.edit_canvas_document(&file, next.clone(), cx);
                     }
                 }
                 CanvasEvent::Focus => {
@@ -1321,8 +1322,13 @@ impl Workspace {
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,
         );
-        let saved_text = self.documents.open[path].buffer.saved().text.clone();
-        self.sync_canvas_index_from_text(path, &saved_text, cx);
+        let buffer = &self.documents.open[path].buffer;
+        if buffer.is_dirty() {
+            let saved = crate::canvas::CanvasDraft::parse(&buffer.saved().text);
+            self.sync_saved_canvas(path, &saved, cx);
+        } else {
+            self.sync_saved_canvas(path, &draft, cx);
+        }
     }
 
     pub(super) fn add_base_pane(

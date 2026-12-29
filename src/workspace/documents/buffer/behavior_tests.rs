@@ -2,6 +2,31 @@ use super::{DocumentBuffer, SaveOutcome};
 use crate::files::{self, DiskDocument};
 
 #[test]
+fn late_canvas_preparation_cannot_replace_newer_save_or_undo() {
+    use crate::canvas::CanvasDraft;
+    use folio_canvas::{SceneFile, Scene, Camera};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.canvas");
+    let original = SceneFile::new(&Scene::new(), Camera::default(), false, None);
+    std::fs::write(&path, original.to_json_pretty().unwrap()).unwrap();
+    let mut buffer = DocumentBuffer::from_disk(files::read_document_at(&path).unwrap());
+    let initial = buffer.canvas_draft();
+    let old = CanvasDraft::new(SceneFile { show_grid: true, ..original.clone() });
+    let next = CanvasDraft::new(SceneFile { background: Some(0x112233), ..original.clone() });
+    buffer.set_canvas(old.clone(), gpui_kit::Task::ready(()));
+    buffer.set_canvas(next.clone(), gpui_kit::Task::ready(()));
+    assert!(buffer.is_dirty());
+    assert_ne!(old.text(), buffer.text());
+    let saved = files::save_document_at(&path, buffer.text(), &buffer.saved().revision).unwrap().unwrap();
+    assert!(buffer.apply_save(SaveOutcome::Saved(saved)));
+    assert_eq!(files::read_document_at(&path).unwrap().text, next.text());
+    buffer.set_canvas(initial, gpui_kit::Task::ready(()));
+    assert!(buffer.is_dirty());
+    buffer.set_canvas(next, gpui_kit::Task::ready(()));
+    assert!(!buffer.is_dirty());
+}
+
+#[test]
 fn visual_input_save_reopen_and_undo_preserve_the_original_markdown_bytes() {
     use markdown_editor::{BlockEditorModel, EditOrigin};
     let dir = tempfile::tempdir().unwrap();

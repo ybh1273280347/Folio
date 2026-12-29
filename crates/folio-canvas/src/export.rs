@@ -303,7 +303,7 @@ fn write_local_geometry(body: &mut String, el: &Element, stroke: u32, geom: &Wor
             if !stroke_visible {
                 return;
             }
-            for pass in passes {
+            for pass in passes.runs(style) {
                 let opacity = pass.paint.as_ref().and_then(|p| p.color).map_or(opacity, |c| c.a);
                 if pass.points.len() < 2 {
                     continue;

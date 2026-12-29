@@ -6,7 +6,7 @@ use std::sync::Arc;
 use folio_canvas::render::rough::{
     ReadyPath, color_u32, paint_colored, world_geometry,
 };
-use folio_canvas::render::{ShapedTextLine, dot_grid, handle_rects, point_handle_rects};
+use folio_canvas::render::{ShapedTextLine, handle_rects, point_handle_rects};
 use folio_canvas::{
     DragState, Element, ElementKind, LineType, PointTarget, TextAlign, WBounds, WPoint,
 };
@@ -54,7 +54,7 @@ impl BoardItem {
 
 pub(super) struct BoardPaint {
     pub(super) background: PaintQuad,
-    pub(super) grid: Vec<PaintQuad>,
+    pub(super) grid: Vec<ReadyPath>,
     pub(super) items: Vec<BoardItem>,
     pub(super) editing: Option<EditingPaint>,
     pub(super) snap_halo: Option<PaintQuad>,
@@ -119,7 +119,7 @@ impl CanvasPane {
     }
 
     pub(super) fn selection_world_bounds(&self) -> Option<WBounds> {
-        self.scene.selected(&self.selection).into_iter()
+        self.selection.iter().filter_map(|id| self.scene.get(*id))
             .map(|el| el.bounds)
             .reduce(|a, b| a.union(&b))
     }
@@ -183,7 +183,7 @@ impl CanvasPane {
         let grid = if self.show_grid {
             let grid_color: Hsla = Hsla::from(gpui_kit::rgb(palette.muted))
                 .alpha(if is_dark { 0.24 } else { 0.30 });
-            dot_grid(&self.camera, viewport, grid_color)
+            self.grid_cache.paths(&self.camera, viewport, grid_color)
         } else {
             Vec::new()
         };
@@ -286,8 +286,21 @@ impl CanvasPane {
 
         // Live draft while drawing shapes, lines, arrows, or freedraw strokes.
         if let Some(draft) = &self.draft {
-            items.push(BoardItem::Paths(paint_colored(&world_geometry(draft), draft,
-                &self.camera, origin, 1., self.effective_stroke_u32(draft, is_dark))));
+            let stroke = self.effective_stroke_u32(draft, is_dark);
+            if let DragState::Freedraw { ribbon, sampled, .. } = &self.drag {
+                if matches!(sampled, folio_canvas::render::rough::WorldGeom::Sampled(_)) {
+                    items.push(BoardItem::Paths(paint_colored(sampled, draft, &self.camera,
+                        origin, 1., stroke)));
+                } else if !draft.style.stroke_none {
+                    let color = color_u32(stroke, draft.style.opacity);
+                    let path = folio_canvas::render::rough::paint_outline(
+                        ribbon.contour(), &self.camera, origin, color);
+                    items.push(BoardItem::Paths(path.into_iter().collect()));
+                }
+            } else {
+                items.push(BoardItem::Paths(paint_colored(&world_geometry(draft), draft,
+                    &self.camera, origin, 1., stroke)));
+            }
         }
 
         // Eraser trail + cursor dot (Excalidraw-style visual preview while sweeping).
