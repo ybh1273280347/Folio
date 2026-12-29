@@ -1,5 +1,6 @@
 /** Native Rust local tools routed over the `native_local` JSONL RPC channel. */
 import path from 'node:path';
+import { realpath } from 'node:fs/promises';
 import { Type } from '@sinclair/typebox';
 import { loadPiSdk } from '../../sessions/pi-sdk.mjs';
 
@@ -11,12 +12,18 @@ function getWithFileMutationQueue() {
   return mutationQueuePromise;
 }
 
-function collectMutationQueuePaths(cwd, edits) {
+async function collectMutationQueuePaths(cwd, edits) {
   if (!cwd || !Array.isArray(edits)) return [];
   const seen = new Map();
   for (const entry of edits) {
     if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) continue;
-    const resolved = path.resolve(cwd, entry.path.trim());
+    // Pi keys existing files by realpath. Taking that queue twice would wait on ourselves.
+    let resolved = path.resolve(cwd, entry.path.trim());
+    try {
+      resolved = await realpath(resolved);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
     const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     if (!seen.has(key)) seen.set(key, resolved);
   }
@@ -160,7 +167,7 @@ export function nativeLocalTools(request, record) {
       }, { additionalProperties: false }),
       async execute(_toolCallId, params, signal) {
         // Share Pi's per-file mutation queue with built-in `edit` and `write` without whole-file RPC.
-        const queuePaths = params?.dryRun ? [] : collectMutationQueuePaths(cwd, params?.edits);
+        const queuePaths = params?.dryRun ? [] : await collectMutationQueuePaths(cwd, params?.edits);
         const res = await runInMutationQueue(queuePaths, () => request('apply_edits', params, signal));
         return toPiToolResult(res);
       },

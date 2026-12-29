@@ -19,7 +19,7 @@
 - **无窗口 Rust 引擎**：新建 [crates/folio-ai-tools](../../../crates/folio-ai-tools/src/lib.rs)，不依赖 GPUI 或 `workspace`，通过 [tests/architecture_boundaries.rs](../../../tests/architecture_boundaries.rs)。
 - **RPC 隔离与防多窗口重复**：[src/ai/rpc.rs](../../../src/ai/rpc.rs) 在 `Host` stdout 读线程直接拦截 `native_local` 与 `native_web` 通道，不广播至窗口 `routes`（结构性杜绝多窗口重复执行）；`project_roots` 仅在 `RpcClient::connect` 时由 Rust 可信 `cwd` 登记，切走活动项目后原项目后台查询仍绑定原项目根、无法读取新项目，未登记 `projectKey` 直接拒绝；`workspace_tool_cancel` 实时翻转 `AtomicBool` 取消后台任务与子进程。
 - **文件树覆盖范围验证**：`src/files/discovery.rs` 仅收录编辑器受支持扩展名（跳过 `.rs`/`.ts`/`.py`/`.json`/`.gitignore` 等），因此 `folio-ai-tools` 独立维护基于真实文件系统的 `ProjectIndexStore`（`DEFAULT_IGNORE_DIRS`、含隐藏文件与非编辑器文件），支持冷遍历、热索引（`notify` + 目录 mtime 实时核验）、索引未完成时直接回退扫盘、外部增删改实时感知。
-- **编辑队列与回滚**：`apply_edits` 在 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs) 延迟加载 Pi SDK 的 `file-mutation-queue.js`（零启动开销），与内置 `edit`/`write` 共享同一个 `withFileMutationQueue`；Rust 侧同时按排序后的规范路径加锁，保留重复路径合并、CRLF/BOM、`dryRun`、`bestEffort`、硬链接防并发覆盖新建、提交前快照核验、逆序回滚及独立 `rollbackFailures` 报告。
+- **编辑队列与回滚**：`apply_edits` 在 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs) 经 `loadPiSdk()` 从打包入口取得与内置 `edit`/`write` 共享的 `withFileMutationQueue`。Rust 侧同时按排序后的规范路径加锁，保留重复路径合并、CRLF/BOM、`dryRun`、`bestEffort`、硬链接防并发覆盖新建、提交前快照核验、逆序回滚及独立 `rollbackFailures` 报告。
 - **网络与专用运行时**：API Key 留在 Rust 进程（随 `Host::shared` 与 `configure` 同步更新）；Exa 通过 WinHTTP `WinHttpGetIEProxyConfigForCurrentUser` + `WinHttpGetProxyForUrl` 校验系统代理（忽略环境代理变量、系统返回 `DIRECT` 时直接拒绝、30 秒缓存、零 PowerShell 启动）；`web_fetch` 静态 HTML 与 PDF 走 Rust WinHTTP + `pdf-inspector` + HTML-to-Markdown，仅动态 JS 网页（`mode=dynamic` 非 PDF）委托 Python `fetch.py` 与 Patchright/Scrapling（保留 `taskkill /T /F` 进程树清理）。
 
 ## 核心性能对比（中位数，单位 ms）
@@ -97,4 +97,5 @@
 ## 合并与后续状态
 
 1. 已完成：`perf/pi-startup`（`4a3ddef4`）与 `feat/pi-native-tools`（`7318f36a`）已统一合入 `main`，已解决 `pi-host/host.mjs` 冲突并将 [native-local-tools.mjs](../../../pi-host/tools/workspace/native-local-tools.mjs) 与 [batch-tools.test.mjs](../../../pi-host/test/batch-tools.test.mjs) 的 `withFileMutationQueue` 对齐至 `loadPiSdk()` 打包实例。
-2. 待处理：清理 `pi-host/package.json` 中不再使用的 `undici` 依赖，并执行桌面端快速构建端到端验收（多窗口、项目切换后台查询、审批、取消、重开会话差异恢复）与 `cargo build --release` 合并后正式复测。
+2. 合并后审查已移除宿主直接依赖的 `undici`，保留 Pi SDK 的传递依赖。启动与重新配置只向 Node 发送模型地址和标题模型 ID。Exa 不采用仅为 HTTP 目标指定的代理。热索引增量刷新沿用冷扫描的目录过滤规则。批量编辑取消与回滚的队列边界见 [pi-host 说明](../../../pi-host/README.md#本地批量编辑的一致性边界)。
+3. 待验证：桌面端快速构建端到端验收（多窗口、项目切换后台查询、审批、取消、重开会话差异恢复）与 `cargo build --release` 合并后正式复测。

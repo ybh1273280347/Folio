@@ -32,25 +32,31 @@ export class WorkspaceToolBridge {
     if (signal?.aborted) return Promise.resolve(cancelled());
     return new Promise(resolve => {
       const id = randomUUID();
+      const writing = this.channel === 'native_local' && operation === 'apply_edits' && !params.dryRun;
       let timer;
+      let cancellation;
       const finish = result => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         this.#pending.delete(id);
-        resolve(result);
+        resolve(result.status === 'cancelled' && cancellation ? cancellation : result);
       };
-      const abort = () => {
+      const cancel = result => {
+        if (cancellation) return;
+        cancellation = result;
+        clearTimeout(timer);
         this.send({ type: 'workspace_tool_cancel', channel: this.channel, id, ...owner });
-        finish(cancelled());
+        // A write can still be rolling back, or have committed files to report.
+        if (!writing) finish(result);
       };
-      this.#pending.set(id, { ...owner, operation, finish });
+      const abort = () => cancel(cancelled());
+      this.#pending.set(id, { ...owner, operation, finish, abort, writing });
       signal?.addEventListener('abort', abort, { once: true });
       const timeoutMs = this.timeouts[operation] ?? this.timeoutMs;
       timer = setTimeout(() => {
         const failure = new ToolFailure('workspace_tool_timeout', this.timeoutMessage,
           this.retryableForError(operation, { code: 'workspace_tool_timeout' }));
-        finish(failure.toResult());
-        this.send({ type: 'workspace_tool_cancel', channel: this.channel, id, ...owner });
+        cancel(failure.toResult());
       }, timeoutMs);
       this.send({ type: 'workspace_tool_request', channel: this.channel, id, ...owner, operation, params });
     });
@@ -68,7 +74,13 @@ export class WorkspaceToolBridge {
 
   dispose(owner) {
     for (const pending of this.#pending.values()) {
-      if (pending.projectKey === owner.projectKey && pending.sessionId === owner.sessionId) pending.finish(cancelled());
+      if (pending.projectKey !== owner.projectKey || pending.sessionId !== owner.sessionId) continue;
+      if (pending.writing) pending.abort();
+      else pending.finish(cancelled());
     }
+  }
+
+  disconnect() {
+    for (const pending of this.#pending.values()) pending.finish(cancelled());
   }
 }

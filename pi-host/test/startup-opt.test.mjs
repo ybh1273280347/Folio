@@ -73,6 +73,7 @@ test('model discovery coalesces in-flight requests, invalidates on configure, an
   let failNext = true;
   let modelList = [{ id: 'model-v1', name: 'model-v1', object: 'model' }];
   let releaseFetchGate;
+  const discoveryStarted = Promise.withResolvers();
   const server = http.createServer(async (req, res) => {
     for await (const _chunk of req) {}
     if (req.url === '/v1/models') {
@@ -83,9 +84,11 @@ test('model discovery coalesces in-flight requests, invalidates on configure, an
         res.end(JSON.stringify({ error: 'temporarily unavailable' }));
         return;
       }
-      if (releaseFetchGate) await releaseFetchGate;
+      const discovered = modelList;
+      discoveryStarted.resolve();
+      await releaseFetchGate;
       res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-      res.end(JSON.stringify({ object: 'list', data: modelList }));
+      res.end(JSON.stringify({ object: 'list', data: discovered }));
       return;
     }
     res.writeHead(404, { Connection: 'close' });
@@ -110,24 +113,30 @@ test('model discovery coalesces in-flight requests, invalidates on configure, an
     releaseFetchGate = gate.promise;
     const p1 = host.send({ type: 'snapshot', sessionId: c1.data.sessionId });
     const p2 = host.send({ type: 'snapshot', sessionId: c2.data.sessionId });
-    // Wait briefly so both createRecord calls enter configureModels while the first fetch is in flight.
-    setTimeout(() => { releaseFetchGate = undefined; gate.resolve(); }, 80);
+    await discoveryStarted.promise;
+    releaseFetchGate = undefined;
+    modelList = [{ id: 'fresh', name: 'fresh', object: 'model' }];
+    const changed = await host.send({ type: 'configure', settings: { baseUrl, titleModelId: '' } });
+    gate.resolve();
+    assert.equal(changed.success, true);
     const [s1, s2] = await Promise.all([p1, p2]);
     assert.equal(s1.success, true);
     assert.equal(s2.success, true);
-    assert.equal(modelsCalls, 2);
+    const opened = await host.send({ type: 'get_available_models', sessionId: c1.data.sessionId });
+    assert.ok(opened.data.models.some(m => m.provider === 'magpie' && m.id === 'fresh'));
+    assert.equal(modelsCalls, 3);
 
     // 3. A third session reuses the cached model list without another HTTP request.
     const c3 = await host.send({ type: 'create_session' });
     const s3 = await host.send({ type: 'snapshot', sessionId: c3.data.sessionId });
     assert.equal(s3.success, true);
-    assert.equal(modelsCalls, 2);
+    assert.equal(modelsCalls, 3);
 
     // 4. configure invalidates cache and refreshes all open sessions via one coalesced request.
     modelList = [{ id: 'model-v2', name: 'model-v2', object: 'model' }];
     const cfg = await host.send({ type: 'configure', settings: { baseUrl, titleModelId: '' } });
     assert.equal(cfg.success, true);
-    assert.equal(modelsCalls, 3);
+    assert.equal(modelsCalls, 4);
     const avail = await host.send({ type: 'get_available_models', sessionId: c1.data.sessionId });
     assert.equal(avail.success, true);
     assert.ok(avail.data.models.some(m => m.provider === 'magpie' && m.id === 'model-v2'));
@@ -155,7 +164,7 @@ test('model discovery coalesces in-flight requests, invalidates on configure, an
     const c4 = await host.send({ type: 'create_session' });
     const s4 = await host.send({ type: 'snapshot', sessionId: c4.data.sessionId });
     assert.equal(s4.success, true);
-    assert.equal(modelsCalls, 3);
+    assert.equal(modelsCalls, 4);
     const avail4 = await host.send({ type: 'get_available_models', sessionId: c4.data.sessionId });
     assert.ok(avail4.data.models.some(m => m.provider === 'magpie' && m.id === 'local-json-model'));
   } finally {
@@ -183,6 +192,7 @@ test('static resource cache invalidates on skill changes and isolates per-sessio
     const initialNames = l1.getSkills().skills.map(s => s.name);
     assert.ok(initialNames.includes('folio-graph'));
     assert.equal(initialNames.includes('user-added-skill'), false);
+    l1.getSkills().skills.find(s => s.name === 'folio-graph').description = 'session one only';
 
     // Extension overlay on session 1 must not leak to session 2.
     l1.extendResources({
@@ -192,6 +202,7 @@ test('static resource cache invalidates on skill changes and isolates per-sessio
 
     const l2 = folioResources({ cwd, agentDir, appendSystemPromptOverride: b => b, extensionFactories: [] });
     await l2.reload();
+    assert.notEqual(l2.getSkills().skills.find(s => s.name === 'folio-graph').description, 'session one only');
     assert.equal(l2.getSkills().skills.some(s => s.name === 'session-only-skill'), false);
 
     // Adding a user skill invalidates the static base cache immediately on the next session.

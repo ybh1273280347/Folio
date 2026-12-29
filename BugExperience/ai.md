@@ -71,3 +71,10 @@
 - **根因**　`dist/bundle/index.js` 将 Pi 核心工具及其模块级队列静态打包在内，与未打包的子路径 ESM 文件在模块缓存中互为独立实例。
 - **修复**　所有需要与 Pi 运行时共享进程内状态的宿主代码及测试（如 [native-local-tools.mjs](../pi-host/tools/workspace/native-local-tools.mjs)、[batch-tools.test.mjs](../pi-host/test/batch-tools.test.mjs)）统一经 [sessions/pi-sdk.mjs](../pi-host/sessions/pi-sdk.mjs) 的 `loadPiSdk()` 获取 `withFileMutationQueue` 等导出，既保持启动零开销又保证单实例同源。
 - **防线**　宿主代码禁止绕过 `loadPiSdk()` 直接导入会被打包进 `dist/bundle/index.js` 且携带模块级状态的子路径；涉及跨入口共享队列或注册表的改动，用运行态一致的入口编写互斥测试。
+
+## 批量编辑在路径别名或取消时失去队列保护
+
+- **现象**　同一批次通过目录联接和原路径编辑同一文件时可能一直等待。取消后，后续内置写入也可能抢在回滚结束前执行。
+- **根因**　Pi 对已有文件按 `realpath` 排队，宿主仅按字符串去重会重复持有同一把锁。通用桥接在发出取消后立即完成请求，Rust 又丢弃已取消请求的应答，导致提前放锁并丢失回滚详情。
+- **修复**　宿主对齐 Pi 的路径规则。写操作取消后仍等待 Rust 的终态应答，项目目录移走时也按请求 ID、项目和会话匹配应答。
+- **验证**　[批量工具测试](../pi-host/test/batch-tools.test.mjs)用目录联接构造重复目标，取消后用另一文件的队列注册确认同文件写入仍在等待，再返回回滚失败详情并验证释放顺序。

@@ -121,6 +121,13 @@ pub struct Host {
     _job: ProcessJob,
 }
 
+fn pi_host_settings(settings: &AiSettings) -> Value {
+    json!({
+        "baseUrl": settings.base_url,
+        "titleModelId": settings.title_model_id,
+    })
+}
+
 fn is_native_tool_channel(channel: &str) -> bool {
     matches!(channel, "native_local" | "native_web")
 }
@@ -208,7 +215,8 @@ fn handle_native_tool_message(
             ),
         };
         cancels.lock().expect("native cancels lock").remove(&cancel_key);
-        if cancel.load(Ordering::Acquire) {
+        // Pi holds the edit queue until publication or rollback has actually finished.
+        if cancel.load(Ordering::Acquire) && operation != "apply_edits" {
             return;
         }
         let reply = json!({
@@ -284,7 +292,7 @@ impl Host {
             )
             .env(
                 "FOLIO_AI_SETTINGS",
-                serde_json::to_string(settings).map_err(|e| e.to_string())?,
+                pi_host_settings(settings).to_string(),
             );
         #[cfg(windows)]
         {
@@ -516,6 +524,19 @@ mod tests {
     }
 
     #[test]
+    fn pi_settings_exclude_native_search_credentials() {
+        let settings = super::AiSettings {
+            exa_api_key: "exa-secret".into(),
+            baidu_qianfan_api_key: "baidu-secret".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::pi_host_settings(&settings), json!({
+            "baseUrl": settings.base_url,
+            "titleModelId": settings.title_model_id,
+        }));
+    }
+
+    #[test]
     fn native_tool_routing_isolates_projects_rejects_unregistered_and_cancels() {
         use super::{canonical_project_key, handle_native_tool_message, is_native_tool_channel};
         use std::{
@@ -691,17 +712,16 @@ impl RpcClient {
     }
     pub fn send(&self, mut payload: Value) -> Result<String, String> {
         if payload.get("type").and_then(Value::as_str) == Some("configure") {
-            if let Some(settings) = payload.get("settings") {
-                if let Ok(parsed) = serde_json::from_value::<AiSettings>(settings.clone()) {
-                    self.host.native_tools.web.update_settings(
-                        folio_ai_tools::web::WebSettings {
-                            exa_api_key: parsed.exa_api_key,
-                            baidu_qianfan_api_key: parsed.baidu_qianfan_api_key,
-                            artifacts_root: None,
-                        },
-                    );
-                }
-            }
+            let parsed: AiSettings = serde_json::from_value(payload["settings"].take())
+                .map_err(|e| e.to_string())?;
+            payload["settings"] = pi_host_settings(&parsed);
+            self.host.native_tools.web.update_settings(
+                folio_ai_tools::web::WebSettings {
+                    exa_api_key: parsed.exa_api_key,
+                    baidu_qianfan_api_key: parsed.baidu_qianfan_api_key,
+                    artifacts_root: None,
+                },
+            );
         }
         let id = format!("req-{}", self.host.next.fetch_add(1, Ordering::Relaxed));
         let obj = payload.as_object_mut().expect("host command object");

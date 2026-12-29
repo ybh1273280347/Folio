@@ -277,7 +277,7 @@ async function resolveMagpieModels() {
     const remoteKey = `${version}\0${baseUrl}`;
     cacheHit = remoteModelsCache?.key === remoteKey;
     if (!cacheHit) {
-      const entry = {
+      remoteModelsCache = {
         key: remoteKey,
         promise: measureAsync('configure_models_http_fetch', async () => {
           const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(20000) });
@@ -287,25 +287,27 @@ async function resolveMagpieModels() {
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
         }),
       };
-      remoteModelsCache = entry;
-      try {
-        models = await entry.promise;
-      } catch (error) {
-        if (remoteModelsCache === entry) remoteModelsCache = undefined;
-        throw error;
-      }
-    } else {
-      models = await remoteModelsCache.promise;
+    }
+    const pending = remoteModelsCache;
+    try {
+      models = await pending.promise;
+    } catch (error) {
+      if (remoteModelsCache === pending) remoteModelsCache = undefined;
+      if (version !== modelsConfigVersion) return resolveMagpieModels();
+      throw error;
     }
   }
   if (profileEnabled) recordSpan('resolve_magpie_models', startMs, performance.now(), { source, cacheHit, modelCount: models.length });
-  return { configured, baseUrl, models, source, cacheHit };
+  return { version, configured, baseUrl, models, source, cacheHit };
 }
 
 async function configureModels(record, prefetched) {
   const startMs = profileEnabled ? performance.now() : 0;
-  const { configured, baseUrl, models, source, cacheHit } = prefetched ?? await resolveMagpieModels();
+  // configure can race both an outstanding HTTP request and the parallel SDK imports.
+  let discovery = prefetched;
+  while (discovery?.version !== modelsConfigVersion) discovery = await resolveMagpieModels();
   if (record.disposal) return;
+  const { version, configured, baseUrl, models, source, cacheHit } = discovery;
   measureSync('configure_models_register_provider', () =>
     record.models.registerProvider('magpie', { ...configured, baseUrl, apiKey: 'magpie', api: 'openai-completions', models: models.map(m => ({ ...m })) }));
   if (record.session?.model?.provider === 'magpie' && !record.running) {
@@ -313,6 +315,7 @@ async function configureModels(record, prefetched) {
     if (updated) await record.session.setModel(updated);
   }
   if (profileEnabled) recordSpan('configure_models', startMs, performance.now(), { source, cacheHit, modelCount: models.length });
+  return version;
 }
 
 async function createRecord(cwd, manager, replacement) {
@@ -392,7 +395,7 @@ async function createRecord(cwd, manager, replacement) {
     loaderPromise,
   ]);
   record.models = models;
-  await configureModels(record, prefetchedModels);
+  let configuredVersion = await configureModels(record, prefetchedModels);
   const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
     resourceLoader: loader, customTools: [pythonTool(cwd),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
@@ -400,6 +403,8 @@ async function createRecord(cwd, manager, replacement) {
   record.session = session;
   try {
     if (exiting) throw new Error('Pi host is shutting down');
+    // This session is still invisible to configure until sessions.register below.
+    while (configuredVersion !== modelsConfigVersion) configuredVersion = await configureModels(record);
     if (replacement) {
       const { previous, temporary, file } = replacement;
       // Keep the replacement unbound until the previous MCP transports have closed.
@@ -482,6 +487,7 @@ async function createRecord(cwd, manager, replacement) {
     unsubscribeSession();
     record.partialLog.close();
   };
+  const refreshAfterRewind = replacement && configuredVersion !== modelsConfigVersion;
   sessions.register(record);
   const bindStartMs = profileEnabled ? performance.now() : 0;
   record.binding = session.bindExtensions({ mode: 'rpc', uiContext: uiContext(record),
@@ -490,6 +496,8 @@ async function createRecord(cwd, manager, replacement) {
     onError: error => publish(record, { type: 'extension_error', error: String(error.error ?? error) }),
   });
   await record.binding;
+  // Rewind can spend time closing the old MCP transports before registration.
+  if (refreshAfterRewind) await configureModels(record);
   if (profileEnabled) {
     const now = performance.now();
     recordSpan('bind_extensions', bindStartMs, now);
@@ -651,13 +659,13 @@ async function dispatch(command) {
     await Promise.all([...sessions.records()].map(record => configureModels(record)));
     return response();
   }
-  if (command.projectKey !== projectKey(command.cwd)) throw new Error('项目标识不匹配');
   if (command.type === 'workspace_tool_response') {
     const toolChannel = workspaceToolChannels.get(command.channel);
     if (!toolChannel) throw new Error(`未知 workspace tool 通道: ${command.channel}`);
     toolChannel.bridge.respond(command);
     return response();
   }
+  if (command.projectKey !== projectKey(command.cwd)) throw new Error('项目标识不匹配');
   if (command.type === 'list_sessions') return response({ sessions: await measureAsync('list_sessions', () => list(command.cwd)) });
   if (command.type === 'create_session') {
     const id = measureSync('create_session', () => {
@@ -876,6 +884,7 @@ input.on('line', line => {
 });
 input.on('close', async () => {
   exiting = true;
+  for (const { bridge } of workspaceToolChannels.values()) bridge.disconnect();
   if (profileEnabled) sampleResources('before_exit');
   const results = await Promise.allSettled([...sessions.records()].map(record => sessions.dispose(record)));
   for (const result of results) {

@@ -95,30 +95,43 @@ test('native quick_outline and read_slices forward requests over WorkspaceToolBr
 
 test('native apply_edits shares Pi withFileMutationQueue with built-in edit/write and preserves rollbackFailures', async t => {
   const cwd = await makeTempProject(t);
-  const filePath = path.join(cwd, 'shared.md');
+  await fs.mkdir(path.join(cwd, 'real'));
+  await fs.symlink(path.join(cwd, 'real'), path.join(cwd, 'alias'), 'junction');
+  const filePath = path.join(cwd, 'real', 'shared.md');
   await fs.writeFile(filePath, 'hello\n', 'utf8');
 
   const sent = [];
-  const bridge = new WorkspaceToolBridge(msg => sent.push(msg), 'native_local', { timeoutMs: 5000 });
+  const dispatched = Promise.withResolvers();
+  const bridge = new WorkspaceToolBridge(msg => {
+    sent.push(msg);
+    dispatched.resolve();
+  }, 'native_local', { timeoutMs: 5000 });
   const owner = { projectKey: cwd.toLowerCase(), sessionId: 'session-1' };
   const tools = nativeLocalTools((op, params, signal) => bridge.request(owner, op, params, signal), { cwd });
   const editTool = tools.find(tool => tool.name === 'apply_edits');
 
   const order = [];
+  const controller = new AbortController();
   const pendingEdit = editTool.execute('call-edit', {
-    edits: [{ path: 'shared.md', hunks: [{ target: 'hello', replacement: 'world' }] }],
-  });
+    edits: [
+      { path: 'real/shared.md', hunks: [{ target: 'hel', replacement: 'wor' }] },
+      { path: 'alias/shared.md', hunks: [{ target: 'lo', replacement: 'ld' }] },
+    ],
+  }, controller.signal);
 
   // Wait until apply_edits has acquired the mutation queue and sent its RPC request.
-  while (sent.length === 0) await new Promise(r => setImmediate(r));
+  await dispatched.promise;
   assert.equal(sent[0].operation, 'apply_edits');
+  controller.abort();
+  assert.equal(sent[1].type, 'workspace_tool_cancel');
 
   // A concurrent built-in edit/write using Pi's bundled withFileMutationQueue on the same file must wait!
   const { withFileMutationQueue } = await loadPiSdk();
   const concurrentBuiltIn = withFileMutationQueue(filePath, async () => {
     order.push('builtin_entered');
   });
-  await new Promise(r => setTimeout(r, 25));
+  // Pi serializes queue registration. An independent file can enter after the blocked one registers.
+  await withFileMutationQueue(path.join(cwd, 'other.md'), async () => {});
   assert.deepEqual(order, [], 'built-in edit/write must wait while native apply_edits is in flight');
 
   order.push('rpc_responding');

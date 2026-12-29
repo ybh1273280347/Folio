@@ -138,6 +138,9 @@ export function folioResources({ cwd, agentDir, appendSystemPromptOverride, exte
     async reload() {
       overlayResources = undefined;
       baseSnapshot = measureSync('resources_static_base', () => loadStaticBaseResources(cwd, agentDir, contextDir));
+      // Extensions can edit individual entries, including nested source metadata.
+      baseSnapshot.skills = structuredClone(baseSnapshot.skills);
+      baseSnapshot.prompts = structuredClone(baseSnapshot.prompts);
       agentsFiles = measureSync('resources_project_context', () => loadProjectContextFiles({ cwd, agentDir: contextDir }));
       measureSync('resources_system_prompts', () => {
         system = readCachedTextFile(path.join(contextDir, 'SYSTEM.md'));

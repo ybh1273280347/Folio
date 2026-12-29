@@ -20,6 +20,7 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 ## 1. 目录结构与打包规则
 
 - 运行时入口：[host.mjs](host.mjs)
+- 首次打开会话时并行加载 SDK 和发现模型。配置变更会使旧的远程模型列表失效，在途发现结果按配置版本复核。启动环境变量和后续 `configure` 只传入 `baseUrl`、`titleModelId`，搜索密钥由 Rust 管理。
 - 会话与 SDK 运行时：[sessions/pi-sdk.mjs](sessions/pi-sdk.mjs)（统一加载 Pi 1.5.2 打包入口，避免双实例状态分裂）、[sessions/registry.mjs](sessions/registry.mjs)（会话生命周期与初始化去重）、[sessions/resources.mjs](sessions/resources.mjs)（静态资源快照复用与隔离加载）、[sessions/partial-log.mjs](sessions/partial-log.mjs)（流式中断增量日志）与 [sessions/profile.mjs](sessions/profile.mjs)（按需启动分段探针）。
 - Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、graph、rag、tag、trash、native_local 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
 - 本地工具：[tools/local/](tools/local/) 管理本机子进程工具（`python.mjs`、`command-policy.mjs`）。批量检索、大纲、切片与编辑（`batch_search`、`quick_outline`、`read_slices`、`apply_edits`）已迁入 Rust [folio-ai-tools](../crates/folio-ai-tools/src/lib.rs)，经 [native-local-tools.mjs](tools/workspace/native-local-tools.mjs) 与 `native_local` 通道执行，并在宿主侧经 `loadPiSdk()` 与 Pi 内置 `edit`/`write` 共享同一 `withFileMutationQueue` 实例。
@@ -43,6 +44,8 @@ Draw.io 工具提供文件级 `folio_drawio_read`、`folio_drawio_create`、`fol
 `apply_edits` 编辑磁盘上的 UTF-8 文本，不读取编辑器未保存的草稿。一次调用中，同一实际路径的所有 hunk 都基于同一份原文定位。默认先校验全部文件，再逐文件发布。修改使用同目录临时文件替换，新建使用硬链接避免覆盖并发创建的文件，文件系统不支持时会返回错误。
 
 同一宿主内与 Pi 的 `edit`、`write` 共用文件队列。外部进程不受队列约束，发布及回滚前会复核内容，检查和替换之间仍存在竞争窗口。其他读取者可能看到中间状态，进程崩溃或断电后没有跨文件恢复保证。
+
+已有文件按 Pi 使用的实际路径去重后按固定顺序入队。写入请求发出后，取消、超时或关闭会话会通知 Rust 停止操作。宿主等 Rust 返回提交或回滚结果后才释放队列，因此超时时间是发出取消请求的时限，清理可能需要额外时间。
 
 默认模式遇到写入失败或取消时逆序回滚，`bestEffort` 保留已成功的文件。若回滚不完整，先检查 `details.rollbackFailures` 中的路径，再决定如何重试。`details.files` 只包含已确认提交的差异，`dryRun` 不写入文件。
 
