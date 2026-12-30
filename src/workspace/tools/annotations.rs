@@ -52,17 +52,28 @@ impl Workspace {
             self.ai.read(cx).respond_workspace_tool(request, result);
             return Ok(());
         }
-        let params: Params = serde_json::from_value(request.arguments["params"].clone())
+        let mut params: serde_json::Map<String, Value> = serde_json::from_value(request.arguments["params"].clone())
             .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
-        let path = self.annotation_path(request, &params.path)?;
-        if request.arguments["operation"] == "list" {
+        let requested: String = serde_json::from_value(params.remove("path").unwrap_or_default())
+            .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
+        let path = self.annotation_path(request, &requested)?;
+        if request.arguments["operation"] == "list" && params.is_empty() {
             self.ai.read(cx).respond_workspace_tool(request, annotations::list(&path)?);
             return Ok(());
         }
         if request.arguments["operation"] != "create" {
             return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_UNKNOWN_ACTION.get()));
         }
-        annotations::validate_create(&params)?;
+        let batch = params.contains_key("items");
+        let options: Vec<Params> = if let Some(items) = params.remove("items") {
+            if !params.is_empty() || !items.as_array().is_some_and(|a| !a.is_empty()) {
+                return Err(Failure::new("invalid_request", "Expected path and a non-empty items array"));
+            }
+            serde_json::from_value(items)
+        } else {
+            serde_json::from_value(Value::Object(params)).map(|p| vec![p])
+        }.map_err(|e| Failure::new("invalid_request", e.to_string()))?;
+        if !batch { annotations::validate_create(&options[0])?; }
         let snapshot = if files::is_markdown(&path.to_string_lossy()) {
             Snapshot::Markdown(self.markdown_snapshot(&path)?)
         } else {
@@ -74,7 +85,6 @@ impl Workspace {
             Snapshot::Pdf { .. } => None,
         };
         let target = path.clone();
-        let options = params.clone();
         let extensions = crate::markdown::extensions::markdown_extensions(
             &self.math,
             crate::math::MathDisplaySize::Markdown,
@@ -82,7 +92,7 @@ impl Workspace {
         );
         let prepare = cx.background_executor().spawn(async move {
             match source {
-                Some(text) => annotations::prepare_markdown(&text, &options, extensions),
+                Some(text) => annotations::prepare_markdown(&text, &options, extensions, annotations::try_load_annotations(&target)?),
                 None => annotations::prepare_pdf(std::fs::read(&target)?, &options),
             }
         });
@@ -94,17 +104,17 @@ impl Workspace {
                 // Cancellation and project changes can happen while PDF text is extracted.
                 if !app.tool_requests.annotation_requests.remove(&request.id) { return; }
                 let result = prepared.and_then(|prepared|
-                    app.commit_annotation(&request, &params, &path, &snapshot, prepared, window, cx));
+                    app.commit_annotation(&request, &requested, &path, &snapshot, prepared, batch, window, cx));
                 app.ai.read(cx).respond_workspace_tool(&request, result.unwrap_or_else(|error| error.0));
             });
         }).detach();
         Ok(())
     }
 
-    fn commit_annotation(&mut self, request: &WorkspaceToolRequest, params: &Params, path: &Path, snapshot: &Snapshot,
-        mut prepared: Prepared, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, Failure>
+    fn commit_annotation(&mut self, request: &WorkspaceToolRequest, requested: &str, path: &Path, snapshot: &Snapshot,
+        prepared: Prepared, batch: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, Failure>
     {
-        if self.annotation_path(request, &params.path)? != path {
+        if self.annotation_path(request, requested)? != path {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_PATH_CHANGED.get()));
         }
         let markdown_target = match snapshot {
@@ -120,25 +130,16 @@ impl Workspace {
         // This completion runs serially on GPUI. Always merge the latest per-directory store,
         // rather than a snapshot taken before another session or manual annotation committed.
         let mut items = annotations::try_load_annotations(path)?;
-        if let Some(existing) = annotations::existing(&items, &prepared, path)? { return Ok(existing); }
-        prepared.item.id = if prepared.markdown.is_some() {
-            items.iter().map(|item| item.id).max().unwrap_or(0) + 1
-        } else {
-            annotations::new_pdf_mark_id()
-        };
-        if let Some(text) = &prepared.markdown {
+        if let Some((_, stored)) = &prepared.markdown && stored != &items {
+            return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get()));
+        }
+        let (result, changed) = annotations::merge_placements(&mut items, prepared.placements, path, batch);
+        if !changed { return Ok(result); }
+        if let Some((text, _)) = &prepared.markdown {
             let target = markdown_target.expect("only Markdown preparation replaces the source");
             if !self.save_markdown_snapshot(path, target, text, None, window, cx)? {
                 return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
             }
-        }
-        if prepared.markdown.is_none()
-            && let Some(index) = annotations::pdf_mark_index(&items, &prepared.item)
-        {
-            items[index].comment.clone_from(&prepared.item.comment);
-            prepared.item = items[index].clone();
-        } else {
-            items.push(prepared.item.clone());
         }
         if let Err(error) = annotations::save_annotations(path, &items) {
             cx.notify();
@@ -151,7 +152,7 @@ impl Workspace {
         }
         self.sync_document_annotations(path, &items, cx);
         cx.notify();
-        Ok(json!({"status":"ok", "created":true, "annotation":annotations::item_json(&prepared.item, path)}))
+        Ok(result)
     }
 
     fn mutate_annotation(&mut self, request: &WorkspaceToolRequest, mutation: Mutation,

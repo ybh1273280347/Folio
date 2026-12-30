@@ -140,15 +140,17 @@ test('partial batch edits keep only committed diffs across SDK and JSONL', { tim
 });
 
 test('annotation tools cross the real SDK and JSONL request/reply boundary', { timeout: 45000 }, async t => {
+  const items = [{quote:'target', comment:'解释'}, {quote:'next', comment:'补充', occurrence:2}];
   const {client, project, sessionId, requests, run} = await runWorkspaceTool(t, {
     name: 'folio_annotation_create',
-    args: {path:'note.md', quote:'target', comment:'解释'},
-    message: '给 target 加批注',
+    args: {path:'note.md', items},
+    message: '给 target 和第二个 next 加批注',
   });
   const pending = await client.event(sessionId, 'workspace_tool_request');
   assert.equal(pending.projectKey, project.projectKey);
-  assert.equal(pending.params.quote, 'target');
-  const result = {status:'ok', created:true, annotation:{id:42, path:'note.md', quote:'target', comment:'解释'}};
+  assert.deepEqual(pending.params, {path:'note.md', items});
+  const result = {status:'ok', created:2, failed:0, results:items.map((item, i) =>
+    ({status:'ok', created:true, annotation:{id:42+i, path:'note.md', ...item}}))};
   assert.equal((await client.request({...project, sessionId, type:'workspace_tool_response', channel:'annotation', id:pending.id, result})).success, true);
   const ended = await client.event(sessionId, 'tool_execution_end');
   assert.equal(ended.isError, false);

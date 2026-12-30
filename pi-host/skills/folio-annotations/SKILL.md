@@ -8,6 +8,8 @@ description: 查看、添加、修改或删除 Folio 项目中 Markdown 或 PDF 
 使用 `folio_annotations_list` 查看已有批注，使用 `folio_annotation_create` 添加批注。参数以工具定义为准，通过工具维护批注记录与 Markdown 正文高亮。
 
 - 先阅读目标内容，再选择有价值的少量位置写具体评论：解释难点、指出推理缺口、联系上下文或提出明确修订建议。
+- 同一文件的多条批注一次提交，先收集好再调用 `folio_annotation_create`，不要逐条调用。示例 `{"path":"paper.pdf","items":[{"page":1,"quote":"原文甲","comment":"评论甲"},{"page":3,"quote":"原文乙","comment":"评论乙"}]}`。Markdown 每项省略 `page`。
+- 按输入顺序核对 `results`。遇到 `partial` 时成功项已保存，只重新定位失败项。单项 `created:false` 表示相同批注已存在。
 - PDF、Word 等宏观阅读优先使用 `convert-documents-to-markdown`，Markdown 产物可用 `read-markdown` 有针对性地读取。转换产物用于理解内容，不是批注坐标。
 - `quote` 必须是原文的可读文字。Markdown 选单个段落、标题或表格单元格内的片段，不带外层 Markdown 格式符号，不跨块，也不引用图片或公式占位符。
 - PDF 必须确认从 1 开始的实际文件页码。书上印刷页码、转换后的 Markdown 行号和章节编号都不能直接当作工具的 `page`。

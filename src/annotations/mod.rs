@@ -84,7 +84,6 @@ pub fn highlight_mark_rgb(name: &str) -> u32 {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
-    pub path: String,
     pub quote: Option<String>,
     pub comment: Option<String>,
     pub page: Option<usize>,
@@ -110,9 +109,9 @@ impl From<io::Error> for Failure {
 }
 
 pub struct Prepared {
-    pub item: AnnotationItem,
-    /// Complete source produced by the editor's normal serializer, never an HTML string patch.
-    pub markdown: Option<String>,
+    pub placements: Vec<Result<AnnotationItem, Failure>>,
+    /// The serializer skips existing highlights, so their records must still match at commit.
+    pub markdown: Option<(String, Vec<AnnotationItem>)>,
 }
 
 /// Canonical paths enforce the same project boundary for all annotation operations.
@@ -154,13 +153,20 @@ pub fn validate_create(params: &Params) -> Result<(&str, &str), Failure> {
     Ok((quote, comment))
 }
 
-pub fn prepare_markdown(source: &str, params: &Params, extensions: MarkdownExtensions) -> Result<Prepared, Failure> {
+pub fn prepare_markdown(source: &str, params: &[Params], extensions: MarkdownExtensions, stored: Vec<AnnotationItem>) -> Result<Prepared, Failure> {
+    let mut model = BlockEditorModel::from_markdown(source, extensions)
+        .map_err(|e| Failure::new("parse_error", e.to_string()))?;
+    let mut marked: std::collections::HashSet<_> = stored.iter()
+        .map(|item| (item.quote.clone(), item.occurrence)).collect();
+    let placements = params.iter().map(|p| place_markdown(&mut model, p, &mut marked)).collect();
+    Ok(Prepared { placements, markdown: Some((model.source(), stored)) })
+}
+
+fn place_markdown(model: &mut BlockEditorModel, params: &Params, marked: &mut std::collections::HashSet<(String, usize)>) -> Result<AnnotationItem, Failure> {
     let (quote, comment) = validate_create(params)?;
     if params.page.is_some() {
         return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_MD_NO_PAGE.get()));
     }
-    let mut model = BlockEditorModel::from_markdown(source, extensions)
-        .map_err(|e| Failure::new("parse_error", e.to_string()))?;
     let mut matches = Vec::new();
     for leaf in model.document().leaves() {
         let Some(text) = leaf.text() else { continue; };
@@ -176,32 +182,43 @@ pub fn prepare_markdown(source: &str, params: &Params, extensions: MarkdownExten
     if !matches!(kind, BlockKind::Paragraph | BlockKind::Heading { .. } | BlockKind::TableCell) || quote.contains('\u{fffc}') {
         return Err(Failure::new("unsupported_target", crate::i18n::tags::ERR_ANN_UNSUPPORTED_TARGET.get()));
     }
+    let item = AnnotationItem { id: 0, file: String::new(), page: 0,
+        quote: quote.into(), occurrence: index, color: "yellow".into(), comment: comment.into(), is_note: true, pinned: false, region: None, rects: vec![] };
+    let key = (quote.to_owned(), index);
+    if marked.contains(&key) {
+        return Ok(item);
+    }
     model.set_selection(BlockSelection::Text {
         anchor: BlockPosition::new(*block, *start), head: BlockPosition::new(*block, start + quote.len()),
     }).map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
     model.run(EditorCommand::ApplyMark(MarkChange::new().with_highlight(gpui_kit::rgb(highlight_mark_rgb("yellow")).into())))
         .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
-    Ok(Prepared { item: AnnotationItem { id: 0, file: String::new(), page: 0,
-        quote: quote.into(), occurrence: index, color: "yellow".into(), comment: comment.into(), is_note: true, pinned: false, region: None, rects: vec![] },
-        markdown: Some(model.source()) })
+    marked.insert(key);
+    Ok(item)
 }
 
-pub fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<Prepared, Failure> {
+pub fn prepare_pdf(bytes: Vec<u8>, params: &[Params]) -> Result<Prepared, Failure> {
+    let document = folio_pdf::parse(Arc::new(bytes)).map_err(|e| Failure::new("parse_error", crate::i18n::tags::err_ann_pdf_parse(&e)))?;
+    let mut pages = std::collections::HashMap::new();
+    let placements = params.iter().map(|p| place_pdf(&document, &mut pages, p)).collect();
+    Ok(Prepared { placements, markdown: None })
+}
+
+fn place_pdf(document: &folio_pdf::Document, pages: &mut std::collections::HashMap<usize, Option<folio_pdf::PageText>>, params: &Params) -> Result<AnnotationItem, Failure> {
     let (quote, comment) = validate_create(params)?;
     let page = params.page.filter(|p| *p > 0)
         .ok_or_else(|| Failure::new("invalid_page", crate::i18n::tags::ERR_ANN_PDF_PAGE_REQUIRED.get()))?;
-    let document = folio_pdf::parse(Arc::new(bytes)).map_err(|e| Failure::new("parse_error", crate::i18n::tags::err_ann_pdf_parse(&e)))?;
     if page > document.pages().len() {
         return Err(Failure::new("invalid_page", crate::i18n::tags::err_ann_pdf_page_count(document.pages().len())));
     }
-    let text = folio_pdf::extract_page_text(&document, page - 1)
+    let text = pages.entry(page).or_insert_with(|| folio_pdf::extract_page_text(document, page - 1)).as_ref()
         .filter(|text| !text.is_empty()).ok_or_else(|| Failure::new("no_text_layer", crate::i18n::tags::ERR_ANN_PDF_NO_TEXT_LAYER.get()))?;
     let matches = text.find_matches(quote);
     let index = choose_match(params, matches.iter().enumerate().map(|(i, rects)|
         json!({"page":page, "occurrence":i+1, "vertical_position":rects.first().map(|r| r.y)})).collect())?;
     let rects = matches[index].iter().map(|r| AnnotationRect { x:r.x, y:r.y, w:r.w, h:r.h }).collect();
-    Ok(Prepared { item: AnnotationItem { id:0, file:String::new(), page:page-1, quote:quote.into(),
-        occurrence:index, color:"yellow".into(), comment:comment.into(), is_note: true, pinned: false, region:None, rects }, markdown:None })
+    Ok(AnnotationItem { id:0, file:String::new(), page:page-1, quote:quote.into(),
+        occurrence:index, color:"yellow".into(), comment:comment.into(), is_note: true, pinned: false, region:None, rects })
 }
 
 pub fn item_json(item: &AnnotationItem, path: &Path) -> Value {
@@ -224,16 +241,57 @@ pub fn remove_markdown_highlight(
 }
 
 /// Runs on the UI thread: callers merge a fresh store and refresh all panes before the next request commits.
-pub fn existing(items: &[AnnotationItem], prepared: &Prepared, path: &Path) -> Result<Option<Value>, Failure> {
-    let pdf = prepared.markdown.is_none();
-    let existing = if pdf {
-        pdf_mark_index(items, &prepared.item).map(|index| &items[index]).filter(|item| !item.comment.is_empty())
+pub fn merge_placements(items: &mut Vec<AnnotationItem>, placements: Vec<Result<AnnotationItem, Failure>>, path: &Path, batch: bool) -> (Value, bool) {
+    let pdf = files::is_pdf(path);
+    let mut last_id = items.iter().map(|item| item.id).max().unwrap_or(0);
+    let mut created = 0;
+    let mut failed = 0;
+    let mut results = Vec::with_capacity(placements.len());
+    for placement in placements {
+        let mut item = match placement {
+            Ok(item) => item,
+            Err(error) => {
+                failed += 1;
+                results.push(error.0);
+                continue;
+            }
+        };
+        match existing(items, &item, path) {
+            Ok(Some(result)) => results.push(result),
+            Err(error) => {
+                failed += 1;
+                results.push(error.0);
+            }
+            Ok(None) => {
+                if pdf && let Some(index) = pdf_mark_index(items, &item) {
+                    items[index].comment = item.comment;
+                    item = items[index].clone();
+                } else {
+                    item.id = if pdf { new_pdf_mark_id() } else {
+                        last_id += 1;
+                        last_id
+                    };
+                    items.push(item.clone());
+                }
+                created += 1;
+                results.push(json!({"status":"ok", "created":true, "annotation":item_json(&item, path)}));
+            }
+        }
+    }
+    if !batch { return (results.pop().unwrap(), created > 0); }
+    let status = if failed == 0 { "ok" } else if failed == results.len() { "error" } else { "partial" };
+    (json!({"status":status, "created":created, "failed":failed, "results":results}), created > 0)
+}
+
+fn existing(items: &[AnnotationItem], prepared: &AnnotationItem, path: &Path) -> Result<Option<Value>, Failure> {
+    let existing = if files::is_pdf(path) {
+        pdf_mark_index(items, prepared).map(|index| &items[index]).filter(|item| !item.comment.is_empty())
     } else {
-        items.iter().find(|item| item.occurrence == prepared.item.occurrence && item.quote == prepared.item.quote)
+        items.iter().find(|item| item.occurrence == prepared.occurrence && item.quote == prepared.quote)
     };
     if let Some(item) = existing
     {
-        if item.comment == prepared.item.comment {
+        if item.comment == prepared.comment {
             return Ok(Some(json!({"status":"ok", "created":false, "annotation":item_json(item, path)})));
         }
         let mut error = Failure::new("already_annotated", crate::i18n::tags::ERR_ANN_ALREADY_ANNOTATED.get());
