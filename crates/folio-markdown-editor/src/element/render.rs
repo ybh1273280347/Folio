@@ -1362,23 +1362,30 @@ impl RenderOnce for BlockEditor {
                                 let BlockNode::ListItem { children, .. } = item else {
                                     return div().into_any_element();
                                 };
-                                let (number, unused) = match self
-                                    .state
-                                    .read(cx)
-                                    .model
-                                    .doc
-                                    .kind(*id)
-                                {
-                                    Some(BlockKindData::Footnote { identifier }) => {
-                                        let number = self
-                                            .state
-                                            .read(cx)
-                                            .model
-                                            .footnote_number(identifier);
-                                        (number, number.is_none())
-                                    }
-                                    _ => (None, true),
+                                let model = &self.state.read(cx).model;
+                                let Some(BlockKindData::Footnote { identifier }) = model.doc.kind(*id) else {
+                                    return div().into_any_element();
                                 };
+                                let number = model.footnote_number(identifier);
+                                let identifier = identifier.clone();
+                                let editor = self.state.clone();
+                                let label = div()
+                                    .id(("footnote-id", id.as_u64() as usize))
+                                    .flex_none()
+                                    .max_w(gpui::relative(0.32))
+                                    .mr(footnote_font * 0.4)
+                                    .text_color(footnote_colors.primary)
+                                    .cursor_pointer()
+                                    .child(div().truncate().child(format!("{identifier}:")))
+                                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                                        cx.stop_propagation();
+                                        editor.update(cx, |_, cx| {
+                                            cx.emit(crate::BlockEditorEvent::EditFootnoteRequested {
+                                                identifier: identifier.clone(),
+                                                anchor_bounds: Bounds::new(event.position, size(px(0.), px(0.))),
+                                            });
+                                        });
+                                    });
                                 let body = BlockNode::Root {
                                     children,
                                     align: None,
@@ -1415,10 +1422,11 @@ impl RenderOnce for BlockEditor {
                                     .flex()
                                     .items_start()
                                     .when(item_ix > 0, |row| row.pt(footnote_font * 0.45))
-                                    .when(unused, |row| {
+                                    .when(number.is_none(), |row| {
                                         row.text_color(footnote_colors.muted_foreground)
                                     })
                                     .child(prefix)
+                                    .child(label)
                                     .child(div().flex_1().min_w_0().child(body))
                                     .into_any_element()
                             })
