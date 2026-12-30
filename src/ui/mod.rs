@@ -34,7 +34,7 @@ pub use menu::{
 };
 pub use motion::{FoldClip, MotionPresence, MotionSample, MotionSpec};
 pub use overlay::*;
-pub(crate) use surface::PANEL_RADIUS;
+pub(crate) use surface::{PANEL_RADIUS, selectable_popover_card};
 pub use surface::{
     popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_horizontal_handle,
     scrollbar_theme, scrollbar_vertical, scrollbar_vertical_popover,

@@ -1660,6 +1660,7 @@ impl PdfPane {
                                     normalized,
                                     self.md_extensions.clone(),
                                     style.clone(),
+                                    false,
                                 ))
                             }),
                     )

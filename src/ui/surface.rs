@@ -8,6 +8,12 @@ pub(crate) const PANEL_RADIUS: f32 = RADIUS_CARD_PX;
 /// Floating popover card matching Folio's paper-chrome aesthetic:
 /// `10px` radius, `elevated_surface`, crisp `1px card_border`, and tight dual-layer shadow.
 pub fn popover_card(id: impl Into<ElementId>) -> Stateful<Div> {
+    selectable_popover_card(id)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// TextView selection needs mouse-down to bubble to the window root.
+pub(crate) fn selectable_popover_card(id: impl Into<ElementId>) -> Stateful<Div> {
     let palette = crate::theme::palette();
     div()
         .id(id)
@@ -18,7 +24,6 @@ pub fn popover_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .shadow(palette.popover_shadow())
         .text_color(gpui_kit::rgb(palette.text))
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 

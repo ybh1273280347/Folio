@@ -381,18 +381,28 @@ impl Render for MarkdownPane {
                                 ..base_color
                             };
                             let hover_color = Hsla { a: 1.0, ..base_color };
+                            let badge_size = px(14.);
+                            let badge_bounds = Bounds::new(
+                                pane_origin + point(rel_x, rel_y),
+                                size(badge_size, badge_size),
+                            );
                             badges.push(
                                 div()
                                     .id(("md-note-badge", id as usize))
                                     .absolute()
                                     .left(rel_x)
                                     .top(rel_y)
-                                    .size(px(14.))
+                                    .size(badge_size)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .text_color(subtle_color)
                                     .hover(move |s| s.text_color(hover_color))
+                                    .when(!comment.trim().is_empty(), |badge| {
+                                        badge.on_hover(cx.listener(move |pane, hovered: &bool, window, cx| {
+                                            pane.hover_annotation_badge(id, badge_bounds, *hovered, window, cx);
+                                        }))
+                                    })
                                     .cursor_pointer()
                                     .child(
                                         crate::ui::icon(IconName::MessageSquareText).size(px(12.)),
@@ -401,6 +411,7 @@ impl Render for MarkdownPane {
                                         cx.stop_propagation();
                                     })
                                     .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.dismiss_link_hover(cx);
                                         pane.active_highlight_span = None;
                                         pane.active_annotation_id = Some(id);
                                         pane.selected_annotation_id = Some(id);

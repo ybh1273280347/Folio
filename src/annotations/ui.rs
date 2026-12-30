@@ -62,7 +62,7 @@ pub fn render_markdown_comment(
     extensions: MarkdownExtensions,
     cx: &App,
 ) -> AnyElement {
-    render_prepared_comment(id, markdown_editor::normalize_math(comment).into(), extensions, annotation_markdown_style(cx))
+    render_prepared_comment(id, markdown_editor::normalize_math(comment).into(), extensions, annotation_markdown_style(cx), false)
 }
 
 pub(crate) fn render_prepared_comment(
@@ -70,6 +70,7 @@ pub(crate) fn render_prepared_comment(
     normalized: gpui_kit::SharedString,
     extensions: MarkdownExtensions,
     style: TextViewStyle,
+    selectable: bool,
 ) -> AnyElement {
     let palette = crate::theme::palette();
     div()
@@ -80,7 +81,7 @@ pub(crate) fn render_prepared_comment(
         .text_color(gpui_kit::rgb(palette.text))
         .child(
             TextView::markdown(id, normalized)
-                .selectable(false)
+                .selectable(selectable)
                 .markdown_extensions(extensions)
                 .on_link_click(|url, event, _, cx| {
                     let activate = match event {

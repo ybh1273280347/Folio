@@ -44,6 +44,7 @@ impl LinkHoverState {
 
 #[derive(Clone, Debug)]
 pub(crate) enum LinkHoverTarget {
+    Annotation(u64),
     External,
     InternalMarkdown {
         title: String,
@@ -101,6 +102,7 @@ pub(crate) struct LinkTrigger {
 
 #[derive(Clone, Debug)]
 enum LinkSource {
+    Annotation(u64),
     Editor(WeakEntity<MarkdownPane>, markdown_editor::HoveredLinkInfo),
     Answer(EntityId),
 }
@@ -114,6 +116,7 @@ impl LinkTrigger {
         self.url == other.url && match (&self.source, &other.source) {
             (LinkSource::Editor(_, a), LinkSource::Editor(_, b)) => a.block == b.block && a.range == b.range,
             (LinkSource::Answer(a), LinkSource::Answer(b)) => a == b && self.bounds == other.bounds,
+            (LinkSource::Annotation(a), LinkSource::Annotation(b)) => a == b,
             _ => false,
         }
     }
@@ -150,6 +153,25 @@ impl LinkPopover {
 }
 
 impl MarkdownPane {
+    pub(super) fn hover_annotation_badge(
+        &mut self,
+        id: u64,
+        bounds: Bounds<Pixels>,
+        hovered: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered && self.active_annotation_id.is_some() {
+            return;
+        }
+        let trigger = hovered.then(|| LinkTrigger {
+            url: SharedString::default(),
+            bounds,
+            source: LinkSource::Annotation(id),
+        });
+        self.hover_link(trigger, crate::ui::is_instant_hover_modifier(window.modifiers()), cx);
+    }
+
     pub(super) fn handle_link_hovered(&mut self, url: Option<SharedString>, instant: bool, cx: &mut Context<Self>) {
         if self.source || self.link_edit.is_some() {
             self.dismiss_link_hover(cx);
@@ -202,6 +224,9 @@ pub(crate) trait LinkHost: Sized + 'static {
     fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>);
 
     fn link_open_delay_ms(&self, info: &LinkTrigger) -> u64 {
+        if matches!(info.source, LinkSource::Annotation(_)) {
+            return folio_ui::CARD_OPEN_DELAY_MS;
+        }
         let raw = info.url.as_ref().trim();
         if raw.starts_with(FOOTNOTE_REFERENCE_PREFIX)
             || raw.starts_with(FOOTNOTE_BACKREF_PREFIX)
@@ -225,9 +250,12 @@ pub(crate) trait LinkHost: Sized + 'static {
         info: LinkTrigger,
         cx: &mut Context<Self>,
     ) {
-        let target = self.editor()
-            .and_then(|pane| pane.resolve_footnote_hover_target(&info.url, pane.visual_editor.read(cx)))
-            .unwrap_or_else(|| self.resolve_link_hover_target(&info.url));
+        let target = match info.source {
+            LinkSource::Annotation(id) => LinkHoverTarget::Annotation(id),
+            _ => self.editor()
+                .and_then(|pane| pane.resolve_footnote_hover_target(&info.url, pane.visual_editor.read(cx)))
+                .unwrap_or_else(|| self.resolve_link_hover_target(&info.url)),
+        };
         let links = self.links_mut();
         links.scroll.set_offset(point(px(0.), px(0.)));
         links.triangle = None;
@@ -963,19 +991,24 @@ pub(crate) trait LinkPopoverView: LinkHost {
             &state.target,
             LinkHoverTarget::InternalMarkdown { .. } | LinkHoverTarget::Footnote { .. }
         );
-        let card_w = if is_footnote {
+        let is_annotation = matches!(state.target, LinkHoverTarget::Annotation(_));
+        let card_w = if is_annotation {
+            px(320.)
+        } else if is_footnote {
             px(300.)
         } else if is_preview {
             px(460.)
         } else {
             px(420.)
         };
-        let card_w = if self.editor().is_none() {
+        let card_w = if is_annotation || self.editor().is_none() {
             card_w.min((pane_size.width - px(32.)).max(px(0.)))
         } else {
             card_w
         };
-        let est_h = if is_footnote {
+        let est_h = if is_annotation {
+            px(202.).min((pane_size.height - px(48.)) * 0.5).max(px(0.))
+        } else if is_footnote {
             px(180.)
         } else if is_preview {
             px(416.)
@@ -1049,7 +1082,7 @@ pub(crate) trait LinkPopoverView: LinkHost {
         }));
 
         let edit_btn = match &state.info.source {
-            LinkSource::Answer(_) => None,
+            LinkSource::Answer(_) | LinkSource::Annotation(_) => None,
             LinkSource::Editor(editor, info) => {
                 let editor = editor.clone();
                 let info = info.clone();
@@ -1079,6 +1112,44 @@ pub(crate) trait LinkPopoverView: LinkHost {
         }));
 
         let card = match &state.target {
+            LinkHoverTarget::Annotation(id) => {
+                let pane = self.editor()?;
+                let item = pane.annotations.iter().find(|item| item.id == *id)?;
+                if pane.active_annotation_id.is_some() || item.comment.trim().is_empty() {
+                    return None;
+                }
+                crate::ui::selectable_popover_card("md-annotation-hover")
+                    .w(card_w)
+                    .overflow_hidden()
+                    .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                        pane.set_link_card_hovered(*hovered, cx);
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .border_l(px(3.))
+                            .border_color(annotations::ui::highlight_dot_color(&item.color, palette))
+                            .child(
+                                div()
+                                    .id("md-annotation-hover-scroll")
+                                    .max_h((est_h - px(2.)).max(px(0.)))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&links.scroll)
+                                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+                                    .px(SPACING.inset_compact)
+                                    .py(SPACING.stack_tight)
+                                    .child(annotations::ui::render_prepared_comment(
+                                        ("md-annotation-hover-body", *id as usize),
+                                        markdown_editor::normalize_math(&item.comment).into(),
+                                        extensions.clone(),
+                                        annotations::ui::annotation_markdown_style(cx),
+                                        true,
+                                    )),
+                            )
+                            .child(crate::ui::scrollbar_vertical_popover(&links.scroll)),
+                    )
+                    .into_any_element()
+            }
             LinkHoverTarget::InternalMarkdown {
                 title,
                 path,
@@ -1089,6 +1160,7 @@ pub(crate) trait LinkPopoverView: LinkHost {
                 let open_url_title = state.info.url.to_string();
                 let (body_size, body_font) = match state.info.source {
                     LinkSource::Answer(_) => (px(settings.ai_font_size as f32), crate::ui::sans_font(&settings.ai_font)),
+                    LinkSource::Annotation(_) => unreachable!(),
                     LinkSource::Editor(..) => (
                         px(settings.markdown_font_size as f32 * crate::ui::MARKDOWN_PREVIEW_BODY_SCALE),
                         crate::ui::sans_font(&settings.markdown_font),
