@@ -257,6 +257,12 @@ pub fn data_directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::i18n::workspace::ERR_DATA_DIR_NOT_FOUND.get()))
 }
 
+pub(crate) fn history_path(project_id: Option<&str>) -> io::Result<PathBuf> {
+    let space = project_id.map(|id| crate::files::sha256_hex(id.as_bytes()))
+        .unwrap_or_else(|| "loose".to_owned());
+    Ok(data_directory()?.join("history").join(format!("{space}.sqlite3")))
+}
+
 /// Shared project metadata for feature-owned tables, including durable user choices.
 pub(crate) fn project_metadata_path(root: &Path) -> PathBuf {
     root.join(".folio").join("metadata.sqlite3")

@@ -57,6 +57,7 @@ impl BufferContent {
 /// One open source shared by the editor and reading pane. Keep the last saved
 /// revision across local edits and conflicts so writes can verify their base.
 pub(crate) struct DocumentBuffer {
+    pub(super) history_group: Option<String>,
     pub(super) unused: Option<crate::files::NewFileStamp>,
     content: BufferContent,
     saved: DiskDocument,
@@ -76,6 +77,7 @@ impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
             char_count: Default::default(),
+            history_group: None,
             unused: None,
             content: BufferContent::Shared(document.text.clone().into()),
             saved: document,
@@ -210,6 +212,7 @@ impl DocumentBuffer {
                 true
             }
             SaveOutcome::Conflict(disk) => {
+                self.history_group = None;
                 self.conflict = Some(disk);
                 false
             }
@@ -221,12 +224,15 @@ impl DocumentBuffer {
     pub(super) fn observe_disk(&mut self, disk: Option<DiskDocument>) -> bool {
         self.deleted = disk.is_none();
         let Some(disk) = disk else {
+            self.history_group = None;
             self.unused = None;
             return false;
         };
         if disk.revision == self.saved.revision {
+            self.conflict = None;
             return false;
         }
+        self.history_group = None;
         if self.is_dirty() {
             self.conflict = Some(disk);
             return false;

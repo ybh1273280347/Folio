@@ -243,7 +243,7 @@ impl Workspace {
             let Some(next_text) = update(&disk.text) else {
                 continue;
             };
-            let saved = self.save_workspace_document(path, &next_text, &disk.revision);
+            let saved = self.save_workspace_document(path, &next_text, &disk.revision, cx);
             match saved {
                 Ok(Ok(_)) => {}
                 Ok(Err(_)) => {

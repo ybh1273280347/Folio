@@ -96,7 +96,7 @@ impl Workspace {
                 .map(|(path, _)| path.clone())
                 .collect();
             for path in paths {
-                if let Err(error) = self.save_file(&path, false, cx) {
+                if let Err(error) = self.save_with_mode(&path, super::SaveMode::Auto, cx) {
                     self.documents.open
                         .get_mut(&path)
                         .expect("autosave document exists")

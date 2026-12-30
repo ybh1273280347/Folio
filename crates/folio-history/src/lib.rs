@@ -35,6 +35,7 @@ pub enum Source<'a> {
     Auto(&'a str),
     Save,
     Restore,
+    External,
 }
 
 impl History {
@@ -75,6 +76,20 @@ impl History {
         Ok(())
     }
 
+    pub fn observe(&mut self, path: &str, before: &[u8], disk: &[u8]) -> Result<()> {
+        let revision = sha256_hex(disk);
+        self.reconcile(path, &revision)?;
+        let last = self.0.query_row(
+            "SELECT after FROM entries WHERE path=? AND state='saved' ORDER BY id DESC LIMIT 1",
+            [path], |row| row.get::<_,String>(0),
+        ).optional()?;
+        if last.as_ref() != Some(&revision) && before != disk {
+            let id = self.prepare(path, Source::External, before, disk)?;
+            self.finish(id)?;
+        }
+        Ok(())
+    }
+
     pub fn prepare(
         &mut self,
         path: &str,
@@ -86,6 +101,7 @@ impl History {
             Source::Auto(token) => ("auto", Some(token)),
             Source::Save => ("save", None),
             Source::Restore => ("restore", None),
+            Source::External => ("external", None),
         };
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?

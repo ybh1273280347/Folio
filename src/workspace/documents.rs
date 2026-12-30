@@ -197,6 +197,13 @@ struct OpenDocument {
     _bracket_highlight: [Subscription; 2],
 }
 
+enum SaveMode<'a> {
+    Auto,
+    Explicit,
+    Overwrite,
+    Restore(&'a str),
+}
+
 impl OpenDocument {
     fn reload_editors(
         &self,
@@ -997,7 +1004,12 @@ impl Workspace {
         overwrite: bool,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
-        let root = self.projects.directory().map(Project::root_path);
+        self.save_with_mode(path, if overwrite { SaveMode::Overwrite } else { SaveMode::Explicit }, cx)
+    }
+
+    fn save_with_mode(&mut self, path: &str, mode: SaveMode, cx: &mut Context<Self>) -> io::Result<bool> {
+        let project = self.projects.directory();
+        let overwrite = matches!(mode, SaveMode::Overwrite);
         let document = self.documents.open
             .get_mut(path)
             .expect("save only opened text files");
@@ -1009,6 +1021,12 @@ impl Workspace {
         if document.buffer.conflict().is_some() && !overwrite {
             return Ok(false);
         }
+        let token = if matches!(mode, SaveMode::Auto) {
+            Some(document.buffer.history_group.get_or_insert_with(|| uuid::Uuid::new_v4().to_string()).clone())
+        } else {
+            document.buffer.history_group = None;
+            None
+        };
         let revision = if overwrite {
             &document
                 .buffer
@@ -1018,10 +1036,25 @@ impl Workspace {
         } else {
             &document.buffer.saved().revision
         };
-        let result = if let Some(root) = root {
-            files::save_document(&root, path, document.buffer.text(), revision)?
+        let full = if let Some(project) = project {
+            files::project_path(&project.root_path(), path)?
         } else {
-            files::save_document_at(&document.path, document.buffer.text(), revision)?
+            document.path.clone()
+        };
+        let mut warning = None;
+        let result = if matches!(files::document_kind(&full), Some(FileKind::Markdown | FileKind::Text)) {
+            let database = storage::history_path(project.map(|p| p.id.as_str()))?;
+            let (text, source) = match mode {
+                SaveMode::Auto => (document.buffer.text(), folio_history::Source::Auto(token.as_deref().unwrap())),
+                SaveMode::Restore(text) => (text, folio_history::Source::Restore),
+                _ => (document.buffer.text(), folio_history::Source::Save),
+            };
+            let write = files::write_document(&full, text, revision,
+                Some(files::HistoryWrite { database: &database, key: path, source }))?;
+            warning = write.warning;
+            write.outcome
+        } else {
+            files::save_document_at(&full, document.buffer.text(), revision)?
         };
         match result {
             Ok(saved) => {
@@ -1029,6 +1062,9 @@ impl Workspace {
                 let draft = document.buffer.canvas().cloned();
                 let saved_text = if draft.is_some() { String::new() } else { saved.text.clone() };
                 document.buffer.apply_save(SaveOutcome::Saved(saved));
+                if let Some(warning) = warning {
+                    self.report(warning, cx);
+                }
                 self.documents.record_local_write(&saved_full_path);
                 if let Some(draft) = draft {
                     self.sync_saved_canvas(path, &draft, cx);
@@ -1072,16 +1108,21 @@ impl Workspace {
         path: &str,
         text: &str,
         expected_revision: &str,
+        cx: &mut Context<Self>,
     ) -> io::Result<Result<files::DiskDocument, files::DiskDocument>> {
-        let (full, result) = if let Some(root) = self.projects.directory().map(Project::root_path) {
-            let full = files::project_path(&root, path)?;
-            let res = files::save_document_at(&full, text, expected_revision)?;
-            (full, res)
+        let full = if let Some(root) = self.projects.directory().map(Project::root_path) {
+            files::project_path(&root, path)?
         } else {
-            let full = PathBuf::from(path);
-            let res = files::save_document_at(&full, text, expected_revision)?;
-            (full, res)
+            PathBuf::from(path)
         };
+        let database = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))?;
+        let write = files::write_document(&full, text, expected_revision, Some(files::HistoryWrite {
+            database: &database, key: path, source: folio_history::Source::Save,
+        }))?;
+        if let Some(warning) = write.warning {
+            self.report(warning, cx);
+        }
+        let result = write.outcome;
         if result.is_ok() {
             self.documents.record_local_write(&full);
             self.schedule_rag_sync();
@@ -1149,14 +1190,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
         let open_key = target.open_key.as_deref();
-        let outcome = match files::save_document_at(path, text, &target.revision)? {
+        let key = if let Some(key) = open_key {
+            key.to_owned()
+        } else if let Some(root) = self.canonical_project_root() {
+            path.strip_prefix(root).map_err(io::Error::other)?.to_string_lossy().replace('\\', "/")
+        } else {
+            path.to_string_lossy().into_owned()
+        };
+        let outcome = match self.save_workspace_document(&key, text, &target.revision, cx)? {
             Ok(saved) => SaveOutcome::Saved(saved),
             Err(disk) => SaveOutcome::Conflict(disk),
         };
         let saved = matches!(&outcome, SaveOutcome::Saved(_));
-        if saved {
-            self.documents.record_local_write(path);
-        }
         if let Some(key) = open_key {
             let document = self.documents.open.get_mut(key).expect("opened document");
             if !document.buffer.apply_save(outcome) {
@@ -1180,7 +1225,6 @@ impl Workspace {
             self.sync_markdown_links_from_text(&rel_key, text, cx);
         }
         self.refresh_active_markdown_backlinks(cx);
-        self.schedule_rag_sync();
         Ok(true)
     }
 
@@ -1622,6 +1666,7 @@ impl Workspace {
                 let document = self.documents.open
                     .get_mut(path)
                     .expect("reload only open documents");
+                document.buffer.history_group = None;
                 document.buffer.replace_from_disk(disk);
                 if !files::is_markdown(path) && !files::is_canvas(path) {
                     document.reload_editors(self.documents.reading_editors.get(path), window, cx);
@@ -1774,6 +1819,19 @@ impl Workspace {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
+            let previous = document.buffer.conflict().unwrap_or_else(|| document.buffer.saved());
+            if let Some(disk) = &disk
+                && previous.revision != disk.revision
+                && matches!(files::document_kind(&document.path), Some(FileKind::Markdown | FileKind::Text))
+            {
+                let result = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))
+                    .and_then(|database| folio_history::History::open(&database)
+                        .and_then(|mut db| db.observe(&path, previous.text.as_bytes(), disk.text.as_bytes()))
+                        .map_err(io::Error::other));
+                if let Err(error) = result {
+                    self.report(format!("未能记录外部修改：{error}"), cx);
+                }
+            }
             let document = self.documents.open.get_mut(&path).expect("open document was just selected");
             if document.buffer.observe_disk(disk) {
                 if !files::is_markdown(&path) && !files::is_canvas(&path) && !files::is_base(&path) {
