@@ -213,6 +213,8 @@ impl Render for ChatPane {
             self.quote_popover = None;
         }
         let quote_bounds = self.quote_bounds.clone();
+        let bounds = quote_bounds.get();
+        let link_card = self.render_link_hover_popover(bounds.origin, bounds.size, window, cx);
         let popover_bounds = self.question_bounds.clone();
         let quote_view = cx.entity().downgrade();
 
@@ -226,7 +228,25 @@ impl Render for ChatPane {
             .min_h_0()
             .rounded(px(crate::ui::PANEL_RADIUS))
             .bg(gpui_kit::rgb(palette.surface))
+            .on_mouse_move(cx.listener(|pane, event: &MouseMoveEvent, _, _| {
+                pane.link_velocity.record(event.position, std::time::Instant::now());
+            }))
+            .capture_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && pane.links.is_open() {
+                    pane.dismiss_link_hover(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child({
+                let chat = cx.weak_entity();
+                crate::ui::on_instant_hover_press(move |_, cx| {
+                    let _ = chat.update(cx, |pane, cx| pane.flush_pending_link_hover(cx));
+                })
+            })
             .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
+                if !pane.is_link_popover_hovered() {
+                    pane.dismiss_link_hover(cx);
+                }
                 pane.quote_drag = None;
                 // Capture also sees scrollbar/button presses that stop bubbling inside the pane.
                 if !popover_bounds.get().contains(&event.position) {
@@ -1155,6 +1175,9 @@ impl Render for ChatPane {
                     if phase.capture() && bounds.contains(&event.position) {
                         let _ = view.update(cx, |pane, cx| {
                             // Scrolling moves the visible popover, but an active selection can continue.
+                            if !pane.is_link_popover_hovered() {
+                                pane.dismiss_link_hover(cx);
+                            }
                             if !pane.question_bounds.get().contains(&event.position) && pane.quote_popover.take().is_some() {
                                 cx.notify();
                             }
@@ -1186,6 +1209,7 @@ impl Render for ChatPane {
                 root.child(question_badge(self.questions.len() + 1, pos))
             })
             .children(self.render_quote_popover(cx))
+            .children(link_card)
             .children(self.render_question_edit_popover(cx))
             .when_some(overlay_sample, |root, sample| {
                 let Some((image, _)) = self.overlay.as_ref() else {

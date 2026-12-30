@@ -39,7 +39,8 @@ mod annotation_ui;
 mod block_handle;
 mod embeds;
 mod emoji;
-mod link_popover;
+pub(crate) mod link_popover;
+use link_popover::LinkHost;
 mod navigation;
 mod outline;
 mod search;
@@ -345,17 +346,7 @@ pub struct MarkdownPane {
     footnote_edit: Option<link_popover::FootnoteEditSession>,
     footnote_identifier_input: Entity<InputState>,
     footnote_body_input: Entity<TextareaState>,
-    link_hover: Option<link_popover::LinkHoverState>,
-    link_hover_pending: Option<markdown_editor::HoveredLinkInfo>,
-    link_hover_clock: crate::ui::HoverIntentClock,
-    link_hover_presence: RefCell<crate::ui::MotionPresence>,
-    link_hover_card_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    link_hover_safe_triangle: Option<crate::ui::SafeTriangle>,
-    link_hover_swap: RefCell<Option<crate::ui::InPlaceSwap>>,
-    link_hover_last_origin: std::cell::Cell<Option<Point<Pixels>>>,
-    link_hover_copied_task: Task<()>,
-    link_preview_scroll: ScrollHandle,
-    link_preview_cache: RefCell<Option<link_popover::LinkPreviewCache>>,
+    links: link_popover::LinkPopover,
     pending_visual_jump: Option<PendingVisualJump>,
     // Inline search state
     search: search::SearchState,
@@ -1452,17 +1443,7 @@ impl MarkdownPane {
             footnote_edit: None,
             footnote_identifier_input,
             footnote_body_input,
-            link_hover: None,
-            link_hover_pending: None,
-            link_hover_clock: crate::ui::HoverIntentClock::new(),
-            link_hover_presence: RefCell::new(crate::ui::MotionPresence::default()),
-            link_hover_card_bounds: Rc::new(std::cell::Cell::new(None)),
-            link_hover_safe_triangle: None,
-            link_hover_swap: RefCell::new(None),
-            link_hover_last_origin: std::cell::Cell::new(None),
-            link_hover_copied_task: Task::ready(()),
-            link_preview_scroll: ScrollHandle::new(),
-            link_preview_cache: RefCell::new(None),
+            links: Default::default(),
             pending_visual_jump: None,
             search: search::SearchState::default(),
             search_input,

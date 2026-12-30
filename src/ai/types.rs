@@ -23,6 +23,7 @@ pub enum AiPaneEvent {
     WorkspaceTool(WorkspaceToolRequest),
     UndoTags(Vec<crate::tags::agent::TagConfirmation>),
     OpenFile(PathBuf),
+    OpenLink(PathBuf, Option<String>),
     BackToHub,
     ToggleMaximize,
     OpenMermaidLightbox {

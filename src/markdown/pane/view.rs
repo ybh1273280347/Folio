@@ -1,6 +1,7 @@
 //! Main Markdown pane presentation and input surface.
 
 use super::*;
+use super::link_popover::LinkPopoverView;
 use crate::ui::FolioTooltipExt as _;
 use crate::ui::{RADIUS, SPACING};
 
@@ -628,7 +629,7 @@ impl Render for MarkdownPane {
                                                 let needs_dismiss = {
                                                     let p = pane.read(cx);
                                                     p.block_menu_for.is_some_and(|m| m.indent_y.is_some())
-                                                        || p.link_hover.is_some()
+                                                        || p.links.has_card()
                                                 };
                                                 if needs_dismiss {
                                                     pane.update(cx, |pane, cx| {
@@ -701,7 +702,7 @@ impl Render for MarkdownPane {
                         if pane.block_menu_for.is_some_and(|menu| menu.indent_y.is_some()) {
                             pane.block_menu_for = None;
                         }
-                        if pane.link_hover.is_some() {
+                        if pane.links.has_card() {
                             pane.dismiss_link_hover(cx);
                         }
                     }))
@@ -1082,7 +1083,7 @@ impl Render for MarkdownPane {
                         || pane.link_edit.is_some()
                         || pane.bookmark_create.is_some()
                         || pane.tweet_create.is_some()
-                        || pane.link_hover.is_some()
+                        || pane.links.has_card()
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
                         || pane.active_highlight_span.is_some()

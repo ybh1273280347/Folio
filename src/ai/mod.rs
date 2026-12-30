@@ -47,6 +47,7 @@ use crate::model::{AppSettings, ToolExecutionView};
 use crate::terminal::{DraggedFolder, DraggedPaths};
 use crate::theme::{Palette, color as theme_color, palette as active_palette};
 use crate::ui::{RADIUS, SPACING};
+use crate::markdown::{LinkHost, LinkPopover, LinkPopoverView, LinkTrigger};
 use base64::Engine as _;
 use gpui::{
     ClipboardEntry, EntityInputHandler, ExternalPaths, ImageFormat, MouseButton, ObjectFit,
@@ -122,6 +123,8 @@ struct ChatPane {
     question_overflow: Option<Point<Pixels>>,
     question_scroll: ScrollHandle,
     quote_bounds: Rc<Cell<Bounds<Pixels>>>,
+    links: LinkPopover,
+    link_velocity: crate::ui::PointerVelocityTracker,
     pasted_images: Vec<PastedImage>,
     overlay: Option<(Arc<gpui::Image>, Option<FocusHandle>)>,
     overlay_open: bool,

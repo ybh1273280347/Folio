@@ -2,6 +2,49 @@
 
 use super::super::*;
 use crate::ui::{RADIUS, SPACING};
+use crate::markdown::links::{MarkdownLinkTarget, classify_link_from_dir};
+
+impl LinkHost for ChatPane {
+    fn links(&self) -> &LinkPopover { &self.links }
+    fn links_mut(&mut self) -> &mut LinkPopover { &mut self.links }
+    fn link_pointer(&self) -> (Option<Point<Pixels>>, &crate::ui::PointerVelocityTracker) {
+        (self.link_velocity.last_position(), &self.link_velocity)
+    }
+    fn can_preview(&self, _: &App) -> bool {
+        self.quote_drag.is_none() && self.quote_popover.is_none()
+    }
+    fn classify_link(&self, raw: &str) -> MarkdownLinkTarget {
+        let session = self.session.borrow();
+        let cleaned;
+        let raw = if raw.starts_with("./") && let Some((path, query)) = raw.split_once('?') {
+            if let Some((_, fragment)) = query.split_once('#') {
+                cleaned = format!("{path}#{fragment}");
+                &cleaned
+            } else {
+                path
+            }
+        } else { raw };
+        classify_link_from_dir(&session.cwd, Some(&session.cwd), raw)
+    }
+    fn preview_root(&self) -> Option<PathBuf> { Some(self.session.borrow().cwd.clone()) }
+    fn preview_style(&self) -> (&AppSettings, &MarkdownExtensions) {
+        (&self.settings, &self.md_extensions)
+    }
+    fn open_link(&mut self, url: &str, _: &mut Window, cx: &mut Context<Self>) {
+        match self.classify_link(url) {
+            MarkdownLinkTarget::Local { path, anchor } => cx.emit(AiPaneEvent::OpenLink(path, anchor)),
+            MarkdownLinkTarget::External(url) => cx.open_url(&url),
+            MarkdownLinkTarget::Invalid(_) => self.show_toast(
+                crate::i18n::ai::ERR_RESOLVE_FILE_REF.get().into(), true, cx,
+            ),
+        }
+    }
+}
+
+fn is_answer_file_link(url: &str) -> bool {
+    !url.starts_with('#') && (url.starts_with("file://")
+        || url::Url::parse(url).map_or(true, |parsed| parsed.scheme().len() == 1))
+}
 
 impl ChatPane {
     pub(super) fn cached_md_style(
@@ -171,6 +214,7 @@ impl ChatPane {
                 .with_reduced_motion_fade(Duration::from_millis(stream::REDUCED_MOTION_FADE_MS))
         });
         let chat = cx.entity().downgrade();
+        let hover_chat = chat.clone();
         let chat_for_table = chat.clone();
         let mut views = self.answer_views.borrow_mut();
         let view = views.entry((msg_idx, part_idx)).or_insert_with(|| questions::AnswerView {
@@ -205,6 +249,7 @@ impl ChatPane {
             });
             view.ranges = ranges;
         }
+        let answer = view.state.downgrade();
         let mut tv = TextView::new(&view.state)
             .selectable(true)
             .markdown_extensions(self.md_extensions.clone());
@@ -230,47 +275,47 @@ impl ChatPane {
             .text_color(gpui_kit::rgb(palette.text))
             .child(
                 tv
-                    .on_link_click(move |url, event, _, cx| {
-                        // Match TextView's activation gestures when overriding its link handler.
+                    .on_link_hover(move |url, window, cx| {
+                        let id = answer.entity_id();
+                        let trigger = url.filter(|url| is_answer_file_link(url)).and_then(|url| {
+                            let view = answer.upgrade()?;
+                            let state = view.read(cx);
+                            let hit = state.source_offset_for_point(window.mouse_position())?;
+                            let bounds = state.bounds_for_source_offset(hit.offset(), hit.affinity())?;
+                            Some(LinkTrigger::answer(id, url.clone(), bounds))
+                        });
+                        let _ = hover_chat.update(cx, |pane, cx| {
+                            if trigger.is_some() || pane.links.tracks_answer(id) {
+                                pane.hover_link(trigger, crate::ui::is_instant_hover_modifier(window.modifiers()), cx);
+                            }
+                        });
+                    })
+                    .on_link_click(move |url, event, window, cx| {
+                        let local = is_answer_file_link(url);
                         let activate = match event {
+                            ClickEvent::Mouse(click) if local => {
+                                click.up.button == MouseButton::Left && if cfg!(target_os = "macos") {
+                                    click.down.modifiers.platform
+                                } else {
+                                    click.down.modifiers.control
+                                }
+                            }
                             ClickEvent::Mouse(click) => {
                                 matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
                             }
-                            ClickEvent::Keyboard(_) => true,
-                            ClickEvent::Touch(click) => !click.long_press,
+                            ClickEvent::Keyboard(_) => !local,
+                            ClickEvent::Touch(click) => !local && !click.long_press,
                         };
                         if !activate {
                             return;
                         }
-                        let relative = url.starts_with("./");
-                        if !relative && !url.starts_with("file://") {
+                        if !local {
                             cx.open_url(url);
                             return;
                         }
                         let _ = chat.update(cx, |pane, cx| {
-                            // Relative citations belong to the conversation's workspace.
-                            let path = if relative {
-                                let path = url.split(['#', '?']).next().expect("link has a path");
-                                Some(
-                                    pane.session
-                                        .borrow()
-                                        .cwd
-                                        .join(crate::files::percent_decode(path)),
-                                )
-                            } else {
-                                url::Url::parse(url)
-                                    .ok()
-                                    .and_then(|uri| uri.to_file_path().ok())
-                            };
-                            if let Some(path) = path {
-                                cx.emit(AiPaneEvent::OpenFile(path));
-                            } else {
-                                pane.show_toast(
-                                    crate::i18n::ai::ERR_RESOLVE_FILE_REF.get().into(),
-                                    true,
-                                    cx,
-                                );
-                            }
+                            pane.dismiss_link_hover(cx);
+                            pane.open_link(url, window, cx);
                         });
                     })
                     .style(md_style.clone())

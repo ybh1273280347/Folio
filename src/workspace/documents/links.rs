@@ -418,7 +418,7 @@ impl Workspace {
     ) {
         let workspace_root = self.projects.directory()
             .map(crate::model::Project::root_path);
-        let target = match classify_markdown_link(source_file, workspace_root.as_deref(), raw_url) {
+        let (candidate, anchor) = match classify_markdown_link(source_file, workspace_root.as_deref(), raw_url) {
             MarkdownLinkTarget::External(url) => {
                 cx.open_url(&url);
                 return;
@@ -429,10 +429,19 @@ impl Workspace {
                 return;
             }
         };
-        let (candidate, anchor) = target;
-        let Ok(resolved) = dunce::canonicalize(&candidate) else {
+        self.open_local_link(&candidate, anchor.as_deref(), window, cx);
+    }
+
+    pub(in crate::workspace) fn open_local_link(
+        &mut self,
+        candidate: &Path,
+        anchor: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(resolved) = dunce::canonicalize(candidate) else {
             self.report(
-                crate::i18n::workspace::err_link_target_not_found(&candidate),
+                crate::i18n::workspace::err_link_target_not_found(candidate),
                 cx,
             );
             return;
@@ -441,8 +450,7 @@ impl Workspace {
             self.open_local_externally(&resolved, None, cx);
             return;
         }
-        if let Some(root) = workspace_root
-            && let Ok(canonical_root) = dunce::canonicalize(&root)
+        if let Some(canonical_root) = self.canonical_project_root()
             && let Ok(relative) = resolved.strip_prefix(&canonical_root)
             && files::is_relevant(&resolved)
         {
@@ -452,7 +460,7 @@ impl Workspace {
                 path: key,
             };
             if let Err(error) =
-                self.open_internal_link_file(&file, anchor.as_deref(), window, cx)
+                self.open_internal_link_file(&file, anchor, window, cx)
             {
                 self.report(error, cx);
             }
@@ -460,14 +468,14 @@ impl Workspace {
         }
         if files::is_relevant(&resolved) {
             match self.prepare_standalone_file(&resolved).and_then(|file| {
-                self.open_internal_link_file(&file, anchor.as_deref(), window, cx)
+                self.open_internal_link_file(&file, anchor, window, cx)
             }) {
                 Ok(()) => self.refresh_tags(cx),
                 Err(error) => self.report(error, cx),
             }
             return;
         }
-        self.open_local_externally(&resolved, anchor.as_deref(), cx);
+        self.open_local_externally(&resolved, anchor, cx);
     }
 
     pub(in crate::workspace) fn open_local_externally(

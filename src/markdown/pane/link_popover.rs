@@ -10,8 +10,8 @@ const FOOTNOTE_BACKREF_PREFIX: &str = "#folio-footnote-ref:";
 const PREVIEW_MAX_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
-pub(super) struct LinkHoverState {
-    pub info: markdown_editor::HoveredLinkInfo,
+struct LinkHoverState {
+    pub info: LinkTrigger,
     pub target: LinkHoverTarget,
     pub open: bool,
     pub card_hovered: bool,
@@ -43,7 +43,7 @@ impl LinkHoverState {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum LinkHoverTarget {
+pub(crate) enum LinkHoverTarget {
     External,
     InternalMarkdown {
         title: String,
@@ -63,7 +63,7 @@ pub(super) enum LinkHoverTarget {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct PreviewImage {
+pub(crate) struct PreviewImage {
     span: Range<usize>,
     url: String,
     path: Option<PathBuf>,
@@ -92,11 +92,116 @@ pub(super) struct FootnoteEditSession {
     pub selection: Option<markdown_editor::BlockSelection>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct LinkTrigger {
+    url: SharedString,
+    bounds: Bounds<Pixels>,
+    source: LinkSource,
+}
+
+#[derive(Clone, Debug)]
+enum LinkSource {
+    Editor(WeakEntity<MarkdownPane>, markdown_editor::HoveredLinkInfo),
+    Answer(EntityId),
+}
+
+impl LinkTrigger {
+    pub(crate) fn answer(id: EntityId, url: SharedString, bounds: Bounds<Pixels>) -> Self {
+        Self { url, bounds, source: LinkSource::Answer(id) }
+    }
+
+    fn same_link(&self, other: &Self) -> bool {
+        self.url == other.url && match (&self.source, &other.source) {
+            (LinkSource::Editor(_, a), LinkSource::Editor(_, b)) => a.block == b.block && a.range == b.range,
+            (LinkSource::Answer(a), LinkSource::Answer(b)) => a == b && self.bounds == other.bounds,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LinkPopover {
+    card: Option<LinkHoverState>,
+    pending: Option<LinkTrigger>,
+    clock: crate::ui::HoverIntentClock,
+    presence: RefCell<crate::ui::MotionPresence>,
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    triangle: Option<SafeTriangle>,
+    swap: RefCell<Option<InPlaceSwap>>,
+    last_origin: std::cell::Cell<Option<Point<Pixels>>>,
+    copied_task: Option<Task<()>>,
+    scroll: ScrollHandle,
+    cache: RefCell<Option<LinkPreviewCache>>,
+}
+
+impl LinkPopover {
+    pub(super) fn has_card(&self) -> bool {
+        self.card.is_some()
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.card.as_ref().is_some_and(|state| state.open)
+    }
+
+    pub(crate) fn tracks_answer(&self, id: EntityId) -> bool {
+        self.pending.as_ref().or_else(|| self.card.as_ref().map(|s| &s.info))
+            .is_some_and(|info| matches!(info.source, LinkSource::Answer(value) if value == id))
+    }
+}
+
 impl MarkdownPane {
-    /// Lightweight classification without reading disk, so open delay matches
-    /// whether the target opens a large Markdown document preview (900 ms) or
-    /// a compact link/footnote card (700 ms).
-    fn link_open_delay_ms(&self, info: &markdown_editor::HoveredLinkInfo) -> u64 {
+    pub(super) fn handle_link_hovered(&mut self, url: Option<SharedString>, instant: bool, cx: &mut Context<Self>) {
+        if self.source || self.link_edit.is_some() {
+            self.dismiss_link_hover(cx);
+            return;
+        }
+        let trigger = url.and_then(|url| {
+            let info = self.visual_editor.read(cx).hovered_link_info()?;
+            Some(LinkTrigger {
+                url,
+                bounds: info.bounds,
+                source: LinkSource::Editor(cx.weak_entity(), info),
+            })
+        });
+        self.hover_link(trigger, instant, cx);
+    }
+}
+
+impl LinkHost for MarkdownPane {
+    fn editor(&self) -> Option<&MarkdownPane> { Some(self) }
+    fn links(&self) -> &LinkPopover { &self.links }
+    fn links_mut(&mut self) -> &mut LinkPopover { &mut self.links }
+    fn link_pointer(&self) -> (Option<Point<Pixels>>, &crate::ui::PointerVelocityTracker) {
+        (self.mouse_pos, &self.pointer_velocity)
+    }
+    fn can_preview(&self, cx: &App) -> bool {
+        !self.source && self.link_edit.is_none() && self.footnote_edit.is_none()
+            && self.visual_editor.read(cx).selection_window_bounds().is_none()
+    }
+    fn classify_link(&self, raw: &str) -> MarkdownLinkTarget {
+        classify_markdown_link(&self.path, self.project_root.as_deref(), raw)
+    }
+    fn preview_root(&self) -> Option<PathBuf> { self.project_root.clone() }
+    fn preview_style(&self) -> (&AppSettings, &MarkdownExtensions) {
+        (&self.settings, &self.preview_extensions)
+    }
+    fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_link_click(url, window, cx);
+    }
+}
+
+pub(crate) trait LinkHost: Sized + 'static {
+    fn editor(&self) -> Option<&MarkdownPane> { None }
+    fn links(&self) -> &LinkPopover;
+    fn links_mut(&mut self) -> &mut LinkPopover;
+    fn link_pointer(&self) -> (Option<Point<Pixels>>, &crate::ui::PointerVelocityTracker);
+    fn can_preview(&self, cx: &App) -> bool;
+    fn classify_link(&self, raw: &str) -> MarkdownLinkTarget;
+    fn preview_root(&self) -> Option<PathBuf>;
+    fn preview_style(&self) -> (&AppSettings, &MarkdownExtensions);
+    fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>);
+
+    fn link_open_delay_ms(&self, info: &LinkTrigger) -> u64 {
         let raw = info.url.as_ref().trim();
         if raw.starts_with(FOOTNOTE_REFERENCE_PREFIX)
             || raw.starts_with(FOOTNOTE_BACKREF_PREFIX)
@@ -105,7 +210,7 @@ impl MarkdownPane {
             return folio_ui::CARD_OPEN_DELAY_MS;
         }
         if let MarkdownLinkTarget::Local { path, .. } =
-            classify_markdown_link(&self.path, self.project_root.as_deref(), raw)
+            self.classify_link(raw)
         {
             let resolved = dunce::canonicalize(&path).unwrap_or(path);
             if resolved.is_file() && crate::files::is_markdown(&resolved.to_string_lossy()) {
@@ -117,23 +222,24 @@ impl MarkdownPane {
 
     fn open_or_swap_link_hover(
         &mut self,
-        info: markdown_editor::HoveredLinkInfo,
+        info: LinkTrigger,
         cx: &mut Context<Self>,
     ) {
-        let target = self
-            .resolve_footnote_hover_target(&info, self.visual_editor.read(cx))
-            .unwrap_or_else(|| self.resolve_link_hover_target(info.url.as_ref()));
-        self.link_preview_scroll.set_offset(point(px(0.), px(0.)));
-        self.link_hover_safe_triangle = None;
-        let was_open = self.link_hover.as_ref().is_some_and(|s| s.open);
-        if was_open && let Some(prev_origin) = self.link_hover_last_origin.get() {
+        let target = self.editor()
+            .and_then(|pane| pane.resolve_footnote_hover_target(&info.url, pane.visual_editor.read(cx)))
+            .unwrap_or_else(|| self.resolve_link_hover_target(&info.url));
+        let links = self.links_mut();
+        links.scroll.set_offset(point(px(0.), px(0.)));
+        links.triangle = None;
+        let was_open = links.is_open();
+        if was_open && let Some(prev_origin) = links.last_origin.get() {
             // In-place swap: keep the overlay open and crossfade/slide to the new trigger.
-            *self.link_hover_swap.borrow_mut() =
+            *links.swap.borrow_mut() =
                 Some(InPlaceSwap::start(prev_origin, prev_origin, Instant::now()));
         } else {
-            *self.link_hover_swap.borrow_mut() = None;
+            *links.swap.borrow_mut() = None;
         }
-        self.link_hover = Some(LinkHoverState {
+        links.card = Some(LinkHoverState {
             info,
             target,
             open: true,
@@ -145,33 +251,30 @@ impl MarkdownPane {
         cx.notify();
     }
 
-    pub(super) fn handle_link_hovered(
+    fn hover_link(
         &mut self,
-        url: Option<SharedString>,
+        trigger: Option<LinkTrigger>,
         instant: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.source || self.link_edit.is_some() {
-            self.dismiss_link_hover(cx);
-            return;
-        }
-
-        let Some(url) = url else {
-            self.link_hover_pending = None;
-            if let Some(state) = self.link_hover.as_mut() {
+        let Some(info) = trigger else {
+            let pos = self.link_pointer().0;
+            let links = self.links_mut();
+            links.pending = None;
+            if let Some(state) = links.card.as_mut() {
                 state.link_hovered = false;
                 if state.open && !state.in_popover() {
                     if let (Some(pos), Some(bounds)) =
-                        (self.mouse_pos, self.link_hover_card_bounds.get())
+                        (pos, links.bounds.get())
                     {
-                        self.link_hover_safe_triangle =
+                        links.triangle =
                             SafeTriangle::from_panel(pos, bounds, 12.0);
                     }
                     let grace = state.leave_grace_ms();
                     self.schedule_link_hover_dismiss(grace, cx);
                 }
             } else {
-                self.link_hover_clock.cancel();
+                links.clock.cancel();
             }
             return;
         };
@@ -182,144 +285,107 @@ impl MarkdownPane {
         }
 
         // Avoid popping over an active text selection / floating formatting toolbar.
-        if self.visual_editor.read(cx).selection_window_bounds().is_some() {
+        if !self.can_preview(cx) {
             return;
         }
 
-        let Some(info) = self.visual_editor.read(cx).hovered_link_info() else {
-            return;
-        };
-
         // Re-entering the currently open link keeps it open and cancels leave grace.
-        if let Some(existing) = self.link_hover.as_mut()
-            && existing.info.block == info.block
-            && existing.info.range == info.range
-            && existing.info.url == url
+        let links = self.links_mut();
+        if let Some(existing) = links.card.as_mut()
+            && existing.info.same_link(&info)
         {
-            existing.info.bounds = info.bounds;
+            existing.info = info;
             existing.link_hovered = true;
             existing.open = true;
-            self.link_hover_pending = None;
-            self.link_hover_safe_triangle = None;
-            self.link_hover_clock.cancel();
+            links.pending = None;
+            links.triangle = None;
+            links.clock.cancel();
             cx.notify();
             return;
         }
 
         let now = Instant::now();
-        let is_open = self.link_hover.as_ref().is_some_and(|s| s.open);
+        let is_open = links.is_open();
+        let triangle = links.triangle;
+        let (pos, velocity) = self.link_pointer();
 
         // If the pointer is diagonally crossing another link en route to the open
         // preview panel (inside the safe triangle), ignore the intervening trigger.
         if is_open
-            && let (Some(tri), Some(pos)) = (self.link_hover_safe_triangle, self.mouse_pos)
-            && tri.protects(pos, self.pointer_velocity.last_position())
+            && let (Some(tri), Some(pos)) = (triangle, pos)
+            && tri.protects(pos, velocity.last_position())
         {
             return;
         }
 
         if instant {
-            self.link_hover_clock.cancel();
-            self.link_hover_pending = None;
+            self.links_mut().clock.cancel();
+            self.links_mut().pending = None;
             self.open_or_swap_link_hover(info, cx);
             return;
         }
 
-        self.link_hover_pending = Some(info.clone());
+        let delay_ms = (!is_open).then(|| self.link_open_delay_ms(&info));
+        self.links_mut().pending = Some(info);
 
-        if is_open {
-            // Another trigger takes over an already-open card/preview only after the
-            // pointer slows down on it (~45 ms when slow, ~90 ms after fast travel).
-            let dwell_ms = self.pointer_velocity.swap_dwell_ms(now);
-            self.schedule_link_hover_swap(info, dwell_ms, cx);
-        } else {
-            // Cold open: wait 420 ms (card) or 550 ms (preview); entering another link
-            // cancels and restarts the wait cleanly on the single clock.
-            let delay_ms = self.link_open_delay_ms(&info);
-            self.link_hover_clock.arm(|token| {
+        if let Some(delay_ms) = delay_ms {
+            self.links_mut().clock.arm(|token| {
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(delay_ms))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(delay_ms)).await;
                     let _ = this.update(cx, |pane, cx| {
-                        if !pane.link_hover_clock.is_current(token) {
-                            return;
+                        if pane.links().clock.is_current(token) {
+                            pane.flush_pending_link_hover(cx);
                         }
-                        let Some(pending) = pane.link_hover_pending.clone() else {
-                            return;
-                        };
-                        if pending.block != info.block || pending.range != info.range {
-                            return;
-                        }
-                        if pane.source
-                            || pane.link_edit.is_some()
-                            || pane.visual_editor.read(cx).selection_window_bounds().is_some()
-                        {
-                            return;
-                        }
-                        pane.link_hover_pending = None;
-                        pane.open_or_swap_link_hover(pending, cx);
                     });
                 })
             });
+        } else {
+            // Another trigger takes over an already-open card/preview only after the
+            // pointer slows down on it (~45 ms when slow, ~90 ms after fast travel).
+            let dwell_ms = self.link_pointer().1.swap_dwell_ms(now);
+            self.schedule_link_hover_swap(dwell_ms, cx);
         }
     }
 
-    pub(super) fn flush_pending_link_hover(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.link_hover_pending.clone() else {
+    fn flush_pending_link_hover(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.links_mut().pending.take() else {
             return;
         };
-        if self.source
-            || self.link_edit.is_some()
-            || self.is_link_popover_hovered()
-            || self.visual_editor.read(cx).selection_window_bounds().is_some()
-        {
+        if self.is_link_popover_hovered() || !self.can_preview(cx) {
             return;
         }
-        self.link_hover_clock.cancel();
-        self.link_hover_pending = None;
+        self.links_mut().clock.cancel();
         self.open_or_swap_link_hover(pending, cx);
     }
 
     fn schedule_link_hover_swap(
         &mut self,
-        info: markdown_editor::HoveredLinkInfo,
         dwell_ms: u64,
         cx: &mut Context<Self>,
     ) {
-        self.link_hover_clock.arm(|token| {
+        self.links_mut().clock.arm(|token| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(dwell_ms))
                     .await;
                 let _ = this.update(cx, |pane, cx| {
-                    if !pane.link_hover_clock.is_current(token) {
-                        return;
-                    }
-                    let Some(pending) = pane.link_hover_pending.clone() else {
-                        return;
-                    };
-                    if pending.block != info.block || pending.range != info.range {
-                        return;
-                    }
-                    if pane.is_link_popover_hovered() {
-                        pane.link_hover_pending = None;
+                    if !pane.links().clock.is_current(token) {
                         return;
                     }
                     // If the pointer is still moving fast across triggers, wait until it slows.
-                    if pane.pointer_velocity.is_fast(Instant::now()) {
-                        pane.schedule_link_hover_swap(pending, folio_ui::SWAP_SLOW_DWELL_MS, cx);
+                    if pane.link_pointer().1.is_fast(Instant::now()) {
+                        pane.schedule_link_hover_swap(folio_ui::SWAP_SLOW_DWELL_MS, cx);
                         return;
                     }
-                    pane.link_hover_pending = None;
-                    pane.open_or_swap_link_hover(pending, cx);
+                    pane.flush_pending_link_hover(cx);
                 });
             })
         });
     }
 
-    pub(super) fn set_link_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        let Some(state) = self.link_hover.as_mut() else {
+    fn set_link_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let links = self.links_mut();
+        let Some(state) = links.card.as_mut() else {
             return;
         };
         if state.card_hovered == hovered {
@@ -328,9 +394,9 @@ impl MarkdownPane {
         state.card_hovered = hovered;
         if state.in_hotzone() {
             state.open = true;
-            self.link_hover_safe_triangle = None;
-            self.link_hover_pending = None;
-            self.link_hover_clock.cancel();
+            links.triangle = None;
+            links.pending = None;
+            links.clock.cancel();
             cx.notify();
         } else if state.open {
             let grace = state.leave_grace_ms();
@@ -338,8 +404,9 @@ impl MarkdownPane {
         }
     }
 
-    pub(super) fn set_link_bridge_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        let Some(state) = self.link_hover.as_mut() else {
+    fn set_link_bridge_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let links = self.links_mut();
+        let Some(state) = links.card.as_mut() else {
             return;
         };
         if state.bridge_hovered == hovered {
@@ -348,9 +415,9 @@ impl MarkdownPane {
         state.bridge_hovered = hovered;
         if state.in_hotzone() {
             state.open = true;
-            self.link_hover_safe_triangle = None;
-            self.link_hover_pending = None;
-            self.link_hover_clock.cancel();
+            links.triangle = None;
+            links.pending = None;
+            links.clock.cancel();
             cx.notify();
         } else if state.open {
             let grace = state.leave_grace_ms();
@@ -358,18 +425,19 @@ impl MarkdownPane {
         }
     }
 
-    pub(super) fn is_link_popover_hovered(&self) -> bool {
-        self.link_hover
+    fn is_link_popover_hovered(&self) -> bool {
+        self.links().card
             .as_ref()
             .is_some_and(|s| s.open && s.in_popover())
     }
 
-    pub(super) fn dismiss_link_hover(&mut self, cx: &mut Context<Self>) {
-        self.link_hover_clock.cancel();
-        self.link_hover_pending = None;
-        self.link_hover_safe_triangle = None;
-        *self.link_hover_swap.borrow_mut() = None;
-        if let Some(state) = self.link_hover.as_mut()
+    fn dismiss_link_hover(&mut self, cx: &mut Context<Self>) {
+        let links = self.links_mut();
+        links.clock.cancel();
+        links.pending = None;
+        links.triangle = None;
+        *links.swap.borrow_mut() = None;
+        if let Some(state) = links.card.as_mut()
             && state.open
         {
             state.open = false;
@@ -381,27 +449,28 @@ impl MarkdownPane {
     }
 
     fn schedule_link_hover_dismiss(&mut self, delay_ms: u64, cx: &mut Context<Self>) {
-        self.link_hover_clock.arm(|token| {
+        self.links_mut().clock.arm(|token| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay_ms))
                     .await;
                 let _ = this.update(cx, |pane, cx| {
-                    if !pane.link_hover_clock.is_current(token) {
+                    if !pane.links().clock.is_current(token) {
                         return;
                     }
-                    let still_protected = pane.link_hover_safe_triangle.is_some_and(|tri| {
-                        pane.mouse_pos.is_some_and(|pos| {
-                            tri.protects(pos, pane.pointer_velocity.last_position())
+                    let (pos, velocity) = pane.link_pointer();
+                    let still_protected = pane.links().triangle.is_some_and(|tri| {
+                        pos.is_some_and(|pos| {
+                            tri.protects(pos, velocity.last_position())
                         })
                     });
                     if still_protected {
-                        pane.link_hover_safe_triangle = None;
+                        pane.links_mut().triangle = None;
                         pane.schedule_link_hover_dismiss(120, cx);
                         return;
                     }
-                    pane.link_hover_safe_triangle = None;
-                    if let Some(state) = pane.link_hover.as_mut()
+                    pane.links_mut().triangle = None;
+                    if let Some(state) = pane.links_mut().card.as_mut()
                         && state.open
                         && !state.in_hotzone()
                     {
@@ -415,23 +484,23 @@ impl MarkdownPane {
 
     fn copy_hovered_link(&mut self, url: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        if let Some(state) = self.link_hover.as_mut() {
+        if let Some(state) = self.links_mut().card.as_mut() {
             state.copied = true;
             cx.notify();
         }
-        self.link_hover_copied_task = cx.spawn(async move |this, cx| {
+        self.links_mut().copied_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1200))
                 .await;
             let _ = this.update(cx, |pane, cx| {
-                if let Some(state) = pane.link_hover.as_mut()
+                if let Some(state) = pane.links_mut().card.as_mut()
                     && state.copied
                 {
                     state.copied = false;
                     cx.notify();
                 }
             });
-        });
+        }));
     }
 
     fn resolve_link_hover_target(&self, raw_url: &str) -> LinkHoverTarget {
@@ -439,7 +508,7 @@ impl MarkdownPane {
         if trimmed.starts_with('#') {
             return LinkHoverTarget::SameDocAnchor;
         }
-        match classify_markdown_link(&self.path, self.project_root.as_deref(), trimmed) {
+        match self.classify_link(trimmed) {
             MarkdownLinkTarget::External(_) => LinkHoverTarget::External,
             MarkdownLinkTarget::Local { path, anchor } => {
                 let resolved = dunce::canonicalize(&path).unwrap_or(path);
@@ -454,7 +523,7 @@ impl MarkdownPane {
                         .filter(|a| !a.is_empty())
                         .map(|a| crate::files::percent_decode(&a));
                     let (body, truncated) =
-                        self.load_markdown_preview_body(&resolved, decoded_anchor.as_deref());
+                        self.links().load_markdown_preview_body(&resolved, decoded_anchor.as_deref());
                     let body = markdown_editor::normalize_math(&body);
                     let images = preview_images(&body, resolved.parent().unwrap());
                     LinkHoverTarget::InternalMarkdown {
@@ -479,23 +548,24 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(url) = preview_link_url(base, self.project_root.as_deref(), raw_url) else {
+        let Some(url) = preview_link_url(base, self.preview_root().as_deref(), raw_url) else {
             return;
         };
         self.dismiss_link_hover(cx);
-        self.handle_link_click(&url, window, cx);
+        self.open_link(&url, window, cx);
     }
+}
 
+impl MarkdownPane {
     fn resolve_footnote_hover_target(
         &self,
-        info: &markdown_editor::HoveredLinkInfo,
+        url: &str,
         editor: &markdown_editor::BlockEditorState,
     ) -> Option<LinkHoverTarget> {
-        let identifier = info
-            .url
+        let identifier = url
             .strip_prefix(FOOTNOTE_REFERENCE_PREFIX)
             .or_else(|| {
-                info.url
+                url
                     .strip_prefix(FOOTNOTE_BACKREF_PREFIX)
                     .and_then(|value| value.rsplit_once(':').map(|(id, _)| id))
             })?;
@@ -506,6 +576,9 @@ impl MarkdownPane {
         })
     }
 
+}
+
+impl LinkPopover {
     fn load_markdown_preview_body(
         &self,
         path: &std::path::Path,
@@ -517,7 +590,7 @@ impl MarkdownPane {
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let len = meta.len();
 
-        let full_body = if let Some(cache) = self.link_preview_cache.borrow().as_ref()
+        let full_body = if let Some(cache) = self.cache.borrow().as_ref()
             && cache.path == path
             && cache.modified == modified
             && cache.len == len
@@ -530,7 +603,7 @@ impl MarkdownPane {
             let body_slice =
                 markdown_editor::split_frontmatter(&raw).map_or(raw.as_str(), |header| header.body);
             let full = body_slice.trim().to_owned();
-            *self.link_preview_cache.borrow_mut() = Some(LinkPreviewCache {
+            *self.cache.borrow_mut() = Some(LinkPreviewCache {
                 path: path.to_path_buf(),
                 modified,
                 len,
@@ -545,6 +618,9 @@ impl MarkdownPane {
         truncate_preview_markdown(scoped, PREVIEW_MAX_BYTES)
     }
 
+}
+
+impl MarkdownPane {
     pub(super) fn open_link_edit_for_info(
         &mut self,
         info: markdown_editor::HoveredLinkInfo,
@@ -846,17 +922,24 @@ impl MarkdownPane {
         cx.notify();
     }
 
-    pub(super) fn render_link_hover_popover(
+}
+
+impl<T: LinkHost> LinkPopoverView for T {}
+
+pub(crate) trait LinkPopoverView: LinkHost {
+    fn render_link_hover_popover(
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.source || self.link_edit.is_some() || self.footnote_edit.is_some() {
+        if self.editor().is_some_and(|pane| pane.source || pane.link_edit.is_some() || pane.footnote_edit.is_some()) {
             return None;
         }
-        let state = self.link_hover.as_ref()?;
+        let links = self.links();
+        let state = links.card.as_ref()?;
+        let (settings, extensions) = self.preview_style();
         let is_large_preview = state.is_large_preview();
         let spec = if is_large_preview {
             crate::ui::motion::HOVER_PREVIEW
@@ -865,7 +948,7 @@ impl MarkdownPane {
         };
         let travel = if is_large_preview { 8.0 } else { 4.0 };
         let sample = {
-            let mut presence = self.link_hover_presence.borrow_mut();
+            let mut presence = links.presence.borrow_mut();
             if !presence.should_render(state.open) {
                 return None;
             }
@@ -886,6 +969,11 @@ impl MarkdownPane {
             px(460.)
         } else {
             px(420.)
+        };
+        let card_w = if self.editor().is_none() {
+            card_w.min((pane_size.width - px(32.)).max(px(0.)))
+        } else {
+            card_w
         };
         let est_h = if is_footnote {
             px(180.)
@@ -912,7 +1000,6 @@ impl MarkdownPane {
             crate::ui::PopoverDirection::Down
         };
 
-        let info_for_edit = state.info.clone();
         let url_for_copy = state.info.url.to_string();
         let url_for_open = state.info.url.to_string();
         let copied = state.copied;
@@ -961,15 +1048,24 @@ impl MarkdownPane {
             pane.copy_hovered_link(url_for_copy.clone(), cx);
         }));
 
-        let edit_btn = icon_btn(
-            "md-link-hover-edit",
-            IconName::PencilLine,
-            false,
-            crate::i18n::markdown::LINK_EDIT.get(),
-        )
-        .on_click(cx.listener(move |pane, _, window, cx| {
-            pane.open_link_edit_for_info(info_for_edit.clone(), window, cx);
-        }));
+        let edit_btn = match &state.info.source {
+            LinkSource::Answer(_) => None,
+            LinkSource::Editor(editor, info) => {
+                let editor = editor.clone();
+                let info = info.clone();
+                Some(icon_btn(
+                    "md-link-hover-edit",
+                    IconName::PencilLine,
+                    false,
+                    crate::i18n::markdown::LINK_EDIT.get(),
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = editor.update(cx, |pane, cx| {
+                        pane.open_link_edit_for_info(info.clone(), window, cx);
+                    });
+                }))
+            }
+        };
 
         let open_btn = icon_btn(
             "md-link-hover-open",
@@ -979,7 +1075,7 @@ impl MarkdownPane {
         )
         .on_click(cx.listener(move |pane, _, window, cx| {
             pane.dismiss_link_hover(cx);
-            pane.handle_link_click(&url_for_open, window, cx);
+            pane.open_link(&url_for_open, window, cx);
         }));
 
         let card = match &state.target {
@@ -991,11 +1087,13 @@ impl MarkdownPane {
                 truncated,
             } => {
                 let open_url_title = state.info.url.to_string();
-                let body_size = px(
-                    self.settings.markdown_font_size as f32
-                        * crate::ui::MARKDOWN_PREVIEW_BODY_SCALE,
-                );
-                let body_font = crate::ui::sans_font(&self.settings.markdown_font);
+                let (body_size, body_font) = match state.info.source {
+                    LinkSource::Answer(_) => (px(settings.ai_font_size as f32), crate::ui::sans_font(&settings.ai_font)),
+                    LinkSource::Editor(..) => (
+                        px(settings.markdown_font_size as f32 * crate::ui::MARKDOWN_PREVIEW_BODY_SCALE),
+                        crate::ui::sans_font(&settings.markdown_font),
+                    ),
+                };
                 let body_el = if body.is_empty() {
                     div()
                         .py(SPACING.group)
@@ -1026,7 +1124,7 @@ impl MarkdownPane {
                             normalized.replace_range(image.span.clone(), &format!("{fence} {label} {fence}"));
                         }
                     }
-                    let style = link_preview_markdown_style(&self.settings, body_size, cx);
+                    let style = link_preview_markdown_style(settings, body_size, cx);
                     div()
                         .w_full()
                         .min_w_0()
@@ -1044,7 +1142,7 @@ impl MarkdownPane {
                                     )
                                 })
                                 .selectable(true)
-                                .markdown_extensions(self.preview_extensions.clone())
+                                .markdown_extensions(extensions.clone())
                                 .on_link_click(move |url, event, window, cx| {
                                     if link_activated(event)
                                         && let Some(pane) = pane.upgrade()
@@ -1117,8 +1215,8 @@ impl MarkdownPane {
                     ]
                 };
 
-                let offset_y = f32::from(self.link_preview_scroll.offset().y);
-                let max_y = f32::from(self.link_preview_scroll.max_offset().y).max(0.0);
+                let offset_y = f32::from(links.scroll.offset().y);
+                let max_y = f32::from(links.scroll.max_offset().y).max(0.0);
                 let top_alpha = ((-offset_y - 4.0) / 20.0).clamp(0.0, 1.0);
                 let bottom_alpha = if max_y > 1.0 {
                     (((max_y + offset_y) - 4.0) / 24.0).clamp(0.0, 1.0)
@@ -1172,7 +1270,7 @@ impl MarkdownPane {
                                     })
                                     .on_click(cx.listener(move |pane, _, window, cx| {
                                         pane.dismiss_link_hover(cx);
-                                        pane.handle_link_click(&open_url_title, window, cx);
+                                        pane.open_link(&open_url_title, window, cx);
                                     }))
                                     .child(
                                         crate::ui::icon(IconName::FileText)
@@ -1183,7 +1281,7 @@ impl MarkdownPane {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(13.5))
+                                            .text_size(if self.editor().is_some() { px(13.5) } else { body_size })
                                             .font_normal()
                                             .truncate()
                                             .child(title.clone()),
@@ -1195,7 +1293,7 @@ impl MarkdownPane {
                                     .items_center()
                                     .gap(SPACING.inline_tight)
                                     .child(copy_btn)
-                                    .child(edit_btn)
+                                    .children(edit_btn)
                                     .child(open_btn),
                             ),
                     )
@@ -1209,7 +1307,7 @@ impl MarkdownPane {
                                     .w_full()
                                     .max_h(px(360.))
                                     .overflow_y_scroll()
-                                    .track_scroll(&self.link_preview_scroll)
+                                    .track_scroll(&links.scroll)
                                     .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
                                         cx.notify();
                                     }))
@@ -1219,7 +1317,7 @@ impl MarkdownPane {
                                     .pb(SPACING.group)
                                     .child(body_el),
                             )
-                            .child(crate::ui::scrollbar_vertical_popover(&self.link_preview_scroll))
+                            .child(crate::ui::scrollbar_vertical_popover(&links.scroll))
                             .when(top_alpha > 0.01, |el| {
                                 el.child(
                                     div()
@@ -1264,7 +1362,9 @@ impl MarkdownPane {
                 let copy_syntax = format!("[^{identifier}]");
                 let body = body.clone();
                 let body_size = px(12.5);
-                let body_font = crate::ui::sans_font(&self.settings.markdown_font);
+                let body_font = crate::ui::sans_font(&settings.markdown_font);
+                let LinkSource::Editor(editor, _) = &state.info.source else { unreachable!() };
+                let editor = editor.clone();
                 let body_el = if body.trim().is_empty() {
                     div()
                         .py(SPACING.stack_tight)
@@ -1273,9 +1373,9 @@ impl MarkdownPane {
                         .child("脚注暂无内容")
                         .into_any_element()
                 } else {
-                    let style = link_preview_markdown_style(&self.settings, body_size, cx)
+                    let style = link_preview_markdown_style(settings, body_size, cx)
                         .with_paragraph_gap(rems(0.45));
-                    let footnote_path = self.path.clone();
+                    let footnote_path = self.editor().unwrap().path.clone();
                     let pane = cx.entity().downgrade();
                     div()
                         .w_full()
@@ -1290,7 +1390,7 @@ impl MarkdownPane {
                                 markdown_editor::normalize_math(&body),
                             )
                             .selectable(true)
-                            .markdown_extensions(self.preview_extensions.clone())
+                            .markdown_extensions(extensions.clone())
                             .on_link_click(move |url, event, window, cx| {
                                 if link_activated(event)
                                     && let Some(pane) = pane.upgrade()
@@ -1398,15 +1498,15 @@ impl MarkdownPane {
                                             false,
                                             "编辑脚注",
                                         )
-                                        .on_click(cx.listener(move |pane, _, window, cx| {
+                                        .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
-                                            pane.open_footnote_edit(
+                                            let _ = editor.update(cx, |pane, cx| pane.open_footnote_edit(
                                                 identifier_for_edit.clone(),
                                                 anchor_bounds,
                                                 window,
                                                 cx,
-                                            );
-                                        })),
+                                            ));
+                                        }),
                                     ),
                             ),
                     )
@@ -1420,7 +1520,7 @@ impl MarkdownPane {
                                     .w_full()
                                     .max_h(px(160.))
                                     .overflow_y_scroll()
-                                    .track_scroll(&self.link_preview_scroll)
+                                    .track_scroll(&links.scroll)
                                     .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
                                         cx.notify();
                                     }))
@@ -1430,7 +1530,7 @@ impl MarkdownPane {
                                     .pb(SPACING.stack)
                                     .child(body_el),
                             )
-                            .child(crate::ui::scrollbar_vertical_popover(&self.link_preview_scroll)),
+                            .child(crate::ui::scrollbar_vertical_popover(&links.scroll)),
                     )
                     .into_any_element()
             }
@@ -1483,7 +1583,7 @@ impl MarkdownPane {
                             .gap(SPACING.inline_tight)
                             .flex_shrink_0()
                             .child(copy_btn)
-                            .child(edit_btn)
+                            .children(edit_btn)
                             .child(open_btn),
                     )
                     .into_any_element()
@@ -1493,10 +1593,10 @@ impl MarkdownPane {
         let anchor_bottom = (pane_size.height - (state.info.bounds.top() - pane_origin.y))
             .max(px(8.));
         let target_origin = point(rel_x, top_y);
-        self.link_hover_last_origin.set(Some(target_origin));
+        links.last_origin.set(Some(target_origin));
         let reduce_motion = cx.reduce_motion();
         let (effective_x, effective_top, swap_opacity) = {
-            let mut swap_slot = self.link_hover_swap.borrow_mut();
+            let mut swap_slot = links.swap.borrow_mut();
             if let Some(mut swap) = *swap_slot {
                 swap.retarget(target_origin);
                 let (pos, op, active) = swap.sample(Instant::now(), reduce_motion);
@@ -1512,7 +1612,7 @@ impl MarkdownPane {
                 (rel_x, top_y, 1.0)
             }
         };
-        let bounds_cell = self.link_hover_card_bounds.clone();
+        let bounds_cell = links.bounds.clone();
         let mut posed_sample = sample;
         posed_sample.opacity = (sample.opacity * swap_opacity).clamp(0.0, 1.0);
         // Full-width invisible hover bridge covering the gap between trigger and card,
@@ -1551,6 +1651,9 @@ impl MarkdownPane {
         Some(deferred(bridge_wrapper).into_any_element())
     }
 
+}
+
+impl MarkdownPane {
     pub(super) fn render_link_edit_popover(
         &self,
         pane_origin: Point<Pixels>,

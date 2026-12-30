@@ -9,6 +9,7 @@ pub(crate) mod frontmatter;
 #[cfg(test)]
 mod kernel_tests;
 pub(crate) mod links;
+pub(crate) use pane::link_popover::{LinkHost, LinkPopover, LinkPopoverView, LinkTrigger};
 mod pane;
 pub(crate) mod pdf;
 mod table_lightbox;

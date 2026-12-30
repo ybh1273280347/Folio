@@ -268,6 +268,9 @@ impl Workspace {
             AiPaneEvent::OpenFile(path) => {
                 app.open_path_from_ai(path, window, cx);
             }
+            AiPaneEvent::OpenLink(path, anchor) => {
+                app.open_local_link(path, anchor.as_deref(), window, cx);
+            }
             AiPaneEvent::BackToHub => {
                 app.open_right_panel(RightPanelView::Hub, window, cx);
             }
