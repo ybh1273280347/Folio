@@ -33,7 +33,7 @@ enum RagOperation {
         params: ReindexToolParams,
     },
     ReadPdf {
-        params: ReadPdfToolParams,
+        params: Value,
     },
     ParseOcr {
         params: OcrToolParams,
@@ -49,6 +49,7 @@ struct OcrToolParams {
 #[serde(rename_all = "camelCase")]
 struct ReadPdfToolParams {
     path: String,
+    pages: Option<String>,
     #[serde(default, alias = "start_page")]
     start_page: Option<usize>,
     #[serde(default, alias = "end_page")]
@@ -149,20 +150,7 @@ impl Workspace {
                 return Ok((ocr::parse_document(&root, &config, &params.source, &cancelled)?, None));
             }
             if let RagOperation::ReadPdf { params } = operation {
-                let res = ocr::read_pdf_markdown(
-                    &root,
-                    &params.path,
-                    params.start_page,
-                    params.end_page,
-                )?;
-                let value = serde_json::to_value(res)
-                    .map_err(|e| RagError::new("serialize_error", e.to_string()))?;
-                let mut map = match value {
-                    Value::Object(m) => m,
-                    _ => serde_json::Map::new(),
-                };
-                map.insert("status".to_owned(), json!("ok"));
-                return Ok((Value::Object(map), None));
+                return Ok((read_pdf_request(&root, params, &cancelled)?, None));
             }
 
             let mut index = ProjectIndex::open(&root, &config)?;
@@ -292,6 +280,43 @@ fn resolve_tag_filter(
         .cloned()
         .collect();
     Ok(allowed)
+}
+
+fn read_pdf_request(root: &std::path::Path, params: Value, cancelled: &AtomicBool) -> Result<Value, RagError> {
+    let batch = super::batch_items(&params).map_err(|e| RagError::new("invalid_request", e))?;
+    let items = batch.unwrap_or_else(|| std::slice::from_ref(&params));
+    let mut results = vec![Value::Null; items.len()];
+    let mut groups = std::collections::BTreeMap::new();
+    for (index, item) in items.iter().enumerate() {
+        let query: ReadPdfToolParams = serde_json::from_value(item.clone())
+            .map_err(|e| RagError::new("invalid_request", e.to_string()))?;
+        groups.entry(query.path.clone()).or_insert_with(Vec::new).push((index, query));
+    }
+    // Keep only one full document in memory. Replies retain the caller's order.
+    let mut remaining = 256 * 1024;
+    let mut pages_left = 60;
+    for (path, queries) in groups {
+        if cancelled.load(Ordering::Relaxed) { return Err(RagError::cancelled()); }
+        let document = ocr::load_pdf_markdown(root, &path);
+        for (index, query) in queries {
+            let selected = match &document {
+                Ok(doc) => doc.select_pages(query.start_page, query.end_page, query.pages.as_deref()),
+                Err(error) => { results[index] = error_json(error); continue; }
+            };
+            results[index] = match selected {
+                Err(error) => error_json(&error),
+                Ok(read) if batch.is_some() && read.pages.len() > pages_left =>
+                    error_json(&RagError::new("page_limit", "Batch limit is 60 pages")),
+                Ok(read) => {
+                    pages_left -= read.pages.len();
+                    let mut value = json!(read);
+                    value["status"] = json!("ok");
+                    if batch.is_some() { super::bounded_read(value, &mut remaining) } else { value }
+                }
+            };
+        }
+    }
+    Ok(if batch.is_some() { super::batch_result(results) } else { results.pop().unwrap() })
 }
 
 fn error_json(error: &RagError) -> Value {

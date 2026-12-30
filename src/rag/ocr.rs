@@ -1097,12 +1097,62 @@ pub fn export_pdf_markdown_to_sibling(
     Ok(target_rel)
 }
 
-pub fn read_pdf_markdown(
+#[cfg(test)]
+fn read_pdf_markdown(
     root: &Path,
     rel_path: &str,
     start_page: Option<usize>,
     end_page: Option<usize>,
 ) -> Result<PdfReadResult, RagError> {
+    load_pdf_markdown(root, rel_path)?.select_pages(start_page, end_page, None)
+}
+
+impl PdfReadResult {
+    pub fn select_pages(&self, start_page: Option<usize>, end_page: Option<usize>, pages: Option<&str>) -> Result<Self, RagError> {
+        let invalid = || RagError::new("invalid_pages", "Use pages like 1,3-5 (up to 20 existing pages) or start_page/end_page.");
+        let mut selected = std::collections::BTreeSet::new();
+        if let Some(expr) = pages {
+            if start_page.is_some() || end_page.is_some() { return Err(invalid()); }
+            for part in expr.split(',') {
+                let (a, b) = part.split_once('-').unwrap_or((part, part));
+                let a: usize = a.trim().parse().map_err(|_| invalid())?;
+                let b: usize = b.trim().parse().map_err(|_| invalid())?;
+                if a == 0 || b < a || b > self.total_pages || b - a >= 20 { return Err(invalid()); }
+                selected.extend(a..=b);
+                if selected.len() > 20 { return Err(invalid()); }
+            }
+        } else {
+            let start = start_page.unwrap_or(1).clamp(1, self.total_pages);
+            let end = end_page.unwrap_or_else(|| start.saturating_add(4))
+                .clamp(start, start.saturating_add(19).min(self.total_pages));
+            selected.extend(start..=end);
+        }
+        // Older OCR exports contain only full.md without any page boundaries.
+        if self.pages.len() == 1 && self.total_pages > 1 && self.source == "paddleocr_cache" {
+            if pages.is_some() { return Err(RagError::new("unpaged_cache", "OCR cache only contains full.md")); }
+            return Ok(self.clone());
+        }
+        let mut result = Self {
+            start_page: *selected.first().unwrap(),
+            end_page: *selected.last().unwrap(),
+            pages: self.pages.iter().filter(|p| selected.contains(&p.page)).cloned().collect(),
+            path: self.path.clone(), source: self.source, parse_tier: self.parse_tier,
+            markdown_cache: self.markdown_cache.clone(), total_pages: self.total_pages, needs_ocr: self.needs_ocr,
+        };
+        for p in &mut result.pages {
+            if p.needs_ocr {
+                p.markdown = if p.markdown.trim().is_empty() {
+                    format!("[第 {} 页尚未 OCR 补全]", p.page)
+                } else {
+                    format!("[第 {} 页存在异常或扫描内容，尚未 OCR 补全]\n{}", p.page, p.markdown)
+                };
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub fn load_pdf_markdown(root: &Path, rel_path: &str) -> Result<PdfReadResult, RagError> {
     let abs = crate::files::project_path(root, rel_path)
         .map_err(|e| RagError::new("invalid_path", e.to_string()))?;
     let bytes = fs::read(&abs)
@@ -1112,11 +1162,6 @@ pub fn read_pdf_markdown(
     migrate_legacy_cache_if_needed(root, &content_hash, &bytes)?;
     let cache = cache_dir(root, &content_hash);
     let full_md_path = cache.join("full.md");
-    let req_start = start_page.unwrap_or(1).max(1);
-    let req_end = end_page
-        .unwrap_or_else(|| req_start.saturating_add(4))
-        .max(req_start)
-        .min(req_start.saturating_add(19));
 
     if read_cached_pages_file(&cache).is_none()
         && full_md_path.exists()
@@ -1146,27 +1191,11 @@ pub fn read_pdf_markdown(
         .map_err(|e| RagError::new("pdf_parse", e))?;
     let summary = summarize_pages(&cached_pages);
     let total_pages = summary.total_pages.max(1);
-    let start = req_start.min(total_pages);
-    let end = req_end.min(total_pages);
     let source = match summary.parse_tier {
         "accurate" => "paddleocr_cache",
         "hybrid" => "hybrid_cache",
         _ => "pdf_inspector",
     };
-    let pages = cached_pages
-        .into_iter()
-        .filter(|p| p.page >= start && p.page <= end)
-        .map(|mut p| {
-            if p.needs_ocr {
-                p.markdown = if p.markdown.trim().is_empty() {
-                    format!("[第 {} 页尚未 OCR 补全]", p.page)
-                } else {
-                    format!("[第 {} 页存在异常或扫描内容，尚未 OCR 补全]\n{}", p.page, p.markdown)
-                };
-            }
-            p
-        })
-        .collect();
 
     Ok(PdfReadResult {
         path: norm_rel,
@@ -1176,10 +1205,10 @@ pub fn read_pdf_markdown(
             .exists()
             .then(|| format!(".folio/pdf-cache/{content_hash}/full.md")),
         total_pages,
-        start_page: start,
-        end_page: end,
+        start_page: 1,
+        end_page: total_pages,
         needs_ocr: !summary.is_complete,
-        pages,
+        pages: cached_pages,
     })
 }
 

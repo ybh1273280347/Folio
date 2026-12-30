@@ -243,6 +243,54 @@ fn execute_pdf_operation(
     op: PdfOperation,
     cancelled: &AtomicBool,
 ) -> (Value, bool) {
+    if matches!(op.operation.as_str(), "info" | "metadata_update") {
+        let items = match super::batch_items(&op.params) {
+            Ok(Some(items)) => items,
+            Ok(None) => return execute_one(root, op, cancelled, &[]),
+            Err(message) => return (err_result("invalid_request", message), false),
+        };
+        let mut reserved = Vec::new();
+        if op.operation == "metadata_update" {
+            for item in items {
+                if let Some(path) = item["path"].as_str()
+                    && let Ok(input) = resolve_input_pdf(root, path)
+                {
+                    reserved.push(input);
+                }
+            }
+        }
+        let mut wrote = false;
+        let mut remaining = 128 * 1024;
+        let mut results = Vec::with_capacity(items.len());
+        for params in items {
+            if cancelled.load(Ordering::Relaxed) {
+                return (json!({"status":"cancelled"}), wrote);
+            }
+            let one = PdfOperation { operation: op.operation.clone(), params: params.clone() };
+            let (result, saved) = execute_one(root, one, cancelled, &reserved);
+            if saved {
+                wrote = true;
+                let output = root.join(result["output_path"].as_str().unwrap());
+                match dunce::canonicalize(output) {
+                    Ok(path) => reserved.push(path),
+                    Err(e) => return (err_result("output_path_failed", e.to_string()), true),
+                }
+                results.push(result);
+            } else {
+                results.push(super::bounded_read(result, &mut remaining));
+            }
+        }
+        return (super::batch_result(results), wrote);
+    }
+    execute_one(root, op, cancelled, &[])
+}
+
+fn execute_one(
+    root: &Path,
+    op: PdfOperation,
+    cancelled: &AtomicBool,
+    reserved: &[PathBuf],
+) -> (Value, bool) {
     if cancelled.load(Ordering::Relaxed) {
         return (json!({ "status": "cancelled" }), false);
     }
@@ -304,6 +352,15 @@ fn execute_pdf_operation(
                     Err(e) => return (e, false),
                 },
             };
+            if !reserved.is_empty() && dest.exists() {
+                let canonical = match dunce::canonicalize(&dest) {
+                    Ok(path) => path,
+                    Err(e) => return (err_result("invalid_path", e.to_string()), false),
+                };
+                if reserved.contains(&canonical) {
+                    return (err_result("output_conflict", "输出与本批输入或已写入的文件冲突"), false);
+                }
+            }
             let bytes = match fs::read(&source) {
                 Ok(b) => b,
                 Err(e) => return (err_result("read_failed", e.to_string()), false),
@@ -323,6 +380,9 @@ fn execute_pdf_operation(
                 Ok(b) => b,
                 Err(e) => return (map_ops_err(e), false),
             };
+            if cancelled.load(Ordering::Relaxed) {
+                return (json!({"status":"cancelled"}), false);
+            }
             if let Err(e) = write_atomic(&dest, &out) {
                 return (e, false);
             }

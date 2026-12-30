@@ -1,6 +1,7 @@
 /** Folio native PDF structural toolbox (`pdfc-ops` / `pdfc-core`): info, metadata, merge, split, page edits, and security. */
 import { Type } from '@sinclair/typebox';
 import { toolResult } from '../tool-result.mjs';
+import { batchTool } from '../batch.mjs';
 
 const relPath = Type.String({ minLength: 1 });
 const splitMode = Type.Union(['extract', 'every', 'ranges'].map(v => Type.Literal(v)));
@@ -9,7 +10,7 @@ const securityAction = Type.Union(['encrypt', 'decrypt'].map(v => Type.Literal(v
 
 export function pdfTools(request) {
   return [
-    {
+    batchTool({
       name: 'folio_pdf_info',
       label: '读取 PDF 属性与元数据',
       description:
@@ -22,8 +23,8 @@ export function pdfTools(request) {
         { additionalProperties: false },
       ),
       execute: async (_id, params, signal) => toolResult(await request('info', params, signal)),
-    },
-    {
+    }),
+    batchTool({
       name: 'folio_pdf_metadata_update',
       label: '修改 PDF 元数据并另存',
       description:
@@ -42,7 +43,7 @@ export function pdfTools(request) {
         { additionalProperties: false },
       ),
       execute: async (_id, params, signal) => toolResult(await request('metadata_update', params, signal)),
-    },
+    }),
     {
       name: 'folio_pdf_merge',
       label: '合并多个 PDF',

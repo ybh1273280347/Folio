@@ -17,12 +17,37 @@ use crate::{
     model::Project,
 };
 use gpui_kit::{Context, Window};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     io,
     path::PathBuf,
     sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
+
+fn batch_items(params: &Value) -> Result<Option<&[Value]>, &'static str> {
+    let Some(items) = params.get("items") else { return Ok(None) };
+    match items.as_array() {
+        Some(items) if (1..=20).contains(&items.len()) && params.as_object().unwrap().len() == 1 => Ok(Some(items)),
+        _ => Err("Expected only items (1–20)."),
+    }
+}
+
+fn batch_result(results: Vec<Value>) -> Value {
+    let failed = results.iter().filter(|r| !matches!(r["status"].as_str(), Some("ok" | "empty"))).count();
+    let status = if failed == 0 { "ok" } else if failed == results.len() { "error" } else { "partial" };
+    json!({"status":status, "failed":failed, "results":results})
+}
+
+/// Never cut through a record or silently drop IDs from a successful response.
+fn bounded_read(result: Value, remaining: &mut usize) -> Value {
+    let size = serde_json::to_vec(&result).expect("JSON value").len();
+    if size > *remaining {
+        return json!({"status":"error","error":{"code":"result_too_large","message":"Request fewer items or a smaller range."}});
+    }
+    *remaining -= size;
+    result
+}
 
 struct ToolProject<'a> {
     project: &'a Project,
