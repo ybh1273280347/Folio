@@ -5,6 +5,7 @@ mod base_source_tests;
 mod buffer;
 mod canvas_links;
 mod find_bar;
+mod history;
 mod links;
 #[cfg(test)]
 mod relocation_tests;
@@ -329,6 +330,7 @@ impl TabReorderMotion {
 /// stores paths only, so workspace-session files remain independent of GPUI.
 #[derive(Default)]
 pub(super) struct Documents {
+    history: Option<history::Drawer>,
     open: BTreeMap<String, OpenDocument>,
     tabs: Vec<String>,
     recent_tabs: Vec<String>,
@@ -1615,6 +1617,9 @@ impl Workspace {
     ) {
         match role {
             PaneRole::Tab => {
+                if self.documents.history.as_ref().is_some_and(|h| h.path == path) {
+                    self.documents.history = None;
+                }
                 self.documents.tabs.retain(|tab| tab != path);
                 self.documents.recent_tabs.retain(|tab| tab != path);
                 self.documents.tab_reorder.clear_for_path(path);

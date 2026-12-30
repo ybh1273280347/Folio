@@ -1073,7 +1073,15 @@ impl Workspace {
                         let delete_app = app.clone();
                         let rel_path = rename.clone();
                         let display_name = name.to_string();
+                        let history_file = split.clone();
+                        let history_app = app.clone();
                         let menu = menu.min_w(px(216.))
+                            .when(matches!(history_file.kind, files::FileKind::Markdown | files::FileKind::Text), |menu| {
+                                menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
+                                    .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {
+                                        app.open_history(&history_file, window, cx);
+                                    })))
+                            })
                             .when(files::is_relevant(Path::new(&split.path)), |menu| {
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())

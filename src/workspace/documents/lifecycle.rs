@@ -264,6 +264,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(error) = storage::relocate_history(self.projects.directory().map(|p| p.id.as_str()), moves, is_folder) {
+            self.report(format!("历史路径更新失败：{error}"), cx);
+        }
         self.relocate_tags(moves, is_folder, cx);
         self.relocate_rag_paths(moves, is_folder, cx);
         self.relocate_canvas_links(moves, is_folder, cx);

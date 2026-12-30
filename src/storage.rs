@@ -263,6 +263,16 @@ pub(crate) fn history_path(project_id: Option<&str>) -> io::Result<PathBuf> {
     Ok(data_directory()?.join("history").join(format!("{space}.sqlite3")))
 }
 
+pub(crate) fn relocate_history(project_id: Option<&str>, moves: &[(String, String)], folder: bool) -> io::Result<()> {
+    let path = history_path(project_id)?;
+    if path.try_exists()? {
+        folio_history::History::open(&path)
+            .and_then(|mut db| db.relocate(moves, folder))
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
 /// Shared project metadata for feature-owned tables, including durable user choices.
 pub(crate) fn project_metadata_path(root: &Path) -> PathBuf {
     root.join(".folio").join("metadata.sqlite3")

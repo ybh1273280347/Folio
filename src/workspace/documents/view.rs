@@ -79,7 +79,16 @@ fn populate_tab_context_menu(
     let delete_app = app.clone();
     let delete_path = path.clone();
 
+    let history_app = app.clone();
+    let history_file = split_file.clone();
     menu.min_w(px(196.))
+        .when(matches!(history_file.kind, files::FileKind::Markdown | files::FileKind::Text), |menu| {
+            menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
+                .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {
+                    app.close_tab_more(cx);
+                    app.open_history(&history_file, window, cx);
+                })))
+        })
         .item(
             FolioMenuItem::new(crate::i18n::workspace::MENU_CLOSE_TAB.get())
                 .icon(IconName::Close)
@@ -1975,15 +1984,19 @@ impl Workspace {
                     }),
             );
         }
+        let history = self.documents.history.as_ref()
+            .filter(|h| !graph_open && !database_open && h.path == content_active && has_open_document)
+            .map(|h| h.render(cx));
         let content_wrapper = div()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(content);
+            .child(content)
+            .children(history);
         area = if content_active.is_empty() || cx.reduce_motion() {
             area.child(content_wrapper)
         } else {

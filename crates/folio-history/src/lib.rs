@@ -79,10 +79,14 @@ impl History {
     pub fn observe(&mut self, path: &str, before: &[u8], disk: &[u8]) -> Result<()> {
         let revision = sha256_hex(disk);
         self.reconcile(path, &revision)?;
-        let last = self.0.query_row(
-            "SELECT after FROM entries WHERE path=? AND state='saved' ORDER BY id DESC LIMIT 1",
-            [path], |row| row.get::<_,String>(0),
-        ).optional()?;
+        let last = self
+            .0
+            .query_row(
+                "SELECT after FROM entries WHERE path=? AND state='saved' ORDER BY id DESC LIMIT 1",
+                [path],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
         if last.as_ref() != Some(&revision) && before != disk {
             let id = self.prepare(path, Source::External, before, disk)?;
             self.finish(id)?;
@@ -192,6 +196,25 @@ impl History {
                 break;
             }
         }
+        Ok(())
+    }
+
+    pub fn relocate(&mut self, moves: &[(String, String)], folder: bool) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (old, new) in moves {
+            if folder {
+                tx.execute(
+                    "UPDATE entries SET path=?1 || substr(path,length(?2)+1)
+                    WHERE substr(path,1,length(?2)+1)=?2 || '/'",
+                    params![new, old],
+                )?;
+            } else {
+                tx.execute("UPDATE entries SET path=? WHERE path=?", params![new, old])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

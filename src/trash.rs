@@ -158,6 +158,35 @@ pub fn put(
 
 #[cfg(test)]
 #[test]
+#[ignore = "run with FOLIO_USER_DATA set to an isolated history-trash-probe"]
+fn local_history_follows_folder_and_trash_identity() {
+    use folio_history::{History, Source};
+    let data = PathBuf::from(std::env::var_os("FOLIO_USER_DATA").unwrap());
+    assert!(data.ends_with("history-trash-probe"));
+    let root = tempfile::tempdir().unwrap();
+    let project = Uuid::new_v4().to_string();
+    let database = crate::storage::history_path(Some(&project)).unwrap();
+    let mut history = History::open(&database).unwrap();
+    let id = history.prepare("old/a.txt", Source::Save, b"first", b"second").unwrap();
+    history.finish(id).unwrap();
+    history.relocate(&[("old".into(), "new".into())], true).unwrap();
+    fs::create_dir(root.path().join("new")).unwrap();
+    let file = root.path().join("new/a.txt");
+    fs::write(&file, "second").unwrap();
+    let entry = put(&project, root.path(), "new/a.txt", "batch", false).unwrap();
+    assert!(history.entries("new/a.txt").unwrap().is_empty());
+    fs::write(&file, "unrelated").unwrap();
+    let next = history.prepare("new/a.txt", Source::Save, b"", b"unrelated").unwrap();
+    history.finish(next).unwrap();
+    let target = root.path().join("restored.txt");
+    restore(&entry, &target).unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"second");
+    assert_eq!(history.entries("restored.txt").unwrap()[0].id, id);
+    assert_eq!(history.entries("new/a.txt").unwrap()[0].id, next);
+}
+
+#[cfg(test)]
+#[test]
 fn unused_document_rejects_a_replacement_even_with_matching_length_and_time() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -295,6 +324,8 @@ fn put_file(
     }
     drop(source_file);
     sync_parent(source)?;
+    crate::storage::relocate_history(Some(project_id),
+        &[(relative.to_owned(), format!(":trash/{}", entry.id))], false)?;
     if let Some(mut rag) = RagStore::open_existing(&RagStore::project_path(root))? {
         rag.trash_document(&entry.relative, &entry.id)?;
     }
@@ -352,6 +383,8 @@ pub fn restore(entry: &TrashEntry, target: &Path) -> crate::tags::Result<()> {
         .strip_prefix(&entry.project_root)?
         .to_string_lossy()
         .replace('\\', "/");
+    crate::storage::relocate_history(Some(&entry.project_id),
+        &[(format!(":trash/{}", entry.id), relative.clone())], false)?;
     let meta_db = project_metadata_path(&entry.project_root);
     crate::database::store::restore_trashed_properties(&meta_db, &entry.id, &relative)
         .map_err(io::Error::other)?;
