@@ -5,7 +5,7 @@ import { ToolFailure } from '../tool-result.mjs';
 export const cancelled = () => ({ status: 'cancelled', error: { code: 'cancelled', message: '操作已取消。' } });
 
 function classifyFailure(result, operation, retryableForError) {
-  if (result.status !== 'error' || typeof result.error.retryable === 'boolean') return result;
+  if (result.status !== 'error' || result.results || typeof result.error.retryable === 'boolean') return result;
   return {
     ...result,
     error: { ...result.error, retryable: retryableForError(operation, result.error) },

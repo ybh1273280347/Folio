@@ -3,6 +3,38 @@ import assert from 'node:assert/strict';
 import { webTools } from '../tools/web/tools.mjs';
 import { WorkspaceToolBridge } from '../tools/workspace/bridge.mjs';
 
+test('web batches bound concurrent work and deduplicate only equivalent requests', async () => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const fetch = webTools(async (_, params) => {
+    calls.push(params);
+    await gate.promise;
+    return { status: 'ok', markdown: params.pages, markdown_path: 'full.md' };
+  })[2];
+  const url = 'https://example.com/a.pdf';
+  const pending = fetch.execute('batch', { items: [
+    { url, pages: '1' }, { pages: '1', url }, { url, pages: '2' }, { url, pages: '3' }, { url, pages: '4' },
+  ] });
+  assert.equal(calls.length, 3);
+  gate.resolve();
+  const reply = await pending;
+  assert.equal(calls.length, 4);
+  assert.deepEqual(reply.details.results.map(r => r.markdown), ['1', '1', '2', '3', '4']);
+});
+
+test('batch search keeps evidence, empty results and provider errors in input order', async () => {
+  const search = webTools(async (_, { query }) => ({
+    a: { status: 'ok', candidates: [{ evidences: ['evidence'] }] },
+    b: { status: 'empty' },
+    c: { status: 'error', error: { code: 'workspace_tool_timeout', retryable: true } },
+  })[query])[0];
+  const reply = await search.execute('batch', { items: [{ query: 'a' }, { query: 'b' }, { query: 'c' }] });
+  assert.equal(reply.details.status, 'partial');
+  assert.equal(reply.details.failed, 1);
+  assert.deepEqual(reply.details.results[0].candidates[0].evidences, ['evidence']);
+  assert.equal(reply.details.results[2].error.type, 'timeout');
+});
+
 test('webTools routes exa_search, baidu_qianfan_search, and web_fetch over native_web bridge', async () => {
   const sent = [];
   const bridge = new WorkspaceToolBridge(msg => sent.push(msg), 'native_web', { timeoutMs: 5000 });
