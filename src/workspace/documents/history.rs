@@ -19,6 +19,7 @@ struct Change {
 }
 
 struct Preview {
+    markdown: Option<(SharedString, gpui_kit::base::text::MarkdownExtensions)>,
     selected: usize,
     original: SharedString,
     compared: String,
@@ -75,9 +76,11 @@ impl Workspace {
     }
 
     fn load_history(&mut self, path: &str, cx: &mut Context<Self>) -> io::Result<()> {
+        self.documents.review = None;
         let database = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))?;
         let mut versions = Vec::new();
         if database.try_exists()? {
+            let _guard = folio_history::WRITER.lock().unwrap();
             let disk = self.read_workspace_document(path)?;
             let mut db = folio_history::History::open(&database).map_err(io::Error::other)?;
             db.reconcile(path, &disk.revision)
@@ -85,6 +88,7 @@ impl Workspace {
             let mut last_before = None;
             for entry in db.entries(path).map_err(io::Error::other)? {
                 let source = match entry.source.as_str() {
+                    "agent" => "Agent 修改",
                     "auto" => "自动保存",
                     "save" => "保存",
                     "external" => "外部修改",
@@ -152,6 +156,16 @@ impl Workspace {
             Some(cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Unified)))
         };
         drawer.preview = Some(Preview {
+            markdown: files::is_markdown(&drawer.path).then(|| {
+                (
+                    markdown_editor::normalize_math(&original).into(),
+                    crate::markdown::extensions::markdown_extensions(
+                        &self.math,
+                        crate::math::MathDisplaySize::Markdown,
+                        cx,
+                    ),
+                )
+            }),
             selected: index,
             original: original.into(),
             compared,
@@ -347,8 +361,9 @@ impl Drawer {
                 drawer = drawer.child("与当前稿一致");
             }
         } else {
-            let preview = if files::is_markdown(&self.path) {
-                TextView::markdown(("history-preview", p.selected), p.original.clone())
+            let preview = if let Some((markdown, extensions)) = &p.markdown {
+                TextView::markdown(("history-preview", p.selected), markdown.clone())
+                    .markdown_extensions(extensions.clone())
                     .selectable(true)
                     .into_any_element()
             } else {

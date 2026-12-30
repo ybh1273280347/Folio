@@ -134,6 +134,10 @@ pub(crate) fn editor_language(path: &Path, kind: FileKind) -> &'static str {
         .map_or("plaintext", |(language, _)| *language)
 }
 
+pub(crate) fn supports_history(path: &Path) -> bool {
+    matches!(relevant_kind(path), Some(FileKind::Markdown | FileKind::Text))
+}
+
 pub(crate) fn is_text(path: &Path) -> bool {
     relevant_kind(path).is_some_and(FileKind::is_text)
 }

@@ -793,6 +793,9 @@ impl AiPane {
             });
         }
         let subscription = cx.subscribe(&view, |_, _, event: &AiPaneEvent, cx| match event {
+            AiPaneEvent::ReviewTurn {session, turn, root} => cx.emit(AiPaneEvent::ReviewTurn {
+                session: session.clone(), turn: turn.clone(), root: root.clone(),
+            }),
             AiPaneEvent::QuestionsChanged => cx.emit(AiPaneEvent::QuestionsChanged),
             AiPaneEvent::LocateQuestion(question) => cx.emit(AiPaneEvent::LocateQuestion(question.clone())),
             AiPaneEvent::WorkspaceTool(_) =>

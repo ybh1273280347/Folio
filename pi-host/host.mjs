@@ -348,7 +348,8 @@ async function createRecord(cwd, manager, replacement) {
     { name: 'path_utils', run: () => import(new URL('./core/tools/path-utils.js', sdk)) },
   ]);
   // Overlap Magpie model discovery (including remote /v1/models RTT) with SDK/tool imports.
-  const [[{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension },
+  const [[{ createAgentSession, ModelRuntime, createCodemodeExtension, createToolSearchExtension,
+    createEditToolDefinition, createWriteToolDefinition },
     { folioResources, folioMcp }, { pythonTool }, { resolveToCwd }], prefetchedModels] = await Promise.all([
     runtime,
     resolveMagpieModels(),
@@ -406,11 +407,31 @@ async function createRecord(cwd, manager, replacement) {
   ]);
   record.models = models;
   let configuredVersion = await configureModels(record, prefetchedModels);
+  const owner = () => ({ projectKey: project, sessionId: id, turnId: record.userEntry });
+  // The SDK retains its normal argument validation, edit matching and mutation queue.
+  const writeFile = async (target, content) => {
+    const relative = path.relative(cwd, target);
+    if (path.isAbsolute(relative) || relative.startsWith('..' + path.sep)) {
+      return fs.promises.writeFile(target, content, 'utf8');
+    }
+    const response = await workspaceToolChannels.get('native_local').bridge.request(
+      owner(), 'save_source', { path: relative, content });
+    if (response.status !== 'ok') throw new Error(response.error?.message ?? '文件未保存');
+    if (response.untracked) return fs.promises.writeFile(target, content, 'utf8');
+  };
   const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
     tools: ['+codemode'],
     resourceLoader: loader, customTools: [pythonTool(cwd),
+      createEditToolDefinition(cwd, { operations: {
+        readFile: target => fs.promises.readFile(target),
+        access: target => fs.promises.access(target, fs.constants.R_OK | fs.constants.W_OK),
+        writeFile,
+      } }),
+      createWriteToolDefinition(cwd, { operations: {
+        mkdir: dir => fs.promises.mkdir(dir, { recursive: true }), writeFile,
+      } }),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
-        bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] }));
+        bridge.request(operation === 'apply_edits' ? owner() : { projectKey: project, sessionId: id }, operation, params, signal), record))] }));
   record.session = session;
   try {
     if (exiting) throw new Error('Pi host is shutting down');
@@ -438,6 +459,7 @@ async function createRecord(cwd, manager, replacement) {
       queueMicrotask(() => {
         const entry = manager.getLeafEntry();
         if (entry?.type === 'message' && entry.message === event.message) {
+          record.userEntry = entry.id;
           publish(record, { type: 'user_entry', entryId: entry.id, timestamp: event.message.timestamp });
         }
       });

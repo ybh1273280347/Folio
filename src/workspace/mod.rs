@@ -220,6 +220,11 @@ impl Workspace {
             }
         }).detach();
         cx.subscribe_in(&ai, window, |app, _, event: &AiPaneEvent, window, cx| match event {
+            AiPaneEvent::ReviewTurn { session, turn, root } => {
+                if let Err(error) = app.review_turn(&root, &session, &turn, cx) {
+                    app.report(error, cx);
+                }
+            }
             AiPaneEvent::QuestionsChanged => {
                 app.prune_stale_editing_question(cx);
                 app.sync_questions(cx);

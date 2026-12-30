@@ -318,7 +318,18 @@ impl Workspace {
                             let content_path = copy.clone();
                             let tags_app = tags_app.clone();
                             let tag_path = tag_path.clone();
+                            let history_app = app.clone();
+                            let history_key = path.clone();
                             menu.min_w(px(176.))
+                                .when(files::supports_history(&content_path), |menu| {
+                                    menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
+                                        .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {
+                                            match app.prepare_standalone_file(Path::new(&history_key)) {
+                                                Ok(file) => app.open_history(&file, window, cx),
+                                                Err(error) => app.report(error,cx),
+                                            }
+                                        })))
+                                })
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                         .icon(IconName::FolderOpen)

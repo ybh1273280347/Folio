@@ -103,6 +103,19 @@ async function runWorkspaceTool(t, { name, args, message, configureAgent }) {
   return { client, project, sessionId, requests, run };
 }
 
+test('local history routes SDK writes with the persisted user entry', { timeout: 45000 }, async t => {
+  const { client, project, sessionId, run } = await runWorkspaceTool(t, {
+    name: 'write', args: { path: 'new.md', content: 'first' }, message: '创建新文档',
+  });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'save_source');
+  const user = await client.event(sessionId, 'user_entry');
+  assert.equal(pending.turnId, user.entryId);
+  assert.deepEqual(pending.params, { path: 'new.md', content: 'first' });
+  await client.request({ ...project, sessionId, type: 'workspace_tool_response',
+    channel: 'native_local', id: pending.id, result: { status: 'ok' } });
+  assert.equal((await run).success, true);
+});
+
 test('partial batch edits keep only committed diffs across SDK and JSONL', { timeout: 45000 }, async t => {
   const { client, project, sessionId, run } = await runWorkspaceTool(t, {
     name: 'apply_edits',
@@ -113,6 +126,7 @@ test('partial batch edits keep only committed diffs across SDK and JSONL', { tim
     message: '批量修改两个文件',
   });
   const pending = await client.event(sessionId, 'workspace_tool_request', 'apply_edits');
+  assert.equal(pending.turnId, (await client.event(sessionId, 'user_entry')).entryId);
   assert.equal(pending.channel, 'native_local');
   assert.equal(pending.projectKey, project.projectKey);
   const result = {

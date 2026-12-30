@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn turns_preserve_interleaving_creation_and_partial_rollback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("history.db");
+    let mut db = History::open(&database)?;
+    let turn = Turn {
+        database: &database,
+        session: "s",
+        entry: "1",
+        supports: |_| true,
+    };
+    let id = db.prepare_agent(&turn, "a", Some(b"a"), b"b")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&turn, "a", Some(b"b"), b"c")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&turn, "b", None, b"")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&turn, "c", Some(b"c"), b"d")?;
+    db.cancel(id)?;
+    drop(db);
+    let mut db = History::open(&database)?;
+    let segments = db.segments("s", "1")?;
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].before, Some(sha256_hex(b"a")));
+    assert_eq!(segments[0].after, sha256_hex(b"c"));
+    assert!(segments[1].before.is_none());
+    assert!(db.segments("other", "1")?.is_empty());
+    db.observe("a", b"c", b"manual")?;
+    let id = db.prepare_agent(&turn, "a", Some(b"manual"), b"end")?;
+    db.finish(id)?;
+    let split = db.segments("s", "1")?;
+    assert_eq!(split.len(), 3);
+    assert!(split[0].conflict && split[1].conflict);
+    assert!(!split[2].conflict);
+    Ok(())
+}
+
+#[test]
 fn restart_reconciles_only_observed_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.db");

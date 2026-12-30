@@ -966,6 +966,52 @@ enum CommitError {
     RollbackIncomplete { message: String, failures: Vec<String> },
 }
 
+fn commit_recorded(
+    engine: &NativeToolEngine,
+    plans: &mut [FilePlan],
+    cancel: &AtomicBool,
+    turn: Option<&folio_history::Turn<'_>>,
+) -> Result<(), CommitError> {
+    let Some(turn) = turn else { return commit_plans(engine, plans, cancel) };
+    let _guard = folio_history::WRITER.lock().unwrap();
+    let mut db = folio_history::History::open(turn.database)
+        .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?;
+    let mut pending = Vec::new();
+    let backup = plans.iter().enumerate().try_for_each(|(index, plan)| {
+        if plan.is_no_op || !(turn.supports)(&plan.canonical_path) {
+            return Ok(());
+        }
+        let Some(next) = &plan.output else { return Ok(()) };
+        let path = plan.canonical_path.strip_prefix(&plan.real_root)
+            .map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        let before = plan.original_buffer.as_deref();
+        let id = db.prepare_agent(turn, &path, before, next).map_err(|e| e.to_string())?;
+        pending.push((index, path, id));
+        Ok::<_,String>(())
+    });
+    let result = backup.map_err(CommitError::RolledBack)
+        .and_then(|_| commit_plans(engine, plans, cancel));
+    let mut failures = Vec::new();
+    for (index, path, id) in pending {
+        let recorded = match &result {
+            Ok(()) => db.finish(id),
+            Err(CommitError::RolledBack(_)) => db.cancel(id),
+            Err(CommitError::RollbackIncomplete { .. }) => {
+                db.reconcile_file(&path, &plans[index].canonical_path)
+            }
+        };
+        if let Err(error) = recorded {
+            failures.push(format!("{path}: {error}"));
+        }
+    }
+    if !failures.is_empty() {
+        return Err(CommitError::RollbackIncomplete {
+            message: format!("本地历史待核对：{}", failures.join(", ")), failures,
+        });
+    }
+    result
+}
+
 fn commit_plans(
     engine: &NativeToolEngine,
     plans: &mut [FilePlan],
@@ -1059,6 +1105,16 @@ pub fn execute_apply_edits(
     project_root: &Path,
     input: &Value,
     cancel: &AtomicBool,
+) -> Result<ToolExecutionOutput, EditExecError> {
+    execute_with_history(engine, project_root, input, cancel, None)
+}
+
+pub fn execute_with_history(
+    engine: &NativeToolEngine,
+    project_root: &Path,
+    input: &Value,
+    cancel: &AtomicBool,
+    turn: Option<&folio_history::Turn<'_>>,
 ) -> Result<ToolExecutionOutput, EditExecError> {
     if cancel.load(Ordering::Acquire) {
         return Err(EditExecError::Cancelled);
@@ -1317,6 +1373,7 @@ pub fn execute_apply_edits(
 
     apply_batch(
         engine,
+        turn,
         ordered_items,
         validation_errors,
         best_effort,
@@ -1327,6 +1384,7 @@ pub fn execute_apply_edits(
 
 fn apply_batch(
     engine: &NativeToolEngine,
+    turn: Option<&folio_history::Turn<'_>>,
     items: Vec<MergedEntry>,
     mut validation_errors: Vec<String>,
     best_effort: bool,
@@ -1539,7 +1597,7 @@ fn apply_batch(
         if best_effort {
             for plan in plans {
                 let mut single = [plan];
-                match commit_plans(engine, &mut single, cancel) {
+                match commit_recorded(engine, &mut single, cancel, turn) {
                     Ok(()) => {
                         let [done] = single;
                         committed_plans.push(done);
@@ -1562,7 +1620,7 @@ fn apply_batch(
                 }
             }
         } else {
-            match commit_plans(engine, &mut plans, cancel) {
+            match commit_recorded(engine, &mut plans, cancel, turn) {
                 Ok(()) => committed_plans = plans,
                 Err(CommitError::RolledBack(msg)) => {
                     return Ok(ToolExecutionOutput {

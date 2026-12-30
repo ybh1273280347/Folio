@@ -2598,6 +2598,7 @@ dependencies = [
  "chrono",
  "dunce",
  "encoding_rs",
+ "folio-history",
  "memchr",
  "notify 8.2.2",
  "pdf-inspector",

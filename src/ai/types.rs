@@ -18,6 +18,7 @@ use crate::model::AppSettings;
 use crate::ui::SPACING;
 
 pub enum AiPaneEvent {
+    ReviewTurn { session: String, turn: String, root: PathBuf },
     QuestionsChanged,
     LocateQuestion(super::Question),
     WorkspaceTool(WorkspaceToolRequest),

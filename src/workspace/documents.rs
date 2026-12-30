@@ -6,6 +6,7 @@ mod buffer;
 mod canvas_links;
 mod find_bar;
 mod history;
+mod turn;
 mod links;
 #[cfg(test)]
 mod relocation_tests;
@@ -331,6 +332,7 @@ impl TabReorderMotion {
 #[derive(Default)]
 pub(super) struct Documents {
     history: Option<history::Drawer>,
+    review: Option<turn::Review>,
     open: BTreeMap<String, OpenDocument>,
     tabs: Vec<String>,
     recent_tabs: Vec<String>,
@@ -1044,7 +1046,7 @@ impl Workspace {
             document.path.clone()
         };
         let mut warning = None;
-        let result = if matches!(files::document_kind(&full), Some(FileKind::Markdown | FileKind::Text)) {
+        let result = if files::supports_history(&full) {
             let database = storage::history_path(project.map(|p| p.id.as_str()))?;
             let (text, source) = match mode {
                 SaveMode::Auto => (document.buffer.text(), folio_history::Source::Auto(token.as_deref().unwrap())),
@@ -1827,8 +1829,9 @@ impl Workspace {
             let previous = document.buffer.conflict().unwrap_or_else(|| document.buffer.saved());
             if let Some(disk) = &disk
                 && previous.revision != disk.revision
-                && matches!(files::document_kind(&document.path), Some(FileKind::Markdown | FileKind::Text))
+                && files::supports_history(&document.path)
             {
+                let _guard = folio_history::WRITER.lock().unwrap();
                 let result = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))
                     .and_then(|database| folio_history::History::open(&database)
                         .and_then(|mut db| db.observe(&path, previous.text.as_bytes(), disk.text.as_bytes()))

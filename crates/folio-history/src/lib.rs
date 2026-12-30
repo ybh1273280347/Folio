@@ -21,6 +21,22 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 pub struct History(Connection);
 
+pub static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub struct Turn<'a> {
+    pub database: &'a Path,
+    pub session: &'a str,
+    pub entry: &'a str,
+    pub supports: fn(&Path) -> bool,
+}
+
+pub struct Segment {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: String,
+    pub conflict: bool,
+}
+
 #[derive(Debug)]
 pub struct Entry {
     pub id: i64,
@@ -36,6 +52,11 @@ pub enum Source<'a> {
     Save,
     Restore,
     External,
+    Agent {
+        session: &'a str,
+        turn: &'a str,
+        created: bool,
+    },
 }
 
 impl History {
@@ -52,7 +73,8 @@ impl History {
         let pending = self
             .0
             .query_row(
-                "SELECT id, before, after FROM entries WHERE path=? AND state='pending'",
+                "SELECT id, CASE WHEN EXISTS(SELECT 1 FROM agent_files WHERE entry=entries.id AND created)
+                    THEN '' ELSE before END, after FROM entries WHERE path=? AND state='pending'",
                 [path],
                 |r| {
                     Ok((
@@ -94,6 +116,34 @@ impl History {
         Ok(())
     }
 
+    pub fn reconcile_file(&mut self, key: &str, path: &Path) -> Result<()> {
+        match fs::read(path) {
+            Ok(bytes) => self.reconcile(key, &sha256_hex(&bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.reconcile(key, ""),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn prepare_agent(
+        &mut self,
+        turn: &Turn,
+        path: &str,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<i64> {
+        self.reconcile(path, &before.map(sha256_hex).unwrap_or_default())?;
+        self.prepare(
+            path,
+            Source::Agent {
+                session: turn.session,
+                turn: turn.entry,
+                created: before.is_none(),
+            },
+            before.unwrap_or_default(),
+            after,
+        )
+    }
+
     pub fn prepare(
         &mut self,
         path: &str,
@@ -106,6 +156,7 @@ impl History {
             Source::Save => ("save", None),
             Source::Restore => ("restore", None),
             Source::External => ("external", None),
+            Source::Agent { .. } => ("agent", None),
         };
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
@@ -126,22 +177,61 @@ impl History {
                 )?;
             }
         }
-        tx.execute(
-            "INSERT INTO batches(source,started,token) VALUES (?,?,?)",
-            params![kind, now, group],
-        )?;
-        let batch = tx.last_insert_rowid();
+        let turn = match source {
+            Source::Agent { session, turn, .. } => tx
+                .query_row(
+                    "SELECT batch FROM turns WHERE session=? AND turn=?",
+                    [session, turn],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?,
+            _ => None,
+        };
+        let batch = if let Some(batch) = turn {
+            batch
+        } else {
+            tx.execute(
+                "INSERT INTO batches(source,started,token) VALUES (?,?,?)",
+                params![kind, now, group],
+            )?;
+            let batch = tx.last_insert_rowid();
+            if let Source::Agent { session, turn, .. } = source {
+                tx.execute(
+                    "INSERT INTO turns VALUES(?,?,?)",
+                    params![batch, session, turn],
+                )?;
+            }
+            batch
+        };
         tx.execute(
             "INSERT INTO entries(batch,path,before,after,state) VALUES (?,?,?,?,'pending')",
             params![batch, path, hashes[0], hashes[1]],
         )?;
         let id = tx.last_insert_rowid();
+        if let Source::Agent { created, .. } = source {
+            tx.execute(
+                "INSERT INTO agent_files VALUES(?,?,?)",
+                params![id, path, created],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
 
     pub fn cancel(&mut self, id: i64) -> Result<()> {
-        self.0.execute("DELETE FROM batches WHERE id=(SELECT batch FROM entries WHERE id=? AND state='pending')",[id])?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let batch = tx.query_row(
+            "DELETE FROM entries WHERE id=? AND state='pending' RETURNING batch",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )?;
+        tx.execute(
+            "DELETE FROM batches WHERE id=? AND NOT EXISTS(SELECT 1 FROM entries WHERE batch=?)",
+            [batch, batch],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -216,6 +306,63 @@ impl History {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn reconcile_turn(&mut self, session: &str, turn: &str, root: &Path) -> Result<()> {
+        let paths = self
+            .0
+            .prepare(
+                "SELECT path FROM entries JOIN turns ON entries.batch=turns.batch
+            WHERE session=? AND turn=? AND state='pending'",
+            )?
+            .query_map([session, turn], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for path in paths {
+            self.reconcile_file(&path, &root.join(&path))?;
+        }
+        Ok(())
+    }
+
+    pub fn segments(&self, session: &str, turn: &str) -> Result<Vec<Segment>> {
+        let mut stmt = self.0.prepare(
+            "SELECT e.path,e.before,e.after,f.created,
+            e.path!=f.original_path OR e.state!='saved',e.id,
+            (SELECT max(id) FROM entries WHERE path=e.path AND id<e.id)
+            FROM turns t JOIN entries e ON t.batch=e.batch JOIN agent_files f ON f.entry=e.id
+            WHERE t.session=? AND t.turn=? ORDER BY e.path,e.id",
+        )?;
+        let mut rows = stmt.query([session, turn])?;
+        let mut result: Vec<Segment> = Vec::new();
+        let mut previous = None;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let before = if row.get::<_, bool>(3)? {
+                None
+            } else {
+                Some(row.get::<_, String>(1)?)
+            };
+            let after = row.get(2)?;
+            let mut conflict = row.get(4)?;
+            let adjacent = previous == row.get::<_, Option<i64>>(6)?;
+            previous = Some(row.get::<_, i64>(5)?);
+            if let Some(last) = result.last_mut().filter(|last| last.path == path) {
+                if adjacent && before.as_ref() == Some(&last.after) {
+                    last.after = after;
+                    last.conflict |= conflict;
+                    continue;
+                }
+                last.conflict = true;
+                conflict = true;
+            }
+            result.push(Segment {
+                path,
+                before,
+                after,
+                conflict,
+            });
+        }
+        result.retain(|s| s.conflict || s.before.as_ref() != Some(&s.after));
+        Ok(result)
     }
 
     pub fn entries(&self, path: &str) -> Result<Vec<Entry>> {

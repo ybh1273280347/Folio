@@ -1984,9 +1984,9 @@ impl Workspace {
                     }),
             );
         }
-        let history = self.documents.history.as_ref()
+        let history = self.documents.review.as_ref().map(|review| review.render(cx)).or_else(|| self.documents.history.as_ref()
             .filter(|h| !graph_open && !database_open && h.path == content_active && has_open_document)
-            .map(|h| h.render(cx));
+            .map(|h| h.render(cx)));
         let content_wrapper = div()
             .relative()
             .flex()

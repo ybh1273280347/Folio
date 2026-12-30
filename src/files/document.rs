@@ -135,8 +135,7 @@ pub(crate) fn write_document(
     expected_revision: &str,
     history: Option<HistoryWrite<'_>>,
 ) -> io::Result<DocumentWrite> {
-    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = history.as_ref().map(|_| WRITER.lock().unwrap());
+    let _guard = history.as_ref().map(|_| folio_history::WRITER.lock().unwrap());
     let current = read_document_at(path)?;
     if current.revision != expected_revision {
         return Ok(DocumentWrite { outcome: Err(current), warning: None });

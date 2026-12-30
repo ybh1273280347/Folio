@@ -264,6 +264,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.documents.history.as_ref().is_some_and(|h| files::remap_project_path(&h.path,moves,is_folder).is_some()) {
+            self.documents.history = None;
+        }
         if let Err(error) = storage::relocate_history(self.projects.directory().map(|p| p.id.as_str()), moves, is_folder) {
             self.report(format!("历史路径更新失败：{error}"), cx);
         }
