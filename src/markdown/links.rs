@@ -29,6 +29,14 @@ pub fn classify_markdown_link(
     workspace_root: Option<&Path>,
     raw_url: &str,
 ) -> MarkdownLinkTarget {
+    classify_link_from_dir(source_file.parent().unwrap_or_else(|| Path::new(".")), workspace_root, raw_url)
+}
+
+pub(crate) fn classify_link_from_dir(
+    directory: &Path,
+    workspace_root: Option<&Path>,
+    raw_url: &str,
+) -> MarkdownLinkTarget {
     let raw = raw_url.trim();
     if raw.is_empty() {
         return MarkdownLinkTarget::Invalid(crate::i18n::workspace::ERR_EMPTY_LINK.get().to_owned());
@@ -66,20 +74,14 @@ pub fn classify_markdown_link(
         if from_root.exists() {
             from_root
         } else {
-            source_file
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(&decoded)
+            directory.join(&decoded)
         }
     } else {
         let path = PathBuf::from(&decoded);
         if path.is_absolute() {
             path
         } else {
-            source_file
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(path)
+            directory.join(path)
         }
     };
     MarkdownLinkTarget::Local {

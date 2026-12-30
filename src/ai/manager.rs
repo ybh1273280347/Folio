@@ -798,6 +798,7 @@ impl AiPane {
                 unreachable!("workspace tool requests use the project control route"),
             AiPaneEvent::UndoTags(items) => cx.emit(AiPaneEvent::UndoTags(items.clone())),
             AiPaneEvent::OpenFile(path) => cx.emit(AiPaneEvent::OpenFile(path.clone())),
+            AiPaneEvent::OpenLink(path, anchor) => cx.emit(AiPaneEvent::OpenLink(path.clone(), anchor.clone())),
             AiPaneEvent::BackToHub => cx.emit(AiPaneEvent::BackToHub),
             AiPaneEvent::ToggleMaximize => cx.emit(AiPaneEvent::ToggleMaximize),
             AiPaneEvent::OpenMermaidLightbox { tree, image } => {

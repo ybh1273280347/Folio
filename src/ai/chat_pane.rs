@@ -188,6 +188,8 @@ impl ChatPane {
             quote_popover: None,
             quote_drag: None,
             quote_bounds: Rc::new(Cell::new(Bounds::default())),
+            links: Default::default(),
+            link_velocity: Default::default(),
             pasted_images: Vec::new(),
             overlay: None,
             overlay_open: false,
@@ -278,6 +280,7 @@ impl ChatPane {
             self.turn_preview_cache.clear();
         }
         if changes.reset_transcript {
+            self.links = LinkPopover::default();
             self.answer_views.get_mut().clear();
             self.transcript_layout.borrow_mut().clear();
             self.mounted_item_slots.clear();
