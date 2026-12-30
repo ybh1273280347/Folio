@@ -348,6 +348,11 @@ pub enum BlockEditorEvent {
     EditLinkRequested {
         url: Option<SharedString>,
     },
+    /// The user activated the identifier beside a footnote definition.
+    EditFootnoteRequested {
+        identifier: SharedString,
+        anchor_bounds: Bounds<Pixels>,
+    },
     /// Cmd/Ctrl+click on a link. The editor never opens a browser.
     LinkClicked {
         url: SharedString,

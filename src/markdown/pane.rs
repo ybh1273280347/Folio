@@ -1150,6 +1150,9 @@ impl MarkdownPane {
                     cx.notify();
                 }
                 BlockEditorEvent::BlockDragEnded => cx.notify(),
+                BlockEditorEvent::EditFootnoteRequested { identifier, anchor_bounds } => {
+                    pane.open_footnote_edit(identifier.to_string(), *anchor_bounds, window, cx);
+                }
                 BlockEditorEvent::EditLinkRequested { url } => {
                     let is_footnote = url.as_ref().is_some_and(|url| {
                         url.starts_with("#folio-footnote:")
