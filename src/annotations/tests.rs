@@ -78,14 +78,14 @@ fn deleting_markdown_annotation_keeps_other_highlights_and_formatting() {
     let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "**tail**\n\nhead".into();
 
-    let updated = annotations::remove_markdown_highlight(source, &item, MarkdownExtensions::default())
+    let updated = annotations::remove_markdown_highlights(source, std::slice::from_ref(&item), MarkdownExtensions::default())
         .unwrap().unwrap();
 
     assert!(updated.contains("**tail**\n\nhead and [link](https://example.com)"));
     assert!(updated.contains("<mark"));
     assert_eq!(updated.matches("</mark>").count(), 1);
     assert!(updated.contains(">keep</mark>"));
-    assert!(annotations::remove_markdown_highlight(&updated, &item, MarkdownExtensions::default())
+    assert!(annotations::remove_markdown_highlights(&updated, &[item], MarkdownExtensions::default())
         .unwrap().is_none());
 }
 
@@ -110,7 +110,7 @@ fn cross_paragraph_note_targets_both_marks_at_the_saved_occurrence() {
 fn deleting_an_orphaned_note_does_not_rewrite_other_marks() {
     let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "gone\n\nmissing".into();
-    assert_eq!(annotations::remove_markdown_highlight("<mark>keep</mark>", &item, MarkdownExtensions::default()).unwrap(), None);
+    assert_eq!(annotations::remove_markdown_highlights("<mark>keep</mark>", &[item], MarkdownExtensions::default()).unwrap(), None);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn deleting_a_callout_body_annotation_keeps_the_title_and_unselected_text() {
     let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "> [!WARNING]+\n> 1. <mark>**必须是质数**</mark>\n> 2. <mark>地址算不出来</mark>".into();
 
-    let updated = annotations::remove_markdown_highlight(source, &item, MarkdownExtensions::default())
+    let updated = annotations::remove_markdown_highlights(source, &[item], MarkdownExtensions::default())
         .unwrap().unwrap();
 
     assert_eq!(updated.trim_end(), "> [!WARNING]+ 两个易错点\n> 1. 参数 **必须是质数**\n> 2. 地址算不出来，后续说明");

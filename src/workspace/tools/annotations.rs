@@ -11,10 +11,16 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[derive(serde::Deserialize)]
-#[serde(tag = "operation", content = "params", rename_all = "snake_case", deny_unknown_fields)]
-enum Mutation {
-    Update { path: String, id: u64, comment: String },
-    Delete { path: String, id: u64 },
+#[serde(deny_unknown_fields)]
+struct Update {
+    id: u64,
+    comment: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delete {
+    id: u64,
 }
 
 enum Snapshot {
@@ -45,13 +51,6 @@ impl Workspace {
     }
 
     fn start_annotation(&mut self, request: &WorkspaceToolRequest, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Failure> {
-        if matches!(request.arguments["operation"].as_str(), Some("update" | "delete")) {
-            let mutation = serde_json::from_value(request.arguments.clone())
-                .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
-            let result = self.mutate_annotation(request, mutation, window, cx)?;
-            self.ai.read(cx).respond_workspace_tool(request, result);
-            return Ok(());
-        }
         let mut params: serde_json::Map<String, Value> = serde_json::from_value(request.arguments["params"].clone())
             .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
         let requested: String = serde_json::from_value(params.remove("path").unwrap_or_default())
@@ -61,18 +60,38 @@ impl Workspace {
             self.ai.read(cx).respond_workspace_tool(request, annotations::list(&path)?);
             return Ok(());
         }
-        if request.arguments["operation"] != "create" {
-            return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_UNKNOWN_ACTION.get()));
-        }
         let batch = params.contains_key("items");
-        let options: Vec<Params> = if let Some(items) = params.remove("items") {
+        let options = if let Some(items) = params.remove("items") {
             if !params.is_empty() || !items.as_array().is_some_and(|a| !a.is_empty()) {
                 return Err(Failure::new("invalid_request", "Expected path and a non-empty items array"));
             }
-            serde_json::from_value(items)
+            items
         } else {
-            serde_json::from_value(Value::Object(params)).map(|p| vec![p])
-        }.map_err(|e| Failure::new("invalid_request", e.to_string()))?;
+            Value::Array(vec![Value::Object(params)])
+        };
+        let invalid = |e: serde_json::Error| Failure::new("invalid_request", e.to_string());
+        let options: Vec<Params> = match request.arguments["operation"].as_str() {
+            Some("create") => serde_json::from_value(options).map_err(invalid)?,
+            Some("update") => {
+                let updates = serde_json::from_value(options).map_err(invalid)?;
+                let result = self.update_annotations(&path, updates, batch, cx)?;
+                self.ai.read(cx).respond_workspace_tool(request, result);
+                return Ok(());
+            }
+            Some("delete") => {
+                let deletes: Vec<Delete> = serde_json::from_value(options).map_err(invalid)?;
+                let ids: Vec<_> = deletes.into_iter().map(|item| item.id).collect();
+                let outcomes = self.delete_document_annotations(&path, &ids, window, cx)?;
+                let deleted = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+                let results = ids.into_iter().zip(outcomes).map(|(id, outcome)| match outcome {
+                    Ok(()) => json!({"status":"ok", "deleted":true, "id":id}),
+                    Err(error) => error.0,
+                }).collect();
+                self.ai.read(cx).respond_workspace_tool(request, annotations::mutation_reply(results, batch, "deleted", deleted));
+                return Ok(());
+            }
+            _ => return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_UNKNOWN_ACTION.get())),
+        };
         if !batch { annotations::validate_create(&options[0])?; }
         let snapshot = if files::is_markdown(&path.to_string_lossy()) {
             Snapshot::Markdown(self.markdown_snapshot(&path)?)
@@ -155,37 +174,39 @@ impl Workspace {
         Ok(result)
     }
 
-    fn mutate_annotation(&mut self, request: &WorkspaceToolRequest, mutation: Mutation,
-        window: &mut Window, cx: &mut Context<Self>) -> Result<Value, Failure>
+    fn update_annotations(&mut self, path: &Path, updates: Vec<Update>, batch: bool,
+        cx: &mut Context<Self>) -> Result<Value, Failure>
     {
-        let (path, id, comment) = match mutation {
-            Mutation::Update { path, id, comment } => (path, id, comment),
-            Mutation::Delete { path, id } => {
-                let path = self.annotation_path(request, &path)?;
-                self.delete_document_annotation(&path, id, window, cx)?;
-                return Ok(json!({"status":"ok", "deleted":true, "id":id}));
-            }
-        };
-        let path = self.annotation_path(request, &path)?;
-        let mut items = annotations::try_load_annotations(&path)?;
-        let pdf = files::is_pdf(&path);
-        let index = items.iter().position(|item| item.id == id && (!pdf || !item.comment.is_empty()))
-            .ok_or_else(|| Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()))?;
-        let mut updated = items[index].clone();
-        if pdf && comment.trim().is_empty() {
-            annotations::delete_pdf_note(&mut items, id)?;
-            updated.comment.clear();
-        } else {
-            items[index].comment = comment;
-            updated = items[index].clone();
+        let mut items = annotations::try_load_annotations(path)?;
+        let pdf = files::is_pdf(path);
+        let mut results = Vec::with_capacity(updates.len());
+        let mut updated = 0;
+        for Update { id, comment } in updates {
+            let Some(item) = items.iter_mut().find(|item| item.id == id && (!pdf || !item.comment.is_empty())) else {
+                results.push(Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()).0);
+                continue;
+            };
+            let annotation = if pdf && comment.trim().is_empty() {
+                let mut cleared = item.clone();
+                cleared.comment.clear();
+                annotations::delete_pdf_note(&mut items, id)?;
+                annotations::item_json(&cleared, path)
+            } else {
+                item.comment = comment;
+                annotations::item_json(item, path)
+            };
+            results.push(json!({"status":"ok", "annotation":annotation}));
+            updated += 1;
         }
-        annotations::save_annotations(&path, &items).map_err(|error| {
-            let prefix = crate::i18n::tags::ERR_ANN_SAVE_RECORD.get();
-            Failure::new("save_failed", format!("{prefix}: {error}"))
-        })?;
-        self.sync_document_annotations(&path, &items, cx);
-        self.schedule_rag_sync();
-        cx.notify();
-        Ok(json!({"status":"ok", "annotation":annotations::item_json(&updated, &path)}))
+        if updated > 0 {
+            annotations::save_annotations(path, &items).map_err(|error| {
+                let prefix = crate::i18n::tags::ERR_ANN_SAVE_RECORD.get();
+                Failure::new("save_failed", format!("{prefix}: {error}"))
+            })?;
+            self.sync_document_annotations(path, &items, cx);
+            self.schedule_rag_sync();
+            cx.notify();
+        }
+        Ok(annotations::mutation_reply(results, batch, "updated", updated))
     }
 }
