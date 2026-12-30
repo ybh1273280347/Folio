@@ -20,7 +20,7 @@ use folio_canvas::assets::{ImageCache, probe_image_dimensions};
 use folio_canvas::export::{ExportFormat, ExportOptions, collect_export_elements, export_to_file};
 use folio_canvas::platform::{init_pen_input, refresh_cursor};
 use folio_canvas::render::cache::{RenderCache, TextCache};
-use folio_canvas::render::{CanvasFontConfig, Handle, SYSTEM_FONT, measure_text};
+use folio_canvas::render::{CanvasFontConfig, HANDWRITTEN_FONT, Handle, measure_text};
 use folio_canvas::style::fit_image;
 use folio_canvas::{
     ActiveTool, Camera, DEFAULT_FONT_SIZE, DragState, Element, ElementId, ElementKind, ElementLink,
@@ -321,7 +321,7 @@ impl CanvasPane {
             tool_locked: false,
             style: ElementStyle::default(),
             font_size: DEFAULT_FONT_SIZE,
-            font_family: SYSTEM_FONT.to_owned(),
+            font_family: HANDWRITTEN_FONT.to_owned(),
             text_align: TextAlign::Left,
             selection: Vec::new(),
             drag: DragState::Idle,

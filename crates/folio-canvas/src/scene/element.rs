@@ -321,8 +321,8 @@ impl Default for ElementStyle {
             stroke_none: false,
             background: None,
             stroke_width: 2.0,
-            // Folio defaults to clean architectural lines; users can switch roughness in the style panel.
-            roughness: 0.0,
+            // Folio defaults to hand-drawn lines; users can switch roughness in the style panel.
+            roughness: 1.0,
             stroke_style: StrokeStyle::Solid,
             opacity: 1.0,
             line_type: LineType::Straight,
