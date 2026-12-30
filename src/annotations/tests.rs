@@ -1,10 +1,38 @@
 //! Placement and storage contracts run without a GPU window or a live model gateway.
 
-use crate::annotations::{self, Params, prepare_markdown, prepare_pdf};
+use crate::annotations::{self, AnnotationItem, Failure, Params};
 use gpui_kit::base::text::MarkdownExtensions;
 
 fn request(quote: &str) -> Params {
-    Params { path:"notes.md".into(), quote:Some(quote.into()), comment:Some("解释这一处".into()), page:None, occurrence:None }
+    Params { quote:Some(quote.into()), comment:Some("解释这一处".into()), page:None, occurrence:None }
+}
+
+fn prepare_markdown(source: &str, params: &Params, extensions: MarkdownExtensions) -> Result<(AnnotationItem, String), Failure> {
+    let mut prepared = annotations::prepare_markdown(source, std::slice::from_ref(params), extensions, vec![])?;
+    Ok((prepared.placements.pop().unwrap()?, prepared.markdown.unwrap().0))
+}
+
+fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<AnnotationItem, Failure> {
+    annotations::prepare_pdf(bytes, std::slice::from_ref(params))?.placements.pop().unwrap()
+}
+
+#[test]
+fn batch_preserves_order_and_marks_only_new_targets() {
+    let mut conflict = request("first");
+    conflict.comment = Some("different".into());
+    let params = [request("first"), request("same"), request("second"), request("first"), conflict];
+    let prepared = annotations::prepare_markdown("first same second same", &params, MarkdownExtensions::default(), vec![]).unwrap();
+    assert_eq!(prepared.markdown.unwrap().0.trim(), "<mark>first</mark> same <mark>second</mark> same");
+    let mut items = vec![];
+    let (reply, changed) = annotations::merge_placements(&mut items, prepared.placements, std::path::Path::new("a.md"), true);
+    assert!(changed);
+    assert_eq!(items.len(), 2);
+    assert_eq!(reply["status"], "partial");
+    assert_eq!(reply["created"], 2);
+    assert_eq!(reply["results"][1]["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["results"][2]["annotation"]["id"], 2);
+    assert_eq!(reply["results"][3]["created"], false);
+    assert_eq!(reply["results"][4]["error"]["code"], "already_annotated");
 }
 
 #[test]
@@ -16,11 +44,11 @@ fn annotation_markdown_requires_disambiguation_and_preserves_other_formatting() 
     assert_eq!(error.0["candidates"].as_array().unwrap().len(), 2);
     params.occurrence = Some(2);
     let prepared = prepare_markdown(source, &params, MarkdownExtensions::default()).unwrap();
-    let marked = prepared.markdown.unwrap();
+    let (item, marked) = prepared;
     assert!(marked.contains("第一次 target 和 **加粗**。"));
     assert!(marked.contains("<mark"));
     assert!(marked.contains("[链接](https://example.com)"));
-    assert_eq!(prepared.item.occurrence, 1);
+    assert_eq!(item.occurrence, 1);
 }
 
 #[test]
@@ -32,7 +60,7 @@ fn annotation_markdown_highlights_across_inline_code() {
         MarkdownExtensions::default(),
     )
     .unwrap();
-    let marked = prepared.markdown.unwrap();
+    let (_, marked) = prepared;
     assert_eq!(marked.trim_end(), "通<mark>过 `RemoteExecutionEnv`</mark> 访问");
 }
 
@@ -47,7 +75,7 @@ fn annotation_rejects_cross_block_and_code_targets() {
 #[test]
 fn deleting_markdown_annotation_keeps_other_highlights_and_formatting() {
     let source = "<mark>**tail**</mark>\n\n<mark>head</mark> and [link](https://example.com)\n\n<mark>keep</mark>\n";
-    let mut item = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
+    let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "**tail**\n\nhead".into();
 
     let updated = annotations::remove_markdown_highlight(source, &item, MarkdownExtensions::default())
@@ -80,7 +108,7 @@ fn cross_paragraph_note_targets_both_marks_at_the_saved_occurrence() {
 
 #[test]
 fn deleting_an_orphaned_note_does_not_rewrite_other_marks() {
-    let mut item = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
+    let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "gone\n\nmissing".into();
     assert_eq!(annotations::remove_markdown_highlight("<mark>keep</mark>", &item, MarkdownExtensions::default()).unwrap(), None);
 }
@@ -88,7 +116,7 @@ fn deleting_an_orphaned_note_does_not_rewrite_other_marks() {
 #[test]
 fn deleting_a_callout_body_annotation_keeps_the_title_and_unselected_text() {
     let source = "> [!WARNING]+ 两个易错点\n>\n> 1. 参数 <mark>**必须是质数**</mark>\n> 2. <mark>地址算不出来</mark>，后续说明\n";
-    let mut item = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
+    let (mut item, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     item.quote = "> [!WARNING]+\n> 1. <mark>**必须是质数**</mark>\n> 2. <mark>地址算不出来</mark>".into();
 
     let updated = annotations::remove_markdown_highlight(source, &item, MarkdownExtensions::default())
@@ -102,18 +130,17 @@ fn annotation_store_merges_files_and_preserves_existing_comments() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.md");
     let second = dir.path().join("second.md");
-    let prepared = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
-    let mut manual = prepared.item.clone();
+    let (prepared, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
+    let mut manual = prepared.clone();
     manual.id = 7;
     manual.comment = "人工评论".into();
     annotations::save_annotations(&first, &[manual.clone()]).unwrap();
-    annotations::save_annotations(&second, &[prepared.item.clone()]).unwrap();
+    annotations::save_annotations(&second, &[prepared.clone()]).unwrap();
     let loaded = annotations::try_load_annotations(&first).unwrap();
     assert_eq!(loaded[0].comment, "人工评论");
     assert_eq!(annotations::try_load_annotations(&second).unwrap().len(), 1);
     assert_eq!(annotations::existing(&loaded, &prepared, &first).unwrap_err().0["error"]["code"], "already_annotated");
-    let same = annotations::Prepared { item:manual, markdown:prepared.markdown };
-    assert_eq!(annotations::existing(&loaded, &same, &first).unwrap().unwrap()["created"], false);
+    assert_eq!(annotations::existing(&loaded, &manual, &first).unwrap().unwrap()["created"], false);
 }
 
 #[test]
@@ -122,7 +149,7 @@ fn annotation_relocation_preserves_other_files_in_the_sidecar() {
     let source = dir.path().join("old.md");
     let target = dir.path().join("new.md");
     let sibling = dir.path().join("sibling.md");
-    let note = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap().item;
+    let (note, _) = prepare_markdown("target", &request("target"), MarkdownExtensions::default()).unwrap();
     annotations::save_annotations(&source, std::slice::from_ref(&note)).unwrap();
     annotations::save_annotations(&sibling, std::slice::from_ref(&note)).unwrap();
 
@@ -179,10 +206,10 @@ fn annotation_pdf_uses_actual_page_text_and_rejects_scans() {
     assert_eq!(ambiguous.0["error"]["code"], "ambiguous_match");
     params.occurrence = Some(2);
     let placed = prepare_pdf(bytes.to_vec(), &params).unwrap();
-    assert_eq!(placed.item.page, 0);
-    assert_eq!(placed.item.occurrence, 1);
-    assert!(!placed.item.rects.is_empty());
-    assert!(placed.item.rects[0].y > 0.3 && placed.item.rects[0].y < 0.5);
+    assert_eq!(placed.page, 0);
+    assert_eq!(placed.occurrence, 1);
+    assert!(!placed.rects.is_empty());
+    assert!(placed.rects[0].y > 0.3 && placed.rects[0].y < 0.5);
     params.page = Some(2);
     assert_eq!(prepare_pdf(bytes.to_vec(), &params).err().unwrap().0["error"]["code"], "no_text_layer");
     params.page = Some(3);
@@ -198,18 +225,19 @@ fn pdf_note_can_share_a_highlight_without_owning_its_color() {
     params.page = Some(1);
     params.occurrence = Some(2);
     let note = prepare_pdf(bytes.to_vec(), &params).unwrap();
-    assert_eq!(note.item.color, "yellow");
-    assert!(note.item.has_note());
+    assert_eq!(note.color, "yellow");
+    assert!(note.has_note());
 
-    let mut highlight = note.item.clone();
+    let mut highlight = note.clone();
     highlight.id = 1;
     highlight.color = "green".into();
     highlight.comment.clear();
     highlight.is_note = false;
     let mut items = vec![highlight.clone()];
     assert!(annotations::existing(&items, &note, &path).unwrap().is_none());
-    let index = annotations::pdf_mark_index(&items, &note.item).unwrap();
-    items[index].comment = note.item.comment;
+    let (result, changed) = annotations::merge_placements(&mut items, vec![Ok(note)], &path, true);
+    assert!(changed);
+    assert_eq!(result["results"][0]["annotation"]["color"], "green");
     annotations::save_annotations(&path, &items).unwrap();
     assert_eq!(annotations::list(&path).unwrap()["annotations"][0]["id"], 1);
 
