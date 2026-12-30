@@ -1120,6 +1120,14 @@ pub(crate) trait LinkPopoverView: LinkHost {
                 }
                 crate::ui::selectable_popover_card("md-annotation-hover")
                     .w(card_w)
+                    .border_color(gpui::rgba(0x00000000))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::rgba(if palette.is_dark() { 0x00000040 } else { 0x0000001a }).into(),
+                        offset: point(px(0.), px(4.)),
+                        blur_radius: px(16.),
+                        spread_radius: px(-2.),
+                        inset: false,
+                    }])
                     .overflow_hidden()
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         pane.set_link_card_hovered(*hovered, cx);
@@ -1127,8 +1135,16 @@ pub(crate) trait LinkPopoverView: LinkHost {
                     .child(
                         div()
                             .relative()
-                            .border_l(px(3.))
-                            .border_color(annotations::ui::highlight_dot_color(&item.color, palette))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(5.))
+                                    .top(SPACING.stack_tight)
+                                    .bottom(SPACING.stack_tight)
+                                    .w(px(2.))
+                                    .rounded_full()
+                                    .bg(annotations::ui::highlight_dot_color(&item.color, palette)),
+                            )
                             .child(
                                 div()
                                     .id("md-annotation-hover-scroll")
@@ -1136,7 +1152,8 @@ pub(crate) trait LinkPopoverView: LinkHost {
                                     .overflow_y_scroll()
                                     .track_scroll(&links.scroll)
                                     .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
-                                    .px(SPACING.inset_compact)
+                                    .pl(SPACING.inset)
+                                    .pr(SPACING.inset_compact)
                                     .py(SPACING.stack_tight)
                                     .child(annotations::ui::render_prepared_comment(
                                         ("md-annotation-hover-body", *id as usize),
