@@ -6,6 +6,13 @@ pub(super) const DEFAULT_MONOSPACE_FONT: &str = "Consolas";
 pub(crate) const BACKDROP_OPACITY: RangeInclusive<u8> = 0..=100;
 pub(crate) const INTERFACE_FONT_SIZE: RangeInclusive<u8> = 11..=20;
 pub(crate) const BODY_FONT_SIZE: RangeInclusive<u8> = 11..=26;
+pub(crate) const BODY_WEIGHT: RangeInclusive<u16> = 400..=700;
+pub(crate) const WEIGHT_STEP: u16 = 50;
+
+// Six steps up to roughly half a device pixel of extra coverage per edge.
+pub(crate) fn stroke_strength(weight: u16) -> u8 {
+    ((weight - BODY_WEIGHT.start()) / WEIGHT_STEP * 22) as u8
+}
 pub(crate) const TERMINAL_FONT_SIZE: RangeInclusive<u8> = 10..=32;
 pub(crate) const TERMINAL_PANEL_WIDTH: RangeInclusive<f32> = 280. ..=1600.;
 pub(crate) const LATIN_FONT_SCALE: RangeInclusive<f32> = 0.8..=1.4;

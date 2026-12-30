@@ -268,6 +268,7 @@ impl ChatPane {
                 }
             }))
             .font_family(ui_font.clone())
+            .text_embolden(crate::model::stroke_strength(self.settings.ai_font_weight))
             .text_size(typo.body)
             .when_some(self.settings.markdown_line_height.ratio(), |el, ratio| {
                 el.line_height(relative(ratio))

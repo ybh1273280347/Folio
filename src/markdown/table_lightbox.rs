@@ -121,6 +121,7 @@ impl Render for TableLightbox {
             .markdown_extensions(self.extensions.clone())
             .style(md_style)
             .font_family(font_family)
+            .text_embolden(crate::model::stroke_strength(self.settings.markdown_font_weight))
             .text_size(body_size);
 
         let card = div()

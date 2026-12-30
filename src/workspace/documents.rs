@@ -669,6 +669,7 @@ impl Documents {
             || previous.markdown_line_height != settings.markdown_line_height
             || previous.editor_font != settings.editor_font || previous.editor_font_size != settings.editor_font_size
             || previous.markdown_font != settings.markdown_font || previous.markdown_font_size != settings.markdown_font_size
+            || previous.markdown_font_weight != settings.markdown_font_weight
             || previous.interface_font != settings.interface_font
             || previous.inline_code_font != settings.inline_code_font || previous.block_code_font != settings.block_code_font
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
