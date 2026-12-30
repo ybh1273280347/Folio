@@ -38,8 +38,8 @@ impl Failure {
 pub enum Request {
     List(List),
     Query(Query),
-    PreviewFiles(Draft<FileEdit>),
-    PreviewDefinition(Draft<DefinitionEdit>),
+    PreviewFiles(Draft<Edits<FileEdit>>),
+    PreviewDefinition(Draft<Edits<DefinitionEdit>>),
     Commit(ProposalId),
     Discard(ProposalId),
 }
@@ -55,6 +55,24 @@ pub struct ProposalId {
 pub struct Draft<T> {
     pub proposal_id: Uuid,
     pub edit: T,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Edits<T> {
+    Batch { items: Vec<T> },
+    Single(T),
+}
+
+impl<T> Edits<T> {
+    pub fn into_edit(self, wrap: fn(T) -> Edit) -> ToolResult<Edit> {
+        match self {
+            Self::Single(item) => Ok(wrap(item)),
+            Self::Batch { items } if (1..=20).contains(&items.len()) =>
+                Ok(Edit::Batch(items.into_iter().map(wrap).collect())),
+            Self::Batch { .. } => Err(Failure::new("invalid_request", "Expected 1–20 items")),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -142,6 +160,7 @@ pub enum Color {
 const COLORS: [&str; 6] = ["gray", "blue", "green", "orange", "red", "purple"];
 
 pub enum Edit {
+    Batch(Vec<Edit>),
     Files(FileEdit),
     Definition(DefinitionEdit),
 }
@@ -153,6 +172,7 @@ pub struct Proposal {
 
 #[derive(PartialEq, Eq)]
 enum Plan {
+    Batch { changes: Vec<Plan>, results: Vec<Value> },
     Files {
         files: Vec<FileChange>,
         colors: Vec<PlannedColor>,
@@ -222,6 +242,7 @@ enum Identity {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TagConfirmation {
+    Batch { changes: Vec<TagConfirmation> },
     Files {
         files: Vec<FileTagDelta>,
         created_tags: Vec<String>,
@@ -264,8 +285,8 @@ impl TagConfirmation {
     pub(crate) fn undo<State>(
         &self,
         state: &mut State,
-        snapshot: impl Fn(&State) -> &Snapshot,
-        mut apply: impl FnMut(&mut State, Change<'_>),
+        snapshot: impl Fn(&State) -> &Snapshot + Copy,
+        mut apply: impl FnMut(&mut State, Change<'_>) + Copy,
     ) {
         let tag_id = |state: &State, name: &str| {
             let key = name_key(name);
@@ -276,6 +297,11 @@ impl TagConfirmation {
                 .map(|tag| tag.id.clone())
         };
         match self {
+            Self::Batch { changes } => {
+                for change in changes.iter().rev() {
+                    change.undo(state, snapshot, apply);
+                }
+            }
             Self::Files { files, created_tags, color_changes, .. } => {
                 let mut remove_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 let mut add_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -329,9 +355,47 @@ impl TagConfirmation {
 }
 
 impl Proposal {
+    pub fn confirmation(&self) -> Option<TagConfirmation> {
+        self.plan.confirmation()
+    }
+
+    pub(crate) fn delete_prompt(&self) -> Option<Value> {
+        self.plan.delete_prompt()
+    }
+
+    pub fn yaml_tag_paths(&self) -> Vec<String> {
+        self.plan.yaml_tag_paths()
+    }
+
+    pub(crate) fn unchanged_result(self) -> Value {
+        match self.plan {
+            Plan::Batch { results, .. } => batch_reply(results),
+            _ => json!({"status":"ok", "updated":0}),
+        }
+    }
+}
+
+fn batch_reply(results: Vec<Value>) -> Value {
+    let failed = results.iter().filter(|r| r["status"] == "error").count();
+    let status = if failed == 0 { "ok" } else if failed == results.len() { "error" } else { "partial" };
+    json!({"status":status, "failed":failed, "results":results})
+}
+
+impl Plan {
+    fn creates_tags(&self) -> bool {
+        match self {
+            Plan::Batch { changes, .. } => changes.iter().any(Plan::creates_tags),
+            Plan::Files { files, .. } => files.iter().any(|file|
+                file.add.iter().any(|tag| matches!(tag, AddedLabel::New(_)))),
+            Plan::Definition { .. } => false,
+        }
+    }
+
     /// Only membership and name changes affect the files' YAML tags.
     pub fn yaml_tag_paths(&self) -> Vec<String> {
-        match &self.plan {
+        match self {
+            Plan::Batch { changes, .. } => changes.iter().flat_map(Plan::yaml_tag_paths)
+                .collect::<BTreeSet<_>>().into_iter().collect(),
             Plan::Files { files, .. } => files
                 .iter()
                 .filter(|file| file.changed())
@@ -348,11 +412,19 @@ impl Proposal {
     /// Global deletion also removes associations outside the live tree, so it
     /// uses the same explicit confirmation as the sidebar instead of an undo receipt.
     pub(crate) fn delete_prompt(&self) -> Option<Value> {
+        if let Plan::Batch { changes, .. } = self {
+            let messages: Vec<_> = changes.iter().filter_map(Plan::delete_prompt)
+                .map(|prompt| prompt["message"].as_str().unwrap().to_owned()).collect();
+            return (!messages.is_empty()).then(|| json!({
+                "title": crate::i18n::tags::DIALOG_DELETE_TAG_CONFIRM.get(),
+                "message": messages.join("\n\n"),
+            }));
+        }
         let Plan::Definition {
             tag,
             change: DefinitionChange::Delete,
             members,
-        } = &self.plan
+        } = self
         else {
             return None;
         };
@@ -363,7 +435,15 @@ impl Proposal {
     }
 
     pub fn confirmation(&self) -> Option<TagConfirmation> {
-        match &self.plan {
+        match self {
+            Plan::Batch { changes, .. } => {
+                let mut changes: Vec<_> = changes.iter().filter_map(Plan::confirmation).collect();
+                match changes.len() {
+                    0 => None,
+                    1 => changes.pop(),
+                    _ => Some(TagConfirmation::Batch { changes }),
+                }
+            }
             Plan::Files { files, colors } => {
                 let mut label_colors: BTreeMap<_, _> = files
                     .iter()
@@ -647,9 +727,7 @@ impl Store {
         visible: &[ProjectFile],
         proposal: Proposal,
     ) -> ToolResult<(Snapshot, Value)> {
-        let create = matches!(&proposal.plan, Plan::Files { files, .. } if files.iter().any(|file| {
-            file.add.iter().any(|tag| matches!(tag, AddedLabel::New(_)))
-        }));
+        let create = proposal.plan.creates_tags();
         let mut out = None;
         let ran = self
             .with_db(create, |db| {
@@ -694,7 +772,76 @@ impl Store {
         edit: &Edit,
     ) -> ToolResult<Plan> {
         let data = read_snapshot(db)?;
+        let Edit::Batch(edits) = edit else {
+            return self.plan_one(db, visible, edit, &data);
+        };
+        // Every item refers to the same pre-edit snapshot. Do not let later
+        // operations implicitly depend on an unconfirmed rename or membership.
+        let mut changes = Vec::new();
+        let mut results = Vec::new();
+        let mut paths = BTreeSet::new();
+        let mut definitions = BTreeSet::new();
+        let mut files = Vec::new();
+        let mut colors = BTreeMap::<String, PlannedColor>::new();
+        let mut names = BTreeMap::<String, String>::new();
+        for item in edits {
+            let plan = match self.plan_one(db, visible, item, &data) {
+                Ok(plan) => plan,
+                Err(error) if error.code == "tag_store_error" => return Err(error),
+                Err(error) => { results.push(error.result()); continue; }
+            };
+            match plan {
+                Plan::Files { files: group, colors: requested } => {
+                    if group.iter().any(|file| paths.contains(&file.path))
+                        || requested.iter().any(|c| colors.get(&name_key(c.label.name())).is_some_and(|old| old.color != c.color))
+                        || group.iter().flat_map(|f| &f.add).any(|label| {
+                            names.get(&name_key(label.name())).is_some_and(|old| old != label.name())
+                        })
+                    {
+                        results.push(Failure::new("batch_conflict", "Use disjoint files and consistent tag names and colors.").result());
+                        continue;
+                    }
+                    paths.extend(group.iter().map(|f| f.path.clone()));
+                    for label in group.iter().flat_map(|f| &f.add) {
+                        names.insert(name_key(label.name()), label.name().to_owned());
+                    }
+                    let updated = group.iter().filter(|file| file.changed()).count();
+                    results.push(json!({"status":"ok", "updated":updated, "color_changes":requested.len()}));
+                    files.extend(group);
+                    for color in requested {
+                        colors.insert(name_key(color.label.name()), color);
+                    }
+                }
+                Plan::Definition { ref tag, ref change, ref members } => {
+                    let key = name_key(&tag.name);
+                    let target = match change {
+                        DefinitionChange::Name(name) => name_key(name),
+                        _ => key.clone(),
+                    };
+                    if definitions.contains(&key) || definitions.contains(&target) {
+                        results.push(Failure::new("batch_conflict", "Each tag and rename target must be unique.").result());
+                        continue;
+                    }
+                    definitions.extend([key, target]);
+                    let deleted = matches!(change, DefinitionChange::Delete);
+                    let changed = deleted || plan.confirmation().is_some();
+                    let mut result = json!({"status":"ok", "definition_changed":changed, "updated":if changed { members.len() } else { 0 }});
+                    if deleted { result["deleted_tag"] = json!(tag.name); }
+                    results.push(result);
+                    if changed { changes.push(plan); }
+                }
+                Plan::Batch { .. } => unreachable!(),
+            }
+        }
+        if !files.is_empty() {
+            changes.push(Plan::Files { files, colors: colors.into_values().collect() });
+        }
+        Ok(Plan::Batch { changes, results })
+    }
+
+    fn plan_one(&self, db: Option<&Connection>, visible: &[ProjectFile], edit: &Edit, data: &Snapshot) -> ToolResult<Plan> {
         match edit {
+            Edit::Batch(_) => unreachable!(),
             Edit::Files(edit) => {
                 if (edit.add.is_empty() && edit.remove.is_empty())
                     || edit.add.len() > 20
@@ -882,6 +1029,12 @@ impl Store {
 
     fn apply_agent_edit(&self, db: &Connection, plan: &Plan) -> Result<Value> {
         match plan {
+            Plan::Batch { changes, results } => {
+                for change in changes {
+                    self.apply_agent_edit(db, change)?;
+                }
+                Ok(batch_reply(results.clone()))
+            }
             Plan::Files { files, colors } => {
                 let mut create: BTreeMap<&str, Vec<String>> = BTreeMap::new();
                 let mut add: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -1133,6 +1286,54 @@ fn stale() -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_groups_share_new_labels_and_undo_only_committed_changes() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("a.md"), "a").unwrap();
+        fs::write(root.path().join("b.md"), "b").unwrap();
+        let store = Store::project(root.path());
+        let inventory = list_files(root.path()).unwrap();
+        let edits: Edits<FileEdit> = serde_json::from_value(json!({"items":[
+            {"paths":["a.md"],"add":["shared","one"],"create_missing":true},
+            {"paths":["missing.md"],"add":["unused"],"create_missing":true},
+            {"paths":["b.md"],"add":["shared","two"],"create_missing":true}
+        ]})).unwrap();
+        let proposal = store.agent_preview(&inventory, edits.into_edit(Edit::Files).unwrap()).unwrap();
+        let receipt = proposal.confirmation().unwrap();
+        let (mut snapshot, result) = store.agent_commit(&inventory, proposal).unwrap();
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["results"][1]["error"]["code"], "file_not_found");
+        assert_eq!(snapshot.tags.len(), 3);
+        assert_eq!(tags_for(&snapshot, "a.md").len(), 2);
+        assert_eq!(tags_for(&snapshot, "b.md").len(), 2);
+        receipt.undo(&mut snapshot, |s| s, |s, change| *s = store.change(change).unwrap());
+        assert!(snapshot.tags.is_empty());
+    }
+
+    #[test]
+    fn batch_definitions_prompt_for_deletes_and_reverse_only_undoable_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::project(root.path());
+        store.change(Change::Create { name: "one", paths: &[], color: 0 }).unwrap();
+        store.change(Change::Create { name: "two", paths: &[], color: 0 }).unwrap();
+        store.change(Change::Create { name: "three", paths: &[], color: 0 }).unwrap();
+        let edits: Edits<DefinitionEdit> = serde_json::from_value(json!({"items":[
+            {"operation":"rename","tag":"one","new_name":"renamed"},
+            {"operation":"set_color","tag":"two","color":"red"},
+            {"operation":"delete","tag":"three"}
+        ]})).unwrap();
+        let proposal = store.agent_preview(&[], edits.into_edit(Edit::Definition).unwrap()).unwrap();
+        assert!(proposal.delete_prompt().unwrap()["message"].as_str().unwrap().contains("three"));
+        let receipt = proposal.confirmation().unwrap();
+        let (mut snapshot, result) = store.agent_commit(&[], proposal).unwrap();
+        assert_eq!(result["results"][2]["deleted_tag"], "three");
+        assert_eq!(tag_named(&snapshot, "two").unwrap().color, Color::Red as u8);
+        receipt.undo(&mut snapshot, |s| s, |s, change| *s = store.change(change).unwrap());
+        assert!(tag_named(&snapshot, "one").is_ok());
+        assert_eq!(tag_named(&snapshot, "two").unwrap().color, 0);
+        assert!(tag_named(&snapshot, "three").is_err());
+    }
 
     #[test]
     fn undo_removes_unused_created_labels_and_preserves_shared_labels() {

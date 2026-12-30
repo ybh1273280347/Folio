@@ -30,7 +30,7 @@ impl TagApproval {
     pub(super) fn from_result(details: &Value) -> Option<Self> {
         let preview = serde_json::from_value(details.get("tagApproval")?.clone()).ok()?;
         let state = match details["status"].as_str()? {
-            "ok" => ApprovalState::Applied,
+            "ok" | "partial" => ApprovalState::Applied,
             "declined" => ApprovalState::Declined,
             "cancelled" => ApprovalState::Cancelled,
             "error"
@@ -582,6 +582,9 @@ fn review_summary(preview: &TagConfirmation, state: ApprovalState) -> String {
     let applied = state == ApprovalState::Applied;
     let undone = state == ApprovalState::Undone;
     match preview {
+        TagConfirmation::Batch { changes } if undone => crate::i18n::ai::batch_undone_changes(changes.len()),
+        TagConfirmation::Batch { changes } if applied => crate::i18n::ai::batch_completed_changes(changes.len()),
+        TagConfirmation::Batch { changes } => changes.iter().map(|item| review_summary(item, state)).collect::<Vec<_>>().join(" · "),
         TagConfirmation::Files {
             files,
             color_changes,
@@ -699,6 +702,9 @@ fn tag_preview(
         .gap(SPACING.inline_tight)
         .pt(SPACING.inline_tight);
     match preview {
+        TagConfirmation::Batch { changes } => body.children(changes.iter().enumerate().map(|(i, change)| {
+            tag_preview(change, palette, typo, window, cx).id(("tag-change", i))
+        })),
         TagConfirmation::Files {
             files,
             created_tags,

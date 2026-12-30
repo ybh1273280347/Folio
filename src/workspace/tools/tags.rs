@@ -67,8 +67,8 @@ impl Workspace {
                 self.run_tag_query(request, cx, move || store.agent_query(&inventory, params));
                 return Ok(None);
             }
-            Request::PreviewFiles(draft) => (draft.proposal_id, Edit::Files(draft.edit)),
-            Request::PreviewDefinition(draft) => (draft.proposal_id, Edit::Definition(draft.edit)),
+            Request::PreviewFiles(draft) => (draft.proposal_id, draft.edit.into_edit(Edit::Files)?),
+            Request::PreviewDefinition(draft) => (draft.proposal_id, draft.edit.into_edit(Edit::Definition)?),
             Request::Commit(id) => {
                 let pending = self
                     .tool_requests.tag_proposals
@@ -87,10 +87,11 @@ impl Workspace {
         let mut result = json!({ "status": "ok" });
         if let Some(prompt) = proposal.delete_prompt() {
             result["delete_prompt"] = prompt;
-        } else if let Some(confirmation) = proposal.confirmation() {
+        }
+        if let Some(confirmation) = proposal.confirmation() {
             result["confirmation"] = json!(confirmation);
-        } else {
-            return Ok(Some(json!({ "status": "ok", "updated": 0 })));
+        } else if result.get("delete_prompt").is_none() {
+            return Ok(Some(proposal.unchanged_result()));
         }
         self.tool_requests.tag_proposals.insert(
             owner(id),
