@@ -247,6 +247,7 @@ test('bundled Pi SDK preserves TS user extensions, codemode execution, and share
 
   let turn = 0;
   let toolReply = '';
+  let offeredTools;
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -254,6 +255,7 @@ test('bundled Pi SDK preserves TS user extensions, codemode execution, and share
     turn += 1;
     res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
     if (turn === 1) {
+      offeredTools = body.tools.map(tool => tool.function.name);
       const call = { index: 0, id: 'cm-1', type: 'function', function: { name: 'codemode', arguments: JSON.stringify({ code: 'return 6 * 7;' }) } };
       res.write(`data: ${JSON.stringify({ id: 't1', choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: null }] })}\n\n`);
       res.end('data: {"id":"t1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
@@ -287,7 +289,6 @@ test('bundled Pi SDK preserves TS user extensions, codemode execution, and share
   fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({
     defaultProvider: 'magpie',
     defaultModel: 'm1',
-    defaultTools: ['read', 'bash', 'edit', 'write', 'codemode'],
   }));
 
   const host = await startHost({ baseUrl, agentDir, userData, cwd });
@@ -299,6 +300,9 @@ test('bundled Pi SDK preserves TS user extensions, codemode execution, and share
     assert.ok(cmds.data.commands.some(c => c.name === 'folio_bundle_probe' && c.source === 'extension'));
     const run = await host.send({ type: 'prompt', sessionId: created.data.sessionId, message: 'compute 6*7 with codemode' });
     assert.equal(run.success, true);
+    assert.ok(offeredTools.includes('codemode'));
+    assert.ok(offeredTools.includes('read'));
+    assert.ok(offeredTools.includes('folio_pdf_read'));
     assert.match(toolReply, /42/);
   } finally {
     await host.close();
