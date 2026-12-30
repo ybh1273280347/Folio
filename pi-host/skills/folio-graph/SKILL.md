@@ -10,6 +10,8 @@ disable-model-invocation: false
 
 ## 何时使用哪个工具
 
+多个中心的邻域或多组路径分别合并到一次同类调用。邻域示例 `{"items":[{"path":"A.md"},{"path":"B.md","depth":2}]}`，路径示例 `{"items":[{"from_path":"A.md","to_path":"B.md"},{"from_path":"B.md","to_path":"C.md","directed":true}]}`。按顺序核对 `results`。
+
 1. **查看全局结构与知识库体检 → `folio_graph_overview`**
    - 一次性获取当前空间的统计摘要（Markdown、Canvas、悬空双链、孤立笔记、连线数），以及按连接度排序的 `hubs`（核心枢纽）、`orphans`（零连接孤立笔记）和 `unresolved`（被引用但尚未创建的悬空路径及 `referenced_by` 来源列表）。
    - 适合回答：“帮我看看笔记库整体结构 / 有哪些孤立笔记 / 哪些概念经常被提到但还没写”。

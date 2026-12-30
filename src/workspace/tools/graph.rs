@@ -40,8 +40,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Value, Failure>>, Failure> {
         self.tool_project(request).map_err(graph_project_failure)?;
-        let query: GraphQuery = serde_json::from_value(request.arguments.clone())
-            .map_err(|error| Failure::new("invalid_request", error.to_string()))?;
+        let op = &request.arguments["operation"];
+        let batch = super::batch_items(&request.arguments["params"])
+            .map_err(|message| Failure::new("invalid_request", message))?;
+        let queries: Vec<GraphQuery> = match batch {
+            Some(items) if matches!(op.as_str(), Some("neighbors" | "path")) => items.iter()
+                .map(|params| serde_json::from_value(serde_json::json!({"operation":op,"params":params}))).collect(),
+            Some(_) => return Err(Failure::new("invalid_request", "Expected neighbors or path")),
+            None => serde_json::from_value(request.arguments.clone()).map(|query| vec![query]),
+        }.map_err(|error| Failure::new("invalid_request", error.to_string()))?;
+        let batch = batch.is_some();
         self.ensure_project_canvas_links(cx).map_err(|error| Failure::new("graph_index_failed", error))?;
         let db_path = self.metadata_db_path();
         let files = self.tree.files().to_vec();
@@ -49,7 +57,15 @@ impl Workspace {
         Ok(cx.background_spawn(async move {
             let snapshot = project_graph(db_path.as_deref(), &files, &tags, &[])
                 .map_err(|error| Failure::new("graph_index_failed", error))?;
-            query.execute(&snapshot)
+            let mut graphs = [None, None];
+            let mut remaining = 192 * 1024;
+            let mut results = Vec::with_capacity(queries.len());
+            for query in queries {
+                let result = query.execute(&snapshot, &mut graphs);
+                if !batch { return result; }
+                results.push(super::bounded_read(result.unwrap_or_else(Failure::result), &mut remaining));
+            }
+            Ok(super::batch_result(results))
         }))
     }
 }

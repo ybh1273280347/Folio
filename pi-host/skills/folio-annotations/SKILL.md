@@ -7,6 +7,8 @@ description: 查看、添加、修改或删除 Folio 项目中 Markdown 或 PDF 
 
 使用 `folio_annotations_list` 查看已有批注，使用 `folio_annotation_create` 添加批注。参数以工具定义为准，通过工具维护批注记录与 Markdown 正文高亮。
 
+多个文件的批注一次查询，例如 `{"items":[{"path":"note.md"},{"path":"paper.pdf"}]}`。按 `results` 顺序对应文件，批注 ID 只在所属文件中使用，写入仍按文件分组。
+
 - 先阅读目标内容，再选择有价值的少量位置写具体评论：解释难点、指出推理缺口、联系上下文或提出明确修订建议。
 - 同一文件的多条批注一次提交，先收集好再调用 `folio_annotation_create`，不要逐条调用。示例 `{"path":"paper.pdf","items":[{"page":1,"quote":"原文甲","comment":"评论甲"},{"page":3,"quote":"原文乙","comment":"评论乙"}]}`。Markdown 每项省略 `page`。
 - 按输入顺序核对 `results`。遇到 `partial` 时成功项已保存，只重新定位失败项。单项 `created:false` 表示相同批注已存在。

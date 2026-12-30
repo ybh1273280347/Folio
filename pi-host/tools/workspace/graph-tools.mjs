@@ -1,6 +1,7 @@
 /** Read-only knowledge graph query tools backed by Folio's Markdown & Canvas link index. */
 import { Type } from '@sinclair/typebox';
 import { toolResult } from '../tool-result.mjs';
+import { batchTool } from '../batch.mjs';
 
 const relPath = Type.String({
   minLength: 1,
@@ -13,7 +14,7 @@ export function graphTools(request) {
     toolResult(await request(operation, params, signal));
 
   return [
-    {
+    batchTool({
       name: 'folio_graph_neighbors',
       label: '查询图谱邻域与出入链',
       description: '基于当前项目知识图谱索引，一次性查询指定文件（Markdown 或 Canvas）的入链（谁引用了它，含行号或画布节点 ID）、出链（它引用了谁，含待建悬空双链）以及可选的 2 跳关联节点和标签。排查引用上下文或做双链梳理时优先用此工具，比逐个读文件更快且不遗漏 Canvas 锚点。',
@@ -23,7 +24,7 @@ export function graphTools(request) {
         include_attachments: Type.Optional(Type.Boolean({ description: '是否包含图片/PDF 等附件节点，默认 false。' })),
       }),
       execute: call('neighbors'),
-    },
+    }),
     {
       name: 'folio_graph_overview',
       label: '查看知识图谱全局概览',
@@ -34,7 +35,7 @@ export function graphTools(request) {
       }),
       execute: call('overview'),
     },
-    {
+    batchTool({
       name: 'folio_graph_path',
       label: '查找知识图谱关联路径',
       description: '在知识图谱中查找两篇笔记或画布之间的最短引用路径及每一步的链接元信息（方向、边类型、行号或画布节点 ID）。用于梳理两个概念之间的脉络联系。',
@@ -45,6 +46,6 @@ export function graphTools(request) {
         include_attachments: Type.Optional(Type.Boolean({ description: '是否允许经由附件节点中转，默认 false。' })),
       }),
       execute: call('path'),
-    },
+    }),
   ];
 }

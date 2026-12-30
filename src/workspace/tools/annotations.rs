@@ -40,22 +40,45 @@ impl Workspace {
         }
     }
 
-    fn annotation_path(&self, request: &WorkspaceToolRequest, path: &str) -> Result<PathBuf, Failure> {
-        let root = self.tool_project(request).map_err(|error| match error {
+    fn annotation_root(&self, request: &WorkspaceToolRequest) -> Result<PathBuf, Failure> {
+        self.tool_project(request).map(|project| project.root).map_err(|error| match error {
             ToolProjectError::Unavailable(error) => Failure::from(error),
             ToolProjectError::DirectoryRequired | ToolProjectError::Switched => {
                 Failure::new("project_not_active", crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get())
             }
-        })?.root;
-        annotations::resolve_path(&root, path)
+        })
     }
 
     fn start_annotation(&mut self, request: &WorkspaceToolRequest, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Failure> {
+        let root = self.annotation_root(request)?;
+        if request.arguments["operation"] == "list"
+            && let Some(items) = super::batch_items(&request.arguments["params"])
+                .map_err(|message| Failure::new("invalid_request", message))?
+        {
+            let paths = items.iter().map(|item| serde_json::from_value::<String>(item["path"].clone()))
+                .collect::<Result<Vec<_>, _>>().map_err(|e| Failure::new("invalid_request", e.to_string()))?;
+            let task = cx.background_executor().spawn(async move {
+                let mut remaining = 192 * 1024;
+                super::batch_result(annotations::list_many(&root, &paths)
+                    .map(|result| super::bounded_read(result, &mut remaining)).collect())
+            });
+            self.tool_requests.annotation_requests.insert(request.id.clone());
+            let request = request.clone();
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |app, cx| {
+                    if !app.tool_requests.annotation_requests.remove(&request.id) { return; }
+                    let result = app.annotation_root(&request).map(|_| result).unwrap_or_else(|error| error.0);
+                    app.ai.read(cx).respond_workspace_tool(&request, result);
+                });
+            }).detach();
+            return Ok(());
+        }
         let mut params: serde_json::Map<String, Value> = serde_json::from_value(request.arguments["params"].clone())
             .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
         let requested: String = serde_json::from_value(params.remove("path").unwrap_or_default())
             .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
-        let path = self.annotation_path(request, &requested)?;
+        let path = annotations::resolve_path(&root, &requested)?;
         if request.arguments["operation"] == "list" && params.is_empty() {
             self.ai.read(cx).respond_workspace_tool(request, annotations::list(&path)?);
             return Ok(());
@@ -133,7 +156,7 @@ impl Workspace {
     fn commit_annotation(&mut self, request: &WorkspaceToolRequest, requested: &str, path: &Path, snapshot: &Snapshot,
         prepared: Prepared, batch: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, Failure>
     {
-        if self.annotation_path(request, requested)? != path {
+        if annotations::resolve_path(&self.annotation_root(request)?, requested)? != path {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_PATH_CHANGED.get()));
         }
         let markdown_target = match snapshot {
