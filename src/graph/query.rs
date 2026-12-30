@@ -36,11 +36,18 @@ impl Failure {
 pub(crate) struct GraphQuery(GraphToolOp);
 
 impl GraphQuery {
-    pub(crate) fn execute(self, snapshot: &GraphSnapshot) -> Result<Value, Failure> {
+    pub(crate) fn execute<'a>(self, snapshot: &'a GraphSnapshot, graphs: &mut [Option<QueryGraph<'a>>; 2]) -> Result<Value, Failure> {
+        // The attachment filter determines the adjacency lists, independent of depth and direction.
+        let attachments = match &self.0 {
+            GraphToolOp::Neighbors { params } => params.include_attachments,
+            GraphToolOp::Path { params } => params.include_attachments,
+            GraphToolOp::Overview { params } => params.include_attachments,
+        };
+        let graph = graphs[attachments as usize].get_or_insert_with(|| snapshot.query(attachments));
         match self.0 {
-            GraphToolOp::Neighbors { params } => execute_neighbors(snapshot, params),
-            GraphToolOp::Overview { params } => execute_overview(snapshot, params),
-            GraphToolOp::Path { params } => execute_path(snapshot, params),
+            GraphToolOp::Neighbors { params } => execute_neighbors(snapshot, graph, params),
+            GraphToolOp::Overview { params } => execute_overview(snapshot, graph, params),
+            GraphToolOp::Path { params } => execute_path(snapshot, graph, params),
         }
     }
 }
@@ -130,7 +137,7 @@ fn node_summary(snapshot: &GraphSnapshot, graph: &QueryGraph, idx: usize) -> Val
     })
 }
 
-fn execute_neighbors(snapshot: &GraphSnapshot, params: NeighborsParams) -> Result<Value, Failure> {
+fn execute_neighbors(snapshot: &GraphSnapshot, graph: &QueryGraph, params: NeighborsParams) -> Result<Value, Failure> {
     let norm = normalize_rel_path(params.path.trim_start_matches('/'));
     if norm.is_empty() {
         return Err(Failure::new("invalid_request", "path 不能为空。"));
@@ -141,7 +148,6 @@ fn execute_neighbors(snapshot: &GraphSnapshot, params: NeighborsParams) -> Resul
             format!("未在图谱索引中找到文件：{norm}"),
         ));
     };
-    let graph = snapshot.query(params.include_attachments);
     let neighbors = graph
         .neighbors(center_idx, params.depth)
         .map_err(|_| Failure::new("node_not_found", format!("当前筛选不包含该节点：{norm}")))?;
@@ -175,23 +181,22 @@ fn execute_neighbors(snapshot: &GraphSnapshot, params: NeighborsParams) -> Resul
         .into_iter()
         .map(|(i, mut via)| {
             via.sort_unstable();
-            let mut summary = node_summary(snapshot, &graph, i);
+            let mut summary = node_summary(snapshot, graph, i);
             summary["via"] = json!(via);
             summary
         })
         .collect();
     Ok(json!({
         "status": "ok",
-        "center": node_summary(snapshot, &graph, center_idx),
+        "center": node_summary(snapshot, graph, center_idx),
         "inbound": inbound,
         "outbound": outbound,
         "two_hop": two_hop
     }))
 }
 
-fn execute_overview(snapshot: &GraphSnapshot, params: OverviewParams) -> Result<Value, Failure> {
+fn execute_overview(snapshot: &GraphSnapshot, graph: &QueryGraph, params: OverviewParams) -> Result<Value, Failure> {
     let limit = params.limit.clamp(1, 100);
-    let graph = snapshot.query(params.include_attachments);
     let mut overview = graph.overview();
     overview
         .hubs
@@ -206,7 +211,7 @@ fn execute_overview(snapshot: &GraphSnapshot, params: OverviewParams) -> Result<
         indices
             .iter()
             .take(limit)
-            .map(|&i| node_summary(snapshot, &graph, i))
+            .map(|&i| node_summary(snapshot, graph, i))
             .collect::<Vec<_>>()
     };
     let hubs = summaries(&overview.hubs);
@@ -242,7 +247,7 @@ fn execute_overview(snapshot: &GraphSnapshot, params: OverviewParams) -> Result<
     }))
 }
 
-fn execute_path(snapshot: &GraphSnapshot, params: PathParams) -> Result<Value, Failure> {
+fn execute_path(snapshot: &GraphSnapshot, graph: &QueryGraph, params: PathParams) -> Result<Value, Failure> {
     let from_norm = normalize_rel_path(params.from_path.trim_start_matches('/'));
     let to_norm = normalize_rel_path(params.to_path.trim_start_matches('/'));
     if from_norm.is_empty() || to_norm.is_empty() {
@@ -263,7 +268,6 @@ fn execute_path(snapshot: &GraphSnapshot, params: PathParams) -> Result<Value, F
             format!("未在图谱索引中找到终点文件：{to_norm}"),
         ));
     };
-    let graph = snapshot.query(params.include_attachments);
     let Some(chain) = graph
         .path(start, goal, params.directed)
         .map_err(|_| Failure::new("node_not_found", "当前筛选不包含起点或终点。"))?
@@ -277,11 +281,11 @@ fn execute_path(snapshot: &GraphSnapshot, params: PathParams) -> Result<Value, F
         }));
     };
     let mut nodes_out = Vec::with_capacity(chain.len() + 1);
-    nodes_out.push(node_summary(snapshot, &graph, start));
+    nodes_out.push(node_summary(snapshot, graph, start));
     let mut steps = Vec::with_capacity(chain.len());
     for step in chain {
         let (u, v, edge) = (step.from, step.to, step.edge);
-        nodes_out.push(node_summary(snapshot, &graph, v));
+        nodes_out.push(node_summary(snapshot, graph, v));
         let dir = if u == edge.source {
             "outbound"
         } else {

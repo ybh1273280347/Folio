@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Type } from '@sinclair/typebox';
 import { toolResult } from '../tool-result.mjs';
 import { cancelled } from './bridge.mjs';
+import { batchTool } from '../batch.mjs';
 
 const text = Type.String({ minLength: 1 });
 const paths = Type.Array(text, { minItems: 1, maxItems: 100,
@@ -25,10 +26,10 @@ export function tagTools(request, confirm) {
       if (preview.status === 'ok' && preview.delete_prompt) {
         const { title, message } = preview.delete_prompt;
         if (!await confirm(title, message, { signal })) return toolResult(cancelled());
-        return toolResult(await request('commit', { proposal_id }, signal));
       }
-      if (preview.status !== 'ok' || !preview.confirmation) return toolResult(preview);
+      if (preview.status !== 'ok' || (!preview.confirmation && !preview.delete_prompt)) return toolResult(preview);
       const result = await request('commit', { proposal_id }, signal);
+      if (!preview.confirmation) return toolResult(result);
       // Folio restores the receipt from Pi history. The model receives only the result.
       return toolResult(result, { ...result, tagApproval: preview.confirmation });
     } finally {
@@ -48,20 +49,20 @@ export function tagTools(request, confirm) {
         under_directory: Type.Optional(directory),
         name_contains: Type.Optional(Type.String({ minLength: 1, description: '仅匹配文件名，不匹配目录名或完整路径。' })),
         extension: Type.Optional(text), ...page }), execute: read('query') },
-    { name: 'folio_file_tags_update', label: '编辑 Folio 文件标签',
-      description: '在 paths 和 under_directory 中二选一。paths 指定具体文件，under_directory 递归处理目录内所有受支持的文件。可在同一次调用里用 tag_colors 为 add 中的标签指定颜色。给新标签指定颜色时启用 create_missing。已有标签的颜色在当前空间全局生效。',
+    batchTool({ name: 'folio_file_tags_update', label: '编辑 Folio 文件标签',
+      description: '在 paths 和 under_directory 中二选一。paths 指定具体文件，under_directory 递归处理目录内所有受支持的文件。不同增删规则分组放入 items，文件范围不可重叠。可用 tag_colors 为 add 中的标签指定颜色，同一标签的颜色应一致。给新标签指定颜色时启用 create_missing。已有标签的颜色在当前空间全局生效。',
       parameters: schema({ paths: Type.Optional(paths), under_directory: Type.Optional(directory),
         add: Type.Optional(labels), remove: Type.Optional(labels),
         tag_colors: Type.Optional(Type.Array(schema({ tag: text, color }), {
           minItems: 1, maxItems: 20, description: '为 add 中的标签指定颜色，例如 [{ tag: "重点", color: "red" }]。',
         })),
-        create_missing: Type.Optional(Type.Boolean()) }), execute: write('preview_files') },
-    { name: 'folio_tags_manage', label: '管理 Folio 标签',
-      description: '在当前项目或默认空间全局管理标签。rename 传 new_name，set_color 传 color。delete 只传 tag，用户确认后删除标签及其全部关联。更改少数文件的标签请调用 folio_file_tags_update。',
+        create_missing: Type.Optional(Type.Boolean()) }), execute: write('preview_files') }),
+    batchTool({ name: 'folio_tags_manage', label: '管理 Folio 标签',
+      description: '在当前项目或默认空间全局管理标签。同一批使用操作前的标签名，每个标签及改名目标仅出现一次。rename 传 new_name，set_color 传 color。delete 只传 tag，统一确认后删除标签及其全部关联。更改少数文件的标签请调用 folio_file_tags_update。',
       parameters: schema({
         operation: Type.Union([Type.Literal('rename'), Type.Literal('set_color'), Type.Literal('delete')]), tag: text,
         new_name: Type.Optional(text),
         color: Type.Optional(color),
-      }), execute: write('preview_definition') },
+      }), execute: write('preview_definition') }),
   ];
 }

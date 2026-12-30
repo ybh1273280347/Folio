@@ -333,6 +333,31 @@ pub fn delete_pdf_note(items: &mut Vec<AnnotationItem>, id: u64) -> Result<(), F
 
 pub fn list(path: &Path) -> Result<Value, Failure> {
     let items = try_load_annotations(path)?;
+    Ok(list_json(path, items.iter()))
+}
+
+fn list_json<'a>(path: &Path, items: impl Iterator<Item = &'a AnnotationItem>) -> Value {
     let pdf = files::is_pdf(path);
-    Ok(json!({"status":"ok", "annotations":items.iter().filter(|item| !pdf || !item.comment.is_empty()).map(|a| item_json(a, path)).collect::<Vec<_>>()}))
+    json!({"status":"ok", "annotations":items.filter(|item| !pdf || !item.comment.is_empty()).map(|a| item_json(a, path)).collect::<Vec<_>>()})
+}
+
+pub fn list_many(root: &Path, paths: &[String]) -> impl Iterator<Item = Value> {
+    let mut stores = std::collections::HashMap::new();
+    paths.iter().map(move |requested| {
+        let path = match resolve_path(root, requested) {
+            Ok(path) => path,
+            Err(error) => return error.0,
+        };
+        let store = annotations_store_path(&path);
+        let records = stores.entry(store.clone()).or_insert_with(||
+            crate::storage::read_json::<Vec<AnnotationItem>>(&store).map_err(Failure::from));
+        let items = match records {
+            Ok(items) => items,
+            Err(error) => return error.0.clone(),
+        };
+        let name = path.file_name().unwrap().to_string_lossy();
+        let mut result = list_json(&path, items.iter().filter(|item| item.file == name));
+        result["path"] = json!(requested);
+        result
+    })
 }

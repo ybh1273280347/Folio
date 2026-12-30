@@ -1,6 +1,7 @@
 /** Local knowledge-base search and index management bridged to Folio Workspace. */
 import { Type } from '@sinclair/typebox';
 import { toolResult } from '../tool-result.mjs';
+import { batchTool } from '../batch.mjs';
 
 const text = Type.String({ minLength: 1 });
 const schema = fields => Type.Object(fields, { additionalProperties: false });
@@ -58,21 +59,22 @@ export function ragTools(request) {
       }),
       execute: run('reindex'),
     },
-    {
+    batchTool({
       name: 'folio_pdf_read',
       label: '按页读取 PDF Markdown 文本',
       description:
-        '按页读取项目内 PDF 的 Markdown 文本（单次最多 20 页，默认向后读 5 页）。'
+        '按页读取项目内 PDF 的 Markdown 文本（每项最多 20 页，默认向后读 5 页，整批最多 60 页）。同一文件的离散页合并到 pages。'
         + '若该 PDF 已通过知识库精确解析，优先返回缓存的 PaddleOCR Markdown 及 markdownCache 路径；'
         + '否则用本地 pdf-inspector 快速提取。读取 PDF 文字/公式/表格时应优先使用本工具复用已解析缓存，'
         + '避免重复调用外部 OCR；同时仍可自由使用其他工具操作原 PDF。',
       parameters: schema({
         path: text,
+        pages: Type.Optional(Type.String({ minLength: 1, description: '从 1 开始，如 1,3-5,9。不可与 start_page、end_page 混用。' })),
         start_page: Type.Optional(Type.Integer({ minimum: 1 })),
         end_page: Type.Optional(Type.Integer({ minimum: 1 })),
       }),
       execute: run('read_pdf'),
-    },
+    }),
     {
       name: 'folio_ocr_parse',
       label: '用 PaddleOCR 精确解析文档',

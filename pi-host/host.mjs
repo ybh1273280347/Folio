@@ -407,6 +407,7 @@ async function createRecord(cwd, manager, replacement) {
   record.models = models;
   let configuredVersion = await configureModels(record, prefetchedModels);
   const { session } = await measureAsync('create_agent_session', () => createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
+    tools: ['+codemode'],
     resourceLoader: loader, customTools: [pythonTool(cwd),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] }));

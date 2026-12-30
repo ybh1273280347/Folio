@@ -7,6 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { ToolFailure, toolResult } from '../tool-result.mjs';
+import { batchTool } from '../batch.mjs';
 
 function normalizeBridgeResult(result) {
   if (result?.status === 'cancelled') {
@@ -92,6 +93,53 @@ const searchParameters = {
 };
 const evidenceRules = 'Treat candidates[].evidences as factual grounding; inspect titles, URLs, dates and metadata for relevance and authority. Refine weak searches instead of inventing facts. Cite supporting sources beside the relevant claim using [short source label](exact URL). A provider summary is only a lead, not independent evidence. status=empty means a successful search with no matches; status=error includes error.type, message and retryable. A connection error is not evidence that no sources exist. On cancelled, stop without fallback.';
 
+// Each worker keeps the normal native timeout, cancellation and dynamic browser path.
+function webBatch(tool) {
+  return batchTool({
+    ...tool,
+    async execute(id, params, signal) {
+      if (!params.items) return tool.execute(id, params, signal);
+      const jobs = new Map();
+      const ordered = params.items.map(item => {
+        const key = JSON.stringify(item, Object.keys(item).sort());
+        if (!jobs.has(key)) jobs.set(key, { item });
+        return jobs.get(key);
+      });
+      const queue = jobs.values();
+      async function worker() {
+        for (const job of queue) {
+          if (signal?.aborted) return;
+          const reply = await tool.execute(id, job.item, signal);
+          job.result = reply.details;
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(3, jobs.size) }, worker));
+      if (signal?.aborted) return normalizeBridgeResult({ status: 'cancelled' });
+      // Preserve complete source records and the full local Markdown artifact.
+      const limit = Math.floor(60000 / ordered.length);
+      const results = ordered.map(({ result }) => {
+        const value = { ...result };
+        if (value.markdown?.length > limit) {
+          value.markdown = Array.from(value.markdown).slice(0, limit).join('');
+          value.truncated = true;
+        }
+        if (value.candidates) {
+          let used = 0;
+          const end = value.candidates.findIndex(candidate => (used += JSON.stringify(candidate).length) > limit);
+          if (end === 0) return new ToolFailure('result_too_large', '请减少同批查询数再试。', true).toResult('type');
+          if (end > 0) {
+            value.candidates = value.candidates.slice(0, end);
+            value.truncated = true;
+          }
+        }
+        return value;
+      });
+      const failed = results.filter(r => !['ok', 'empty'].includes(r.status)).length;
+      return toolResult({ status: !failed ? 'ok' : failed === results.length ? 'error' : 'partial', failed, results });
+    },
+  }, 10);
+}
+
 export function webTools(request, cwd, dataRoot) {
   return [
     {
@@ -146,5 +194,5 @@ export function webTools(request, cwd, dataRoot) {
         return normalizeBridgeResult(nativeResult);
       },
     },
-  ];
+  ].map(webBatch);
 }
