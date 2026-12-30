@@ -227,17 +227,20 @@ pub fn item_json(item: &AnnotationItem, path: &Path) -> Value {
         "page": if files::is_pdf(path) { Some(item.page+1) } else { None }})
 }
 
-/// Remove only the inline highlight at the saved quote, keeping text and other marks.
-pub fn remove_markdown_highlight(
-    source: &str, item: &AnnotationItem, extensions: MarkdownExtensions,
+/// Resolve every saved quote against one model, keeping text and unrelated marks.
+pub fn remove_markdown_highlights(
+    source: &str, removed: &[AnnotationItem], extensions: MarkdownExtensions,
 ) -> Result<Option<String>, Failure> {
     let mut model = BlockEditorModel::from_markdown(source, extensions)
         .map_err(|e| Failure::new("parse_error", e.to_string()))?;
     // Deletion targets the saved ID. If its excerpt has disappeared, remove
     // only the sidecar record, never a different occurrence in the document.
-    let changed = model.clear_saved_highlight(&item.quote, item.occurrence)
-        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
-    Ok((changed == Some(true)).then(|| model.source()))
+    let mut changed = false;
+    for item in removed {
+        changed |= model.clear_saved_highlight(&item.quote, item.occurrence)
+            .map_err(|e| Failure::new("placement_error", format!("{e:?}")))? == Some(true);
+    }
+    Ok(changed.then(|| model.source()))
 }
 
 /// Runs on the UI thread: callers merge a fresh store and refresh all panes before the next request commits.
@@ -245,13 +248,11 @@ pub fn merge_placements(items: &mut Vec<AnnotationItem>, placements: Vec<Result<
     let pdf = files::is_pdf(path);
     let mut last_id = items.iter().map(|item| item.id).max().unwrap_or(0);
     let mut created = 0;
-    let mut failed = 0;
     let mut results = Vec::with_capacity(placements.len());
     for placement in placements {
         let mut item = match placement {
             Ok(item) => item,
             Err(error) => {
-                failed += 1;
                 results.push(error.0);
                 continue;
             }
@@ -259,7 +260,6 @@ pub fn merge_placements(items: &mut Vec<AnnotationItem>, placements: Vec<Result<
         match existing(items, &item, path) {
             Ok(Some(result)) => results.push(result),
             Err(error) => {
-                failed += 1;
                 results.push(error.0);
             }
             Ok(None) => {
@@ -278,9 +278,14 @@ pub fn merge_placements(items: &mut Vec<AnnotationItem>, placements: Vec<Result<
             }
         }
     }
-    if !batch { return (results.pop().unwrap(), created > 0); }
+    (mutation_reply(results, batch, "created", created), created > 0)
+}
+
+pub fn mutation_reply(mut results: Vec<Value>, batch: bool, action: &str, count: usize) -> Value {
+    if !batch { return results.pop().unwrap(); }
+    let failed = results.iter().filter(|result| result["status"] == "error").count();
     let status = if failed == 0 { "ok" } else if failed == results.len() { "error" } else { "partial" };
-    (json!({"status":status, "created":created, "failed":failed, "results":results}), created > 0)
+    json!({"status":status, (action):count, "failed":failed, "results":results})
 }
 
 fn existing(items: &[AnnotationItem], prepared: &AnnotationItem, path: &Path) -> Result<Option<Value>, Failure> {

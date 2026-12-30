@@ -1184,7 +1184,6 @@ impl Workspace {
         Ok(true)
     }
 
-    /// Commit deletion from the UI or AI using the current shared buffer and sidecar.
     pub(super) fn delete_document_annotation(
         &mut self,
         path: &Path,
@@ -1192,28 +1191,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
+        self.delete_document_annotations(path, &[id], window, cx)?.pop().unwrap()
+    }
+
+    /// Commit deletion from the UI or AI using the current shared buffer and sidecar.
+    pub(super) fn delete_document_annotations(
+        &mut self,
+        path: &Path,
+        ids: &[u64],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Result<(), Failure>>, Failure> {
         let mut items = annotations::try_load_annotations(path)?;
         let pdf = files::is_pdf(path);
-        let item = if pdf {
-            annotations::delete_pdf_note(&mut items, id)?;
-            None
-        } else {
+        let mut removed = Vec::new();
+        let results: Vec<_> = ids.iter().map(|&id| {
+            if pdf {
+                return annotations::delete_pdf_note(&mut items, id);
+            }
             let index = items.iter().position(|item| item.id == id).ok_or_else(|| {
                 Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get())
             })?;
-            Some(items.remove(index))
-        };
+            removed.push(items.remove(index));
+            Ok(())
+        }).collect();
+        if results.iter().all(Result::is_err) {
+            return Ok(results);
+        }
         let mut markdown_saved = false;
-        if let Some(item) = item
-            && files::is_markdown(&path.to_string_lossy())
-        {
+        if !removed.is_empty() && files::is_markdown(&path.to_string_lossy()) {
             let snapshot = self.markdown_snapshot(path)?;
             let extensions = crate::markdown::extensions::markdown_extensions(
                 &self.math, crate::math::MathDisplaySize::Markdown, cx,
             );
             // Save the inline mark removal before deleting its anchor from the sidecar.
-            if let Some(text) = annotations::remove_markdown_highlight(&snapshot.text, &item, extensions)? {
-                if !self.save_markdown_snapshot(path, snapshot.target, &text, Some(&item), window, cx)? {
+            if let Some(text) = annotations::remove_markdown_highlights(&snapshot.text, &removed, extensions)? {
+                // Only a single cleared mark can be replayed in place by the visual editor.
+                let single = match removed.as_slice() { [item] => Some(item), _ => None };
+                if !self.save_markdown_snapshot(path, snapshot.target, &text, single, window, cx)? {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
                 }
                 markdown_saved = true;
@@ -1231,7 +1246,7 @@ impl Workspace {
         self.sync_document_annotations(path, &items, cx);
         self.schedule_rag_sync();
         cx.notify();
-        Ok(())
+        Ok(results)
     }
 
     /// Refresh every open projection after the annotation sidecar has been saved.
