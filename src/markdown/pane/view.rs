@@ -747,6 +747,7 @@ impl Render for MarkdownPane {
                             .w_full()
                             .flex_shrink_0()
                             .font_family(crate::ui::sans_font(&self.settings.markdown_font))
+                            .text_embolden(crate::model::stroke_strength(self.settings.markdown_font_weight))
                             .text_size(px(self.settings.markdown_font_size as f32))
                             .when_some(self.settings.markdown_line_height.ratio(), |el, ratio| {
                                 el.line_height(relative(ratio))

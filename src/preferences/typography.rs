@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::{
     AppSettings, BODY_FONT_SIZE, LATIN_FONT_SCALE, CODE_FONT_SCALE, INTERFACE_FONT_SIZE,
-    MATH_FONT_SCALE,
+    MATH_FONT_SCALE, BODY_WEIGHT, WEIGHT_STEP, stroke_strength,
 };
 use crate::theme::color as rgb;
 use crate::ui::SPACING;
@@ -79,6 +79,51 @@ impl Preferences {
                     )),
             )
             .render(palette, scale);
+
+        let mut weight_row = |id: &'static str, reset_id: &'static str, title: &'static str,
+                              font: &str, weight: u16, field: fn(&mut AppSettings) -> &mut u16| {
+            RowSpec::new(title)
+                .desc(p::WEIGHT_DESC.get())
+                .highlighted(self.is_highlighted(id))
+                .reset((weight != *BODY_WEIGHT.start()).then(|| {
+                    reset_icon_btn(reset_id, palette)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            *field(&mut panel.settings) = *BODY_WEIGHT.start();
+                            panel.changed(cx);
+                        }))
+                        .into_any_element()
+                }))
+                .control(
+                    div().flex().items_center().gap(SPACING.group)
+                        .child(div()
+                            .font_family(crate::ui::sans_font(font))
+                            .text_size(px(16.))
+                            .text_embolden(stroke_strength(weight))
+                            .child(p::WEIGHT_SAMPLE.get()))
+                        .child(stepper(
+                            id, weight.to_string(),
+                            weight > *BODY_WEIGHT.start(), weight < *BODY_WEIGHT.end(),
+                            palette, scale, cx,
+                            move |panel, _, cx| {
+                                *field(&mut panel.settings) = weight - WEIGHT_STEP;
+                                panel.changed(cx);
+                            },
+                            move |panel, _, cx| {
+                                *field(&mut panel.settings) = weight + WEIGHT_STEP;
+                                panel.changed(cx);
+                            },
+                        )),
+                )
+                .render(palette, scale)
+        };
+        let markdown_weight = weight_row(
+            "weight-markdown", "reset-weight-markdown", p::MARKDOWN_WEIGHT.get(),
+            &settings.markdown_font, settings.markdown_font_weight, |s| &mut s.markdown_font_weight,
+        );
+        let ai_weight = weight_row(
+            "weight-ai", "reset-weight-ai", p::AI_WEIGHT.get(),
+            &settings.ai_font, settings.ai_font_weight, |s| &mut s.ai_font_weight,
+        );
 
         let markdown_row = RowSpec::new(p::FONT_MARKDOWN.get())
             .desc(p::FONT_MARKDOWN_DESC.get())
@@ -489,7 +534,7 @@ impl Preferences {
                 Some(p::SECTION_SURFACE_FONTS_DESC.get()),
                 None,
                 settings_group(
-                    vec![interface_row, markdown_row, ai_row, editor_row],
+                    vec![interface_row, markdown_row, markdown_weight, ai_row, ai_weight, editor_row],
                     palette,
                 ),
                 palette,

@@ -155,6 +155,8 @@ pub struct AppSettings {
     pub editor_font_size: u8,
     pub markdown_font_size: u8,
     pub ai_font_size: u8,
+    pub markdown_font_weight: u16,
+    pub ai_font_weight: u16,
     pub math_scale: f32,
     pub inline_math_scale: f32,
     pub math_font: MathFont,
@@ -196,6 +198,7 @@ impl AppSettings {
             interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, latin_font_scale,
             inline_code_font, block_code_font, inline_code_scale, block_code_scale,
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
+            markdown_font_weight, ai_font_weight,
             math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
             internal_link_open_target, tool_execution_view, show_line_numbers, recycle_unused_documents,
             pdf_default_two_page,
@@ -209,6 +212,9 @@ impl AppSettings {
     pub(crate) fn normalize_display(&mut self) {
         self.background_image_opacity = self.background_image_opacity.min(*BACKDROP_OPACITY.end());
         self.interface_font_size = self.interface_font_size.clamp(*INTERFACE_FONT_SIZE.start(), *INTERFACE_FONT_SIZE.end());
+        for weight in [&mut self.markdown_font_weight, &mut self.ai_font_weight] {
+            *weight = (*weight).clamp(*BODY_WEIGHT.start(), *BODY_WEIGHT.end()) / WEIGHT_STEP * WEIGHT_STEP;
+        }
         for size in [&mut self.editor_font_size, &mut self.markdown_font_size, &mut self.ai_font_size] {
             *size = (*size).clamp(*BODY_FONT_SIZE.start(), *BODY_FONT_SIZE.end());
         }
@@ -260,6 +266,8 @@ impl Default for AppSettings {
             editor_font_size: 14,
             markdown_font_size: 14,
             ai_font_size: 14,
+            markdown_font_weight: *BODY_WEIGHT.start(),
+            ai_font_weight: *BODY_WEIGHT.start(),
             math_scale: 1.7,
             inline_math_scale: 1.,
             math_font: MathFont::StixTwo,

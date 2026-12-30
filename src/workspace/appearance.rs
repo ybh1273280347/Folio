@@ -246,6 +246,7 @@ impl Workspace {
         }
         if previous.ai != settings.ai || previous.ai_font != settings.ai_font
             || previous.ai_font_size != settings.ai_font_size
+            || previous.ai_font_weight != settings.ai_font_weight
             || previous.markdown_line_height != settings.markdown_line_height
             || previous.tool_execution_view != settings.tool_execution_view
             || previous.inline_code_font != settings.inline_code_font || previous.block_code_font != settings.block_code_font

@@ -1134,6 +1134,8 @@ impl Preferences {
                     || s.editor_font_size != d.editor_font_size
                     || s.markdown_font_size != d.markdown_font_size
                     || s.ai_font_size != d.ai_font_size
+                    || s.markdown_font_weight != d.markdown_font_weight
+                    || s.ai_font_weight != d.ai_font_weight
                     || (s.inline_code_scale - d.inline_code_scale).abs() > 1e-4
                     || (s.block_code_scale - d.block_code_scale).abs() > 1e-4
                     || (s.math_scale - d.math_scale).abs() > 1e-4
@@ -1178,6 +1180,8 @@ impl Preferences {
                 self.settings.editor_font_size = d.editor_font_size;
                 self.settings.markdown_font_size = d.markdown_font_size;
                 self.settings.ai_font_size = d.ai_font_size;
+                self.settings.markdown_font_weight = d.markdown_font_weight;
+                self.settings.ai_font_weight = d.ai_font_weight;
                 self.settings.inline_code_scale = d.inline_code_scale;
                 self.settings.block_code_scale = d.block_code_scale;
                 self.settings.math_scale = d.math_scale;
