@@ -2,7 +2,11 @@
 use super::{SaveMode, Workspace};
 use crate::{files, storage};
 use gpui_kit::{Context, Window};
-use std::{io, path::{Path, PathBuf}};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
+};
 
 pub(crate) enum RestoreTarget {
     Content(String),
@@ -24,6 +28,8 @@ pub(crate) enum RestoreGuard<'a> {
     StrictDisk { expected_disk_revision: &'a str },
     /// Require an open, clean buffer whose current text still equals `expected_draft`.
     OpenDraft { expected_draft: &'a str },
+    /// Recreate a file that is currently absent on disk and not open in an editor.
+    CreateMissing,
 }
 
 pub(crate) struct RestoreRequest<'a> {
@@ -130,6 +136,29 @@ fn evaluate_restore_guard(
             }
             RestorePreflight::Ready { is_open: true }
         }
+        RestoreGuard::CreateMissing => {
+            if open.is_some() {
+                return RestorePreflight::Blocked(RestoreBlockReason::EditorUnsynced);
+            }
+            match disk {
+                Some(DiskProbe::Missing) => {
+                    if target_revision.is_none() {
+                        RestorePreflight::AlreadyMatches
+                    } else {
+                        RestorePreflight::Ready { is_open: false }
+                    }
+                }
+                Some(DiskProbe::Present { .. }) => {
+                    RestorePreflight::Blocked(RestoreBlockReason::DiskChanged)
+                }
+                Some(DiskProbe::Error(message)) => {
+                    RestorePreflight::Blocked(RestoreBlockReason::Io(message))
+                }
+                None => RestorePreflight::Blocked(RestoreBlockReason::Io(
+                    "无法读取磁盘文件状态".into(),
+                )),
+            }
+        }
         RestoreGuard::StrictDisk {
             expected_disk_revision,
         } => {
@@ -200,13 +229,15 @@ impl Workspace {
 
         let disk = match guard {
             RestoreGuard::OpenDraft { .. } => None,
-            RestoreGuard::StrictDisk { .. } => Some(match self.read_workspace_document(path) {
-                Ok(doc) => DiskProbe::Present {
-                    revision: doc.revision,
-                },
-                Err(error) if error.kind() == io::ErrorKind::NotFound => DiskProbe::Missing,
-                Err(error) => DiskProbe::Error(error.to_string()),
-            }),
+            RestoreGuard::StrictDisk { .. } | RestoreGuard::CreateMissing => {
+                Some(match self.read_workspace_document(path) {
+                    Ok(doc) => DiskProbe::Present {
+                        revision: doc.revision,
+                    },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => DiskProbe::Missing,
+                    Err(error) => DiskProbe::Error(error.to_string()),
+                })
+            }
         };
 
         evaluate_restore_guard(open, disk, target_revision, guard)
@@ -257,12 +288,81 @@ impl Workspace {
                     self.documents.source_changed(path);
                     self.sync_markdown_panes(path, window, cx);
                     Ok(RestoreOutcome::Restored)
+                } else if matches!(request.guard, RestoreGuard::CreateMissing) {
+                    let full = resolve_creatable_restore_path(
+                        self.projects.directory().map(|p| p.root_path()),
+                        path,
+                    )?;
+                    let Some(parent) = full.parent() else {
+                        return Ok(RestoreOutcome::Blocked(RestoreBlockReason::Io(
+                            "目标文件路径无效".into(),
+                        )));
+                    };
+                    let warning = {
+                        let _guard = folio_history::WRITER.lock().unwrap();
+                        if full.try_exists()? {
+                            return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
+                        }
+                        let (mut db, id) = folio_history::History::open(request.database)
+                            .and_then(|mut db| {
+                                db.reconcile(path, "")?;
+                                let id = db.prepare(
+                                    path,
+                                    folio_history::Source::Restore,
+                                    b"",
+                                    text.as_bytes(),
+                                )?;
+                                Ok((db, id))
+                            })
+                            .map_err(|error| io::Error::other(format!("本地历史备份失败：{error}")))?;
+                        fs::create_dir_all(parent)?;
+                        let mut file = match fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&full)
+                        {
+                            Ok(file) => file,
+                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                                let _ = db.cancel(id);
+                                return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
+                            }
+                            Err(error) => {
+                                let _ = db.cancel(id);
+                                return Err(error);
+                            }
+                        };
+                        file.write_all(text.as_bytes())?;
+                        db.finish(id)
+                            .err()
+                            .map(|error| format!("正文已恢复，本地历史待核对：{error}"))
+                    };
+                    if let Some(warning) = warning {
+                        self.report(warning, cx);
+                    }
+                    self.documents.record_local_write(&full);
+                    self.documents.record_local_tree_path(&full);
+                    if let Some(kind) = files::relevant_kind(&full) {
+                        self.tree.insert_file(files::ProjectFile {
+                            kind,
+                            path: path.to_owned(),
+                        });
+                        self.expand_ancestors(path);
+                    }
+                    if files::is_markdown(path) {
+                        self.sync_markdown_links_from_text(path, &text, cx);
+                        self.sync_tags_from_markdown_text(path, &text, cx);
+                        self.refresh_active_markdown_backlinks(cx);
+                    }
+                    self.mark_database_file_dirty(path, cx);
+                    self.schedule_rag_sync();
+                    cx.notify();
+                    Ok(RestoreOutcome::Restored)
                 } else {
                     let expected_revision = match request.guard {
                         RestoreGuard::StrictDisk {
                             expected_disk_revision,
                         } => expected_disk_revision,
-                        RestoreGuard::OpenDraft { .. } => {
+                        RestoreGuard::OpenDraft { .. } | RestoreGuard::CreateMissing => {
                             return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DraftChanged));
                         }
                     };
@@ -300,6 +400,53 @@ impl Workspace {
             }
         }
     }
+}
+
+fn resolve_creatable_restore_path(project_root: Option<PathBuf>, path: &str) -> io::Result<PathBuf> {
+    let Some(root) = project_root else {
+        return Ok(PathBuf::from(path));
+    };
+    let rel_path = Path::new(path);
+    if path.is_empty()
+        || rel_path.is_absolute()
+        || rel_path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::i18n::workspace::ERR_OUTSIDE_PROJECT.get(),
+        ));
+    }
+    let canonical_root = dunce::canonicalize(&root)?;
+    let full = canonical_root.join(rel_path);
+    let mut ancestor = full.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canonical_dir = dunce::canonicalize(dir)?;
+            if !canonical_dir.starts_with(&canonical_root) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    crate::i18n::workspace::ERR_OUTSIDE_PROJECT.get(),
+                ));
+            }
+            let suffix = full.strip_prefix(dir).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    crate::i18n::workspace::ERR_OUTSIDE_PROJECT.get(),
+                )
+            })?;
+            return Ok(canonical_dir.join(suffix));
+        }
+        ancestor = dir.parent();
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        crate::i18n::workspace::ERR_OUTSIDE_PROJECT.get(),
+    ))
 }
 
 #[cfg(test)]
@@ -435,6 +582,39 @@ mod tests {
         assert_eq!(
             evaluate_restore_guard(None, Some(DiskProbe::Missing), Some("h0"), guard),
             RestorePreflight::Blocked(RestoreBlockReason::Deleted)
+        );
+    }
+
+    #[test]
+    fn create_missing_guard_only_allows_absent_unopened_files() {
+        assert_eq!(
+            evaluate_restore_guard(
+                None,
+                Some(DiskProbe::Missing),
+                Some("h0"),
+                RestoreGuard::CreateMissing,
+            ),
+            RestorePreflight::Ready { is_open: false }
+        );
+        assert_eq!(
+            evaluate_restore_guard(
+                None,
+                Some(DiskProbe::Present {
+                    revision: "h1".into()
+                }),
+                Some("h0"),
+                RestoreGuard::CreateMissing,
+            ),
+            RestorePreflight::Blocked(RestoreBlockReason::DiskChanged)
+        );
+        assert_eq!(
+            evaluate_restore_guard(
+                Some(clean_open("cur", "h1")),
+                Some(DiskProbe::Missing),
+                Some("h0"),
+                RestoreGuard::CreateMissing,
+            ),
+            RestorePreflight::Blocked(RestoreBlockReason::EditorUnsynced)
         );
     }
 }

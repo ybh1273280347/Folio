@@ -2679,6 +2679,7 @@ dependencies = [
  "pdf-inspector",
  "portable-pty",
  "raw-window-handle",
+ "regex",
  "rfd",
  "roxmltree 0.20.0",
  "rusqlite",

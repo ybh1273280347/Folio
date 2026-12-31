@@ -12,6 +12,7 @@ import { compileTools } from './tools/workspace/compile-tools.mjs';
 import { databaseTools } from './tools/workspace/database-tools.mjs';
 import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
+import { historyTools } from './tools/workspace/history-tools.mjs';
 import { pdfTools } from './tools/workspace/pdf-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
@@ -104,6 +105,15 @@ const workspaceToolChannels = new Map([
     timeoutMs: 30_000,
     timeoutMessage: 'Folio 图谱工具在 30 秒内没有响应。',
     retryableForError: (_operation, error) => error.code === 'workspace_tool_timeout',
+  },
+  {
+    channel: 'history',
+    factory: (request, record) => historyTools(request, uiContext(record).confirm, record),
+    timeoutMs: 60_000,
+    timeouts: { search: 90_000, restore: 120_000 },
+    timeoutMessage: 'Folio 本地历史工具在限定时间内没有响应。',
+    retryableForError: (operation, error) =>
+      error.code === 'workspace_tool_timeout' && ['log', 'show', 'diff', 'search'].includes(operation),
   },
   {
     channel: 'pdf',
@@ -238,7 +248,7 @@ function uiContext(record) {
     select: (title, options, opts) => request('select', { title, options }, opts),
     confirm: async (title, message, opts) => Boolean(await request('confirm', {
       title, message, tagPreview: opts?.tagPreview, toolCallId: opts?.toolCallId, commandApproval: opts?.commandApproval,
-      trashApproval: opts?.trashApproval,
+      trashApproval: opts?.trashApproval, historyApproval: opts?.historyApproval,
     }, opts)),
     input: (title, placeholder, opts) => request('input', { title, placeholder }, opts),
     editor: (title, prefill) => request('editor', { title, prefill }),

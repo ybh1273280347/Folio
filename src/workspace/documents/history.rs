@@ -1300,7 +1300,7 @@ impl Workspace {
         }
     }
 
-    fn refresh_history_versions(
+    pub(in crate::workspace) fn refresh_history_versions(
         &mut self,
         prefer_hash: Option<&str>,
         cx: &mut Context<Self>,

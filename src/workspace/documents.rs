@@ -20,6 +20,9 @@ mod reading_pane;
 
 
 pub(super) use mount::QuestionPopover;
+pub(super) use restore::{
+    RestoreGuard, RestoreOutcome, RestorePreflight, RestoreRequest, RestoreTarget,
+};
 pub(super) use save_batch::SaveOpenBuffersError;
 
 use self::buffer::{DocumentBuffer, SaveOutcome};
@@ -543,7 +546,11 @@ impl Documents {
         }
     }
 
-    fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
+    pub(super) fn history_drawer_path(&self) -> Option<&str> {
+        self.history.as_ref().map(|drawer| drawer.path.as_str())
+    }
+
+    pub(super) fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
         self.open.iter().map(|(path, doc)| (path.as_str(), &doc.buffer))
     }
 

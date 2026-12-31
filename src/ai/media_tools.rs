@@ -277,6 +277,65 @@ pub(super) fn summarize_tool_call(name: &str, args: &Value, diffs: &[FileDiff]) 
             args["from_path"].as_str().unwrap_or_default(),
             args["to_path"].as_str().unwrap_or_default(),
         ),
+        "folio_history_log" => {
+            if let Some(path) = args["path"].as_str().filter(|s| !s.is_empty()) {
+                format!("查看历史记录 {path}")
+            } else if args["turns_only"].as_bool() == Some(true) {
+                "查看 AI 修改轮次".into()
+            } else {
+                "查看空间历史记录".into()
+            }
+        }
+        "folio_history_show" => {
+            let rev = args["rev"].as_str().unwrap_or_default();
+            if let Some(path) = args["path"].as_str().filter(|s| !s.is_empty()) {
+                format!("查看历史快照 {path} @ {rev}")
+            } else {
+                format!("查看历史详情 {rev}")
+            }
+        }
+        "folio_history_diff" => {
+            if let Some(path) = args["path"].as_str().filter(|s| !s.is_empty()) {
+                format!("对比历史差异 {path}")
+            } else if let Some(from) = args["from"].as_str().filter(|s| !s.is_empty()) {
+                format!("对比历史差异 {from}")
+            } else if let Some(batch) = args["batch_id"].as_i64() {
+                format!("对比批次差异 batch:{batch}")
+            } else {
+                "对比历史差异".into()
+            }
+        }
+        "folio_history_search" => {
+            let query: String = args["query"].as_str().unwrap_or_default().chars().take(40).collect();
+            format!("搜索历史版本 \"{query}\"")
+        }
+        "folio_history_checkpoint" => {
+            let action = args["action"].as_str().unwrap_or_default();
+            let target = args["name"]
+                .as_str()
+                .or_else(|| args["name_or_id"].as_str())
+                .unwrap_or_default();
+            match action {
+                "create" => format!("创建历史里程碑 {target}"),
+                "list" => "列出历史里程碑".into(),
+                "get" => format!("查看历史里程碑 {target}"),
+                "update" => format!("更新历史里程碑 {target}"),
+                "delete" => format!("删除历史里程碑 {target}"),
+                _ => "管理历史里程碑".into(),
+            }
+        }
+        "folio_history_restore" => {
+            let dry = args["dry_run"].as_bool() == Some(true);
+            let prefix = if dry { "预检恢复" } else { "恢复历史版本" };
+            if let Some(cp) = args["checkpoint"].as_str().filter(|s| !s.is_empty()) {
+                format!("{prefix} cp:{cp}")
+            } else if args.get("turn").is_some_and(Value::is_object) {
+                format!("{prefix} AI 轮次")
+            } else {
+                let count = args["files"].as_array().map_or(0, Vec::len);
+                format!("{prefix} ({count} 个文件)")
+            }
+        }
         "folio_pdf_read" => crate::i18n::ai::tool_pdf_read(args["path"].as_str().unwrap_or_default()),
         "folio_tex_compile" => {
             if let Some(folder) = args["under_directory"].as_str() {
