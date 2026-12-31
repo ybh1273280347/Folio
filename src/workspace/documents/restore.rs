@@ -148,6 +148,9 @@ fn evaluate_restore_guard(
                         RestorePreflight::Ready { is_open: false }
                     }
                 }
+                Some(DiskProbe::Present { revision }) if target_revision == Some(&revision) => {
+                    RestorePreflight::AlreadyMatches
+                }
                 Some(DiskProbe::Present { .. }) => {
                     RestorePreflight::Blocked(RestoreBlockReason::DiskChanged)
                 }
@@ -299,7 +302,7 @@ impl Workspace {
                         )));
                     };
                     let warning = {
-                        let _guard = folio_history::WRITER.lock().unwrap();
+                        let _guard = folio_history::lock_writer(request.database)?;
                         if full.try_exists()? {
                             return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
                         }
@@ -595,6 +598,15 @@ mod tests {
 
     #[test]
     fn create_missing_guard_only_allows_absent_unopened_files() {
+        assert_eq!(
+            evaluate_restore_guard(
+                None,
+                Some(DiskProbe::Present { revision: "h0".into() }),
+                Some("h0"),
+                RestoreGuard::CreateMissing,
+            ),
+            RestorePreflight::AlreadyMatches
+        );
         assert_eq!(
             evaluate_restore_guard(
                 None,

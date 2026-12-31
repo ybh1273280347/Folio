@@ -1,4 +1,3 @@
-PRAGMA foreign_keys=OFF;
 DROP TRIGGER IF EXISTS collect_checkpoint;
 DROP TRIGGER IF EXISTS collect_base;
 DROP TRIGGER IF EXISTS collect;
@@ -13,10 +12,6 @@ DROP TABLE IF EXISTS batches;
 DROP TABLE IF EXISTS contents;
 DROP TABLE IF EXISTS paths;
 DROP TABLE IF EXISTS usage;
-PRAGMA foreign_keys=ON;
-PRAGMA recursive_triggers=ON;
-
-BEGIN IMMEDIATE;
 
 CREATE TABLE paths(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,4 +133,3 @@ CREATE TRIGGER collect_checkpoint AFTER DELETE ON checkpoint_files BEGIN
 END;
 
 PRAGMA user_version = 3;
-COMMIT;

@@ -110,6 +110,7 @@ pub(crate) fn store_content_in_tx(
     hash: &[u8; 32],
     delta_base: Option<DeltaBase<'_>>,
 ) -> Result<(i64, i64, usize)> {
+    ensure!(bytes.len() <= MAX_CONTENT_BYTES, "历史版本超过 4 MiB 限制");
     if let Some(existing) = tx
         .prepare_cached("SELECT id, depth, stored_size FROM contents WHERE hash = ?1")?
         .query_row([hash.as_slice()], |r| {
@@ -172,7 +173,22 @@ pub struct History {
     pub(crate) cache: RefCell<ContentCache>,
 }
 
-pub static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Hold from disk inspection through confirmation. SQLite transactions do not
+/// span the filesystem write, and separate Folio windows can be separate processes.
+/// Always acquire before checking out a pooled connection.
+pub fn lock_writer(database: &Path) -> std::io::Result<fs::File> {
+    if let Some(parent) = database.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(database.with_added_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
 
 pub struct Turn<'a> {
     pub database: &'a Path,
@@ -236,25 +252,26 @@ impl History {
         {
             fs::create_dir_all(parent)?;
         }
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_millis(5000))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version <= SCHEMA_VERSION, "本地历史数据库版本过高");
+        if version == 0 {
+            db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        }
+        configure_connection(&db)?;
         if version < SCHEMA_VERSION {
-            let page_count: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-            if page_count == 0 {
-                db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
-                configure_connection(&db)?;
-                db.execute_batch(include_str!("schema.sql"))?;
-            } else {
-                configure_connection(&db)?;
-                db.execute_batch(include_str!("schema.sql"))?;
-                let auto_vac: i64 = db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
-                if auto_vac != 2 {
-                    db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
-                }
+            // Another opener may have initialized this space while we waited.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            ensure!(current <= SCHEMA_VERSION, "本地历史数据库版本过高");
+            if current < SCHEMA_VERSION {
+                tx.execute_batch(include_str!("schema.sql"))?;
             }
-        } else {
-            configure_connection(&db)?;
+            tx.commit()?;
+            if db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? != 2 {
+                db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
+            }
         }
         Ok(Self {
             conn: db,
@@ -672,12 +689,10 @@ impl History {
                 })
                 .optional()?;
             if let Some((win_id, win_depth, win_stored)) = prev {
-                if let Ok(buf) =
-                    Self::reconstruct_by_id_on(&tx, &mut codec, &mut cache, win_id, false)
-                {
-                    window_base_buf = Some(buf);
-                    window_base_meta = Some((win_id, win_depth, win_stored));
-                }
+                window_base_buf = Some(Self::reconstruct_by_id_on(
+                    &tx, &mut codec, &mut cache, win_id, false,
+                )?);
+                window_base_meta = Some((win_id, win_depth, win_stored));
             }
         }
 

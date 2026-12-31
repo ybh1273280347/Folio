@@ -192,18 +192,20 @@ impl History {
     }
 
     fn ensure_pinned_bytes_quota(tx: &rusqlite::Connection) -> Result<()> {
-        // Drives from indexed checkpoints(pinned=1) -> checkpoint_files -> contents(id),
-        // reading integer stored_size without scanning contents or BLOB overflow pages.
+        // Pinned deltas retain their base chains. UNION counts shared bases once.
         let bytes: i64 = tx
             .prepare_cached(
-                "SELECT COALESCE(SUM(c.stored_size), 0)
-                 FROM contents c
-                 WHERE c.id IN (
-                     SELECT DISTINCT cf.content_id
+                "WITH RECURSIVE retained(id) AS (
+                     SELECT cf.content_id
                      FROM checkpoints cp
                      JOIN checkpoint_files cf ON cf.checkpoint = cp.id
                      WHERE cp.pinned = 1
-                 )",
+                     UNION
+                     SELECT c.base_id FROM retained r JOIN contents c ON c.id = r.id
+                     WHERE c.base_id IS NOT NULL
+                 )
+                 SELECT COALESCE(SUM(c.stored_size), 0)
+                 FROM retained r JOIN contents c ON c.id = r.id",
             )?
             .query_row([], |r| r.get(0))?;
         ensure!(

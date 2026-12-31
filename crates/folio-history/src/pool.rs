@@ -13,7 +13,6 @@ const POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 struct PooledHistory {
     path: PathBuf,
     history: History,
-    last_used: Instant,
 }
 
 impl PooledHistory {
@@ -82,7 +81,7 @@ impl HistoryPool {
         create: bool,
         op: impl FnOnce(&mut History) -> Result<T>,
     ) -> Result<Option<T>> {
-        if !create && !db_path.exists() {
+        if !create && !db_path.try_exists()? {
             self.close(db_path);
             return Ok(None);
         }
@@ -91,26 +90,25 @@ impl HistoryPool {
             close_slot(&old);
         }
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let needs_reopen = guard.as_ref().is_none_or(|cached| !cached.path.exists());
+        let needs_reopen = match guard.as_ref() {
+            Some(cached) => !cached.path.try_exists()?,
+            None => true,
+        };
         if needs_reopen {
             if let Some(stale) = guard.take() {
                 drop(stale);
             }
-            if !create && !db_path.exists() {
+            if !create && !db_path.try_exists()? {
                 return Ok(None);
             }
             let history = History::open(db_path)?;
             *guard = Some(PooledHistory {
                 path: db_path.to_path_buf(),
                 history,
-                last_used: Instant::now(),
             });
         }
         let entry = guard.as_mut().expect("history connection opened");
-        entry.last_used = Instant::now();
-        let result = op(&mut entry.history)?;
-        entry.last_used = Instant::now();
-        Ok(Some(result))
+        op(&mut entry.history).map(Some)
     }
 
     fn close(&self, db_path: &Path) {
@@ -133,7 +131,9 @@ impl HistoryPool {
             let mut expired = Vec::new();
             let mut i = 0;
             while i < pool.len() {
-                if now.duration_since(pool[i].last_touched) >= POOL_IDLE_TTL {
+                if Arc::strong_count(&pool[i].slot) == 1
+                    && now.duration_since(pool[i].last_touched) >= POOL_IDLE_TTL
+                {
                     expired.push(pool.remove(i).slot);
                 } else {
                     i += 1;

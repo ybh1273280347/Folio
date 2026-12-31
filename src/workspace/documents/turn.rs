@@ -65,7 +65,7 @@ impl Workspace {
         let mut items = Vec::new();
         if database.try_exists()? {
             let (segments, diffs) = {
-                let _guard = folio_history::WRITER.lock().unwrap();
+                let _guard = folio_history::lock_writer(&database)?;
                 folio_history::with_history_if_exists(&database, |db| {
                     db.reconcile_turn(session, turn, root)?;
                     let segments = db.segments(session, turn)?;

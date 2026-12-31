@@ -135,7 +135,7 @@ pub(crate) fn write_document(
     expected_revision: &str,
     history: Option<HistoryWrite<'_>>,
 ) -> io::Result<DocumentWrite> {
-    let _guard = history.as_ref().map(|_| folio_history::WRITER.lock().unwrap());
+    let _guard = history.as_ref().map(|h| folio_history::lock_writer(h.database)).transpose()?;
     let current = read_document_at(path)?;
     if current.revision != expected_revision {
         return Ok(DocumentWrite { outcome: Err(current), warning: None });

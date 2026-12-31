@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use memchr::{memchr, memchr2, memmem, memrchr};
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map};
 
 const MIN_HASH_PREFIX_LEN: usize = 7;
 
@@ -897,13 +897,13 @@ impl History {
         &self,
         scope: &SearchScope,
         limit: usize,
+        mut is_cancelled: impl FnMut() -> bool,
         mut matcher: F,
     ) -> Result<SearchResult>
     where
         F: FnMut(&str) -> bool,
     {
-        let mut never_cancel = || false;
-        self.search_blobs_streaming(scope, limit, &mut never_cancel, |text| {
+        self.search_blobs_streaming(scope, limit, &mut is_cancelled, |text| {
             text.lines()
                 .enumerate()
                 .filter_map(|(idx, line)| matcher(line).then(|| (idx + 1, line.to_owned())))
@@ -939,30 +939,27 @@ impl History {
                                      checkpoint: Option<&str>,
                                      started: i64,
                                      source: &str|
-         -> bool {
+         -> Result<bool> {
             if is_cancelled() {
-                return false;
+                return Ok(false);
             }
             if !seen_pair.insert((path_id, content_id)) {
-                return true;
+                return Ok(true);
             }
             scanned_snapshots += 1;
-            let (hash_hex, matched_lines) = blob_cache.entry(content_id).or_insert_with(|| {
-                let hex = hash32_to_hex(hash_blob);
-                let found = match self.reconstruct_by_id(content_id, false) {
-                    Ok(bytes) => match std::str::from_utf8(&bytes) {
-                        Ok(text) => scan_text(text),
-                        Err(_) => Vec::new(),
-                    },
-                    Err(_) => Vec::new(),
-                };
-                (hex, found)
-            });
+            let (hash_hex, matched_lines) = match blob_cache.entry(content_id) {
+                hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                hash_map::Entry::Vacant(entry) => {
+                    let bytes = self.reconstruct_by_id(content_id, false)?;
+                    let found = scan_text(std::str::from_utf8(&bytes)?);
+                    entry.insert((hash32_to_hex(hash_blob), found))
+                }
+            };
 
             for (line_number, line_text) in matched_lines.iter() {
                 if matches.len() >= limit {
                     truncated = true;
-                    return false;
+                    return Ok(false);
                 }
                 matches.push(SearchMatch {
                     path: path.to_owned(),
@@ -976,7 +973,7 @@ impl History {
                     line_text: line_text.clone(),
                 });
             }
-            true
+            Ok(true)
         };
 
         // 1. Stream entries newest-first, tracking the oldest baseline `before_id` per path.
@@ -987,7 +984,7 @@ impl History {
             hash_blob: Vec<u8>,
             started: i64,
         }
-        let mut baselines: HashMap<i64, BaselineRow> = HashMap::new();
+        let mut baselines: BTreeMap<i64, BaselineRow> = BTreeMap::new();
         let mut keep_going = true;
 
         let mut sql = String::from(
@@ -1036,6 +1033,19 @@ impl History {
                 let started: i64 = r.get(9)?;
                 let source = source_name(r.get::<_, i64>(10)?);
 
+                // The newer entry's before image may be the only snapshot of an
+                // external edit between two saves (timeline GapBefore).
+                if !interrupted
+                    && let Some(newer) = baselines.get(&path_id)
+                    && newer.content_id != after_id
+                    && !process_candidate(
+                        path_id, &path, newer.content_id, &newer.hash_blob,
+                        None, None, None, newer.started, "external",
+                    )?
+                {
+                    keep_going = false;
+                    break;
+                }
                 let (primary_id, primary_hash) = if interrupted {
                     (before_id, before_hash.as_slice())
                 } else {
@@ -1051,7 +1061,7 @@ impl History {
                     None,
                     started,
                     source,
-                ) {
+                )? {
                     keep_going = false;
                     break;
                 }
@@ -1080,7 +1090,7 @@ impl History {
                     None,
                     baseline.started,
                     "baseline",
-                ) {
+                )? {
                     keep_going = false;
                     break;
                 }
@@ -1120,7 +1130,7 @@ impl History {
                 cp_sql.push_str(" AND cp.created <= ?");
                 cp_params.push(Value::Integer(until));
             }
-            cp_sql.push_str(" ORDER BY cp.id DESC");
+            cp_sql.push_str(" ORDER BY cp.id DESC, cf.path_id");
             let mut cp_stmt = self.conn.prepare(&cp_sql)?;
             let mut cp_rows = cp_stmt.query(params_from_iter(cp_params))?;
             while let Some(r) = cp_rows.next()? {
@@ -1141,7 +1151,7 @@ impl History {
                     Some(&name),
                     created,
                     &source,
-                ) {
+                )? {
                     break;
                 }
             }

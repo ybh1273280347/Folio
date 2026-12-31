@@ -973,7 +973,8 @@ fn commit_recorded(
     turn: Option<&folio_history::Turn<'_>>,
 ) -> Result<(), CommitError> {
     let Some(turn) = turn else { return commit_plans(engine, plans, cancel) };
-    let _guard = folio_history::WRITER.lock().unwrap();
+    let _guard = folio_history::lock_writer(turn.database)
+        .map_err(|e| CommitError::RolledBack(format!("本地历史加锁失败：{e}")))?;
     let mut tracked: Vec<(usize, String)> = Vec::new();
     let mut raw_items: Vec<(usize, String, Option<&[u8]>, &[u8])> = Vec::new();
     for (index, plan) in plans.iter().enumerate() {

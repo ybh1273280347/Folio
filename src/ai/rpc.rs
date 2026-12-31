@@ -255,8 +255,7 @@ fn record_mutation(
     if operation == "save_source" && !files::supports_history(Path::new(relative)) {
         return Ok(json!({"status":"ok","untracked":true}));
     }
-    let space = resolve_history_space_id(root)?;
-    let database = storage::history_path(Some(&space))?;
+    let database = storage::history_path_for_root(root)?;
     let turn = folio_history::Turn {
         database: &database, session: &request.session_id, supports: files::supports_history,
         entry: request.arguments["turnId"].as_str().ok_or_else(|| Error::other("缺少用户轮次"))?,
@@ -272,7 +271,7 @@ fn record_mutation(
     let parent = dunce::canonicalize(path.parent().ok_or_else(|| Error::other("文件路径无效"))?)?;
     if !parent.starts_with(root) { return Err(Error::other("文件位于项目外")); }
     let text = params["content"].as_str().ok_or_else(|| Error::other("缺少正文"))?;
-    let _guard = folio_history::WRITER.lock().unwrap();
+    let _guard = folio_history::lock_writer(&database)?;
     let before = match files::project_path(root,&key) {
         Ok(full) => Some(files::read_document_at(&full)?),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -282,24 +281,12 @@ fn record_mutation(
     if text.len() > 4 * 1024 * 1024 || text.contains('\0') {
         return Err(Error::other("正文超出文本编辑器支持范围"));
     }
-    let before_bytes = before.as_ref().map(|d| d.text.as_bytes()).unwrap_or_default();
-    let before_hash = folio_history::sha256_bytes(before_bytes);
-    let after_hash = folio_history::sha256_bytes(text.as_bytes());
-    let disk_hex = before.as_ref().map(|d| d.revision.as_str()).unwrap_or("");
-    let created = before.is_none();
     folio_history::with_history(&database, |db| {
-        db.reconcile(&key, disk_hex)?;
-        let id = db.prepare_hashed(
+        let id = db.prepare_agent(
+            &turn,
             &key,
-            folio_history::Source::Agent {
-                session: turn.session,
-                turn: turn.entry,
-                created,
-            },
-            before_bytes,
-            &before_hash,
+            before.as_ref().map(|d| d.text.as_bytes()),
             text.as_bytes(),
-            &after_hash,
         )?;
         if let Some(before_doc) = &before {
             let unchanged = fs::read(&path)
@@ -319,53 +306,6 @@ fn record_mutation(
     })
     .map_err(Error::other)?;
     Ok(json!({"status":"ok"}))
-}
-
-fn resolve_history_space_id(root: &Path) -> std::io::Result<String> {
-    if dirs::home_dir().is_some_and(|home| home.join(".Folio") == root) {
-        return Ok("__folio_default".to_owned());
-    }
-    type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
-    struct ProjectsCache {
-        path: PathBuf,
-        stamp: Stamp,
-        entries: Vec<(String, String)>,
-    }
-    static CACHE: OnceLock<Mutex<Option<ProjectsCache>>> = OnceLock::new();
-    let cfg_path = crate::storage::data_directory()?.join("projects.json");
-    let stamp = std::fs::metadata(&cfg_path)
-        .ok()
-        .map(|m| (m.len(), m.modified().ok()));
-    let root_str = root.to_string_lossy();
-    let mut guard = CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let needs_reload = guard
-        .as_ref()
-        .is_none_or(|c| c.path != cfg_path || c.stamp != stamp);
-    if needs_reload {
-        let projects = crate::storage::load_projects()?;
-        let entries = projects
-            .projects
-            .into_iter()
-            .map(|p| (p.folder, p.id))
-            .collect();
-        *guard = Some(ProjectsCache {
-            path: cfg_path,
-            stamp,
-            entries,
-        });
-    }
-    guard
-        .as_ref()
-        .and_then(|c| {
-            c.entries
-                .iter()
-                .find(|(folder, _)| folder.eq_ignore_ascii_case(&root_str))
-                .map(|(_, id)| id.clone())
-        })
-        .ok_or_else(|| std::io::Error::other("找不到写入所属的项目"))
 }
 
 pub fn project_key(cwd: &Path) -> String {

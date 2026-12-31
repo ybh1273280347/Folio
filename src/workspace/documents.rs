@@ -1839,9 +1839,9 @@ impl Workspace {
                 && previous.revision != disk.revision
                 && files::supports_history(&document.path)
             {
-                let _guard = folio_history::WRITER.lock().unwrap();
                 let result = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))
                     .and_then(|database| {
+                        let _guard = folio_history::lock_writer(&database)?;
                         folio_history::with_history(&database, |db| {
                             db.observe(&path, previous.text.as_bytes(), disk.text.as_bytes())
                         })

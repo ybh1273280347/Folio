@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn separate_windows_serialize_only_writes_to_the_same_space() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("space.sqlite3");
+    let writer = lock_writer(&db)?;
+    let other = lock_writer(&dir.path().join("other.sqlite3"))?;
+    let contender = fs::File::options().read(true).write(true)
+        .open(db.with_added_extension("lock"))?;
+    assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    drop(writer);
+    contender.try_lock()?;
+    drop(other);
+    Ok(())
+}
+
+#[test]
 fn turns_preserve_interleaving_creation_and_partial_rollback() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let database = dir.path().join("history.db");
@@ -243,6 +258,9 @@ fn timeline_deduplicates_tracks_discontinuities_and_baseline() -> Result<()> {
     assert_eq!(timeline[1].kind, RevisionKind::GapBefore);
     assert_eq!(timeline[1].hash, sha256_hex(b"v1_ext"));
     assert_eq!(timeline[1].prev_hash, Some(sha256_hex(b"v1")));
+    let hits = h.search_text(&SearchScope::default(), "v1_ext", true, 1)?;
+    assert_eq!(hits.matches.len(), 1);
+    assert_eq!(hits.matches[0].hash, timeline[1].hash);
 
     assert_eq!(timeline[2].kind, RevisionKind::Snapshot);
     assert_eq!(timeline[2].hash, sha256_hex(b"v1"));

@@ -17,6 +17,7 @@ fn main() -> anyhow::Result<()> {
         for i in 0..31 {
             let text = format!("{body}{i}");
             let start = Instant::now();
+            let writer = enabled.then(|| folio_history::lock_writer(&db)).transpose()?;
             let old = fs::read(&path)?;
             let before_hash = sha256_bytes(&old);
             let base = folio_history::hash32_to_hex(&before_hash);
@@ -40,6 +41,7 @@ fn main() -> anyhow::Result<()> {
                 fs::write(&path, &text)?;
             }
             std::hint::black_box(after_hash);
+            drop(writer);
             samples.push(start.elapsed().as_micros());
         }
         let cold = samples.remove(0);
@@ -58,6 +60,7 @@ fn main() -> anyhow::Result<()> {
                 let old = format!("{body}{run}");
                 fs::write(&target, &old)?;
                 let text = format!("{old}-{i}");
+                let _writer = enabled.then(|| folio_history::lock_writer(&db)).transpose()?;
                 let before = fs::read(&target)?;
                 if enabled {
                     let bh = sha256_bytes(&before);
