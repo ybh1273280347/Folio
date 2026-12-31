@@ -28,30 +28,21 @@ pub(super) struct Review {
 }
 
 impl Workspace {
-    fn turn_status(&self, segment: &Segment) -> Status {
+    fn turn_status(&self, database: &Path, segment: &Segment) -> Status {
         if segment.conflict {
             return Status::Blocked("写入交错、路径变化或记录未完成".into());
         }
-        let buffer = self.documents.open_buffer(&segment.path);
-        if buffer.is_some_and(|b| b.is_dirty() || b.conflict().is_some() || b.is_deleted()) {
-            return Status::Blocked("存在草稿或冲突".into());
-        }
-        let disk = match self.read_workspace_document(&segment.path) {
-            Ok(disk) => disk,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && segment.before.is_none() => {
-                return Status::Restored;
-            }
-            Err(e) => return Status::Blocked(e.to_string()),
-        };
-        if buffer.is_some_and(|b| b.saved().revision != disk.revision) {
-            return Status::Blocked("编辑器尚未同步".into());
-        }
-        if segment.before.as_ref() == Some(&disk.revision) {
-            Status::Restored
-        } else if segment.after == disk.revision {
-            Status::Safe
-        } else {
-            Status::Blocked("有后续修改".into())
+        match self.preflight_restore(
+            &segment.path,
+            database,
+            segment.before.as_deref(),
+            restore::RestoreGuard::StrictDisk {
+                expected_disk_revision: &segment.after,
+            },
+        ) {
+            restore::RestorePreflight::Ready { .. } => Status::Safe,
+            restore::RestorePreflight::AlreadyMatches => Status::Restored,
+            restore::RestorePreflight::Blocked(reason) => Status::Blocked(reason.short_status()),
         }
     }
 
@@ -117,7 +108,7 @@ impl Workspace {
                     .map_err(io::Error::other)?
                 };
                 items.push(Item {
-                    status: self.turn_status(&segment),
+                    status: self.turn_status(&database, &segment),
                     segment,
                     patch,
                     counts,
@@ -162,7 +153,7 @@ impl Workspace {
                         && s.before == item.segment.before
                         && s.after == item.segment.after
                 }) {
-                    self.turn_status(&item.segment)
+                    self.turn_status(&review.database, &item.segment)
                 } else {
                     Status::Blocked("历史或路径已变化，请重新审阅".into())
                 };
@@ -173,7 +164,7 @@ impl Workspace {
                 continue;
             }
             let segment = &item.segment;
-            item.status = self.turn_status(segment);
+            item.status = self.turn_status(&review.database, segment);
             if item.status != Status::Safe {
                 continue;
             }
@@ -194,65 +185,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let path = &segment.path;
-        let project = self
-            .projects
-            .directory()
-            .ok_or_else(|| io::Error::other("项目已切换"))?;
-        if storage::history_path(Some(&project.id))? != database {
-            return Err(io::Error::other("项目已切换"));
-        }
-        let Some(hash) = &segment.before else {
-            if self
-                .delete_paths(vec![path.clone()], None, window, cx)
-                .is_empty()
-            {
-                return Err(io::Error::other("移入回收站失败"));
+        let target = match &segment.before {
+            None => restore::RestoreTarget::TrashCreated,
+            Some(hash) => {
+                let text = History::open(database)
+                    .and_then(|db| db.content_text(hash))
+                    .map_err(io::Error::other)?;
+                restore::RestoreTarget::Content(text)
             }
-            return Ok(());
         };
-        let original = History::open(database)
-            .and_then(|db| db.content(hash))
-            .map_err(io::Error::other)?;
-        let text = String::from_utf8(original).map_err(io::Error::other)?;
-        if self.documents.open.contains_key(path) {
-            if !self.save_with_mode(path, SaveMode::Restore(&text), cx)? {
-                return Err(io::Error::other("检测到外部修改"));
-            }
-            let document = &self.documents.open[path];
-            if !files::is_markdown(path) {
-                document.reload_editors(self.documents.reading_editors.get(path), window, cx);
-            }
-            self.documents.source_changed(path);
-            self.sync_markdown_panes(path, window, cx);
-        } else {
-            let full = files::project_path(&project.root_path(), path)?;
-            let write = files::write_document(
-                &full,
-                &text,
-                &segment.after,
-                Some(files::HistoryWrite {
-                    database,
-                    key: path,
-                    source: folio_history::Source::Restore,
-                }),
-            )?;
-            if write.outcome.is_err() {
-                return Err(io::Error::other("检测到外部修改"));
-            }
-            if let Some(warning) = write.warning {
-                self.report(warning, cx);
-            }
-            self.documents.record_local_write(&full);
-            if files::is_markdown(path) {
-                self.sync_markdown_links_from_text(path, &text, cx);
-                self.sync_tags_from_markdown_text(path, &text, cx);
-                self.refresh_active_markdown_backlinks(cx);
-            }
-            self.mark_database_file_dirty(path, cx);
-            self.schedule_rag_sync();
+        match self.apply_restore(
+            restore::RestoreRequest {
+                path: &segment.path,
+                database,
+                target,
+                guard: restore::RestoreGuard::StrictDisk {
+                    expected_disk_revision: &segment.after,
+                },
+            },
+            window,
+            cx,
+        )? {
+            restore::RestoreOutcome::Restored | restore::RestoreOutcome::AlreadyMatches => Ok(()),
+            restore::RestoreOutcome::Blocked(reason) => Err(io::Error::other(reason.message())),
         }
-        Ok(())
     }
 }
 

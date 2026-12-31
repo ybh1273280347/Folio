@@ -6,6 +6,7 @@ mod buffer;
 mod canvas_links;
 mod find_bar;
 mod history;
+mod restore;
 mod turn;
 mod links;
 #[cfg(test)]

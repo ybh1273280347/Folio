@@ -1,13 +1,34 @@
 //! Durable per-space history of document writes.
+mod checkpoint;
+mod query;
 #[cfg(test)]
 mod tests;
+mod timeline;
+
+pub use checkpoint::{
+    CheckpointDetail, CheckpointFile, CheckpointFileInput, CheckpointInput, CheckpointSummary,
+};
+pub use query::{
+    BatchDetail, BatchEntry, BatchFilter, BatchSummary, ContentSlice, ResolvedRevision,
+    RevisionRef, SearchMatch, SearchResult, SearchScope, TurnSummary,
+};
+pub use timeline::{Revision, RevisionKind, build_timeline};
+
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, time::SystemTime};
 
+const SCHEMA_VERSION: i64 = 2;
 const MONTH: i64 = 30 * 86400;
 const LIMIT: i64 = 512 * 1024 * 1024;
+pub(crate) const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<i64>,
+}
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -17,6 +38,21 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         write!(&mut out, "{byte:02x}").expect("writing to a String cannot fail");
     }
     out
+}
+
+pub(crate) fn store_content_in_tx(tx: &Connection, bytes: &[u8]) -> Result<String> {
+    let hash = sha256_hex(bytes);
+    if !tx
+        .prepare_cached("SELECT 1 FROM contents WHERE hash=?")?
+        .exists([&hash])?
+    {
+        let data = zstd::bulk::compress(bytes, 1)?;
+        tx.execute(
+            "INSERT INTO contents VALUES (?,?,?)",
+            params![&hash, bytes.len() as i64, data],
+        )?;
+    }
+    Ok(hash)
 }
 
 pub struct History(Connection);
@@ -63,7 +99,12 @@ impl History {
     pub fn open(path: &Path) -> Result<Self> {
         fs::create_dir_all(path.parent().unwrap())?;
         let db = Connection::open(path)?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            db.execute_batch(include_str!("schema.sql"))?;
+        } else {
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        }
         Ok(Self(db))
     }
 
@@ -164,19 +205,8 @@ impl History {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let hashes = [sha256_hex(before), sha256_hex(after)];
-        for (hash, bytes) in hashes.iter().zip([before, after]) {
-            if !tx
-                .prepare("SELECT 1 FROM contents WHERE hash=?")?
-                .exists([hash])?
-            {
-                let data = zstd::bulk::compress(bytes, 1)?;
-                tx.execute(
-                    "INSERT INTO contents VALUES (?,?,?)",
-                    params![hash, bytes.len() as i64, data],
-                )?;
-            }
-        }
+        let before_hash = store_content_in_tx(&tx, before)?;
+        let after_hash = store_content_in_tx(&tx, after)?;
         let turn = match source {
             Source::Agent { session, turn, .. } => tx
                 .query_row(
@@ -205,7 +235,7 @@ impl History {
         };
         tx.execute(
             "INSERT INTO entries(batch,path,before,after,state) VALUES (?,?,?,?,'pending')",
-            params![batch, path, hashes[0], hashes[1]],
+            params![batch, path, before_hash, after_hash],
         )?;
         let id = tx.last_insert_rowid();
         if let Source::Agent { created, .. } = source {
@@ -275,14 +305,26 @@ impl History {
             (SELECT 1 FROM entries WHERE batch=batches.id AND state='pending')",
             [now - MONTH],
         )?;
+        db.execute(
+            "DELETE FROM checkpoints WHERE pinned=0 AND created<=?",
+            [now - MONTH],
+        )?;
         while db.query_row("SELECT bytes FROM usage", [], |r| r.get::<_, i64>(0))? > limit {
-            if db.execute(
+            let removed_batch = db.execute(
                 "DELETE FROM batches WHERE id=(SELECT id FROM batches WHERE NOT EXISTS
                 (SELECT 1 FROM entries WHERE batch=batches.id AND state='pending')
                 ORDER BY started,id LIMIT 1)",
                 [],
-            )? == 0
-            {
+            )?;
+            if removed_batch > 0 {
+                continue;
+            }
+            let removed_checkpoint = db.execute(
+                "DELETE FROM checkpoints WHERE id=(SELECT id FROM checkpoints WHERE pinned=0
+                ORDER BY created,id LIMIT 1)",
+                [],
+            )?;
+            if removed_checkpoint == 0 {
                 break;
             }
         }
@@ -300,8 +342,17 @@ impl History {
                     WHERE substr(path,1,length(?2)+1)=?2 || '/'",
                     params![new, old],
                 )?;
+                tx.execute(
+                    "UPDATE checkpoint_files SET path=?1 || substr(path,length(?2)+1)
+                    WHERE substr(path,1,length(?2)+1)=?2 || '/'",
+                    params![new, old],
+                )?;
             } else {
                 tx.execute("UPDATE entries SET path=? WHERE path=?", params![new, old])?;
+                tx.execute(
+                    "UPDATE checkpoint_files SET path=? WHERE path=?",
+                    params![new, old],
+                )?;
             }
         }
         tx.commit()?;
@@ -391,7 +442,7 @@ impl History {
                 .query_row("SELECT size,data FROM contents WHERE hash=?", [hash], |r| {
                     Ok((r.get::<_, u32>(0)? as usize, r.get::<_, Vec<u8>>(1)?))
                 })?;
-        ensure!(len <= 4 * 1024 * 1024, "历史版本大小异常");
+        ensure!(len <= MAX_CONTENT_BYTES, "历史版本大小异常");
         let bytes = zstd::bulk::decompress(&data, len)?;
         ensure!(
             bytes.len() == len && sha256_hex(&bytes) == hash,

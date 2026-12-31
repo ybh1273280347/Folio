@@ -270,98 +270,54 @@ fn build_versions(
     buffer_dirty: bool,
     today: chrono::NaiveDate,
 ) -> Vec<Version> {
-    let mut versions: Vec<Version> = Vec::new();
+    let timeline = folio_history::build_timeline(entries);
+    let mut versions: Vec<Version> = Vec::with_capacity(timeline.len());
     let mut current_marked = false;
 
-    for (index, entry) in entries.iter().enumerate() {
-        let author = Author::from_source(&entry.source);
-        let detail = detail_for_source(&entry.source);
-        let (time_label, time_with_seconds) = format_version_time(entry.started, today);
-
-        if !entry.interrupted {
-            let duplicate = versions.last().is_some_and(|v| v.hash == entry.after);
-            if !duplicate {
+    for rev in timeline {
+        let (time_label, time_with_seconds) = format_version_time(rev.started, today);
+        let (author, detail, is_current, is_baseline) = match rev.kind {
+            folio_history::RevisionKind::Snapshot => {
                 let is_current =
-                    !buffer_dirty && !current_marked && entry.after == current_saved_revision;
+                    !buffer_dirty && !current_marked && rev.hash == current_saved_revision;
                 if is_current {
                     current_marked = true;
                 }
-                let prev_hash = (!entry.before.is_empty() && entry.before != entry.after)
-                    .then(|| entry.before.clone());
-                versions.push(Version {
-                    time_label: time_label.clone(),
-                    time_with_seconds: time_with_seconds.clone(),
-                    author,
-                    detail,
-                    hash: entry.after.clone(),
-                    prev_hash,
-                    prev_time_label: None,
+                (
+                    Author::from_source(&rev.source),
+                    detail_for_source(&rev.source),
                     is_current,
-                    is_baseline: false,
-                });
+                    false,
+                )
             }
-        } else if !entry.before.is_empty()
-            && versions.last().is_none_or(|v| v.hash != entry.before)
-        {
-            versions.push(Version {
-                time_label: time_label.clone(),
-                time_with_seconds: time_with_seconds.clone(),
-                author,
-                detail: "中断前快照",
-                hash: entry.before.clone(),
-                prev_hash: None,
-                prev_time_label: None,
-                is_current: false,
-                is_baseline: false,
-            });
-        }
-
-        // Only emit an intermediate `before` snapshot when there is a real discontinuity.
-        let is_oldest = index + 1 == entries.len();
-        if !is_oldest
-            && !entry.interrupted
-            && !entry.before.is_empty()
-            && entries
-                .get(index + 1)
-                .is_some_and(|older| !older.interrupted && older.after != entry.before)
-            && versions.last().is_none_or(|v| v.hash != entry.before)
-        {
-            let older_hash = entries
-                .get(index + 1)
-                .filter(|o| !o.interrupted && o.after != entry.before)
-                .map(|o| o.after.clone());
-            versions.push(Version {
-                time_label,
-                time_with_seconds,
-                author: Author::External,
-                detail: "变更前状态",
-                hash: entry.before.clone(),
-                prev_hash: older_hash,
-                prev_time_label: None,
-                is_current: false,
-                is_baseline: false,
-            });
-        }
-    }
-
-    // Keep one clean baseline snapshot at the bottom so the pre-history file state is always recoverable.
-    if let Some(oldest) = entries.last()
-        && !oldest.before.is_empty()
-        && versions.last().is_none_or(|v| v.hash != oldest.before)
-    {
-        let (time_label, time_with_seconds) = format_version_time(oldest.started, today);
+            folio_history::RevisionKind::InterruptedBefore => (
+                Author::from_source(&rev.source),
+                "中断前快照",
+                false,
+                false,
+            ),
+            folio_history::RevisionKind::GapBefore => {
+                (Author::External, "变更前状态", false, false)
+            }
+            folio_history::RevisionKind::Baseline => {
+                let is_current =
+                    !buffer_dirty && !current_marked && rev.hash == current_saved_revision;
+                if is_current {
+                    current_marked = true;
+                }
+                (Author::User, "初始版本", is_current, true)
+            }
+        };
         versions.push(Version {
             time_label,
             time_with_seconds,
-            author: Author::User,
-            detail: "初始版本",
-            hash: oldest.before.clone(),
-            prev_hash: None,
+            author,
+            detail,
+            hash: rev.hash,
+            prev_hash: rev.prev_hash,
             prev_time_label: None,
-            is_current: !buffer_dirty
-                && !current_marked
-                && oldest.before == current_saved_revision,
-            is_baseline: true,
+            is_current,
+            is_baseline,
         });
     }
 
@@ -959,15 +915,24 @@ impl Workspace {
             }
         }
 
-        if !self.save_with_mode(&path, SaveMode::Restore(&text), cx)? {
-            return Err(io::Error::other("磁盘内容已变化，未覆盖文件"));
+        let compared_draft = preview.compared_draft.clone();
+        match self.apply_restore(
+            restore::RestoreRequest {
+                path: &path,
+                database: &database,
+                target: restore::RestoreTarget::Content(text),
+                guard: restore::RestoreGuard::OpenDraft {
+                    expected_draft: &compared_draft,
+                },
+            },
+            window,
+            cx,
+        )? {
+            restore::RestoreOutcome::Restored | restore::RestoreOutcome::AlreadyMatches => {}
+            restore::RestoreOutcome::Blocked(reason) => {
+                return Err(io::Error::other(reason.message()));
+            }
         }
-        let document = &self.documents.open[&path];
-        if !files::is_markdown(&path) {
-            document.reload_editors(self.documents.reading_editors.get(&path), window, cx);
-        }
-        self.documents.source_changed(&path);
-        self.sync_markdown_panes(&path, window, cx);
         if change.is_some() {
             // Refresh timeline versions from SQLite so the new restore snapshot and
             // `is_current` badge stay accurate, then stay focused on the target version.
