@@ -1152,11 +1152,13 @@ impl Workspace {
                 &questions,
                 cx,
             );
+            let mut buffer = DocumentBuffer::from_disk(disk);
+            buffer.bind_history_path(&full);
             self.documents.open.insert(
                 path.clone(),
                 OpenDocument {
                     path: full.clone(),
-                    buffer: DocumentBuffer::from_disk(disk),
+                    buffer,
                     editor,
                     line_highlight,
                     question_highlight,

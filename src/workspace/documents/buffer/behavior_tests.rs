@@ -2,6 +2,50 @@ use super::{DocumentBuffer, SaveOutcome};
 use crate::files::{self, DiskDocument};
 
 #[test]
+fn local_history_draft_blocks_other_process_until_undo_move_save_or_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.md");
+    std::fs::write(&path, "base").unwrap();
+    let mut buffer = DocumentBuffer::from_disk(files::read_document_at(&path).unwrap());
+    buffer.bind_history_path(&path);
+    let draft = folio_history::Activity::draft(&path);
+    assert!(!draft.active().unwrap());
+    buffer.set_text("draft".into());
+    let test = format!("{}::try_restore_with_remote_draft", module_path!().split_once("::").unwrap().1);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--ignored"])
+        .env("FOLIO_HISTORY_TEST_DIR", dir.path()).output().unwrap();
+    assert!(child.status.success(), "{child:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+    buffer.set_text("base".into());
+    assert!(!draft.active().unwrap());
+    buffer.set_text("draft".into());
+    let renamed = dir.path().join("renamed.md");
+    std::fs::rename(&path, &renamed).unwrap();
+    buffer.bind_history_path(&renamed);
+    assert!(!draft.active().unwrap());
+    let moved = folio_history::Activity::draft(&renamed);
+    assert!(moved.active().unwrap());
+    let saved = files::save_document_at(&renamed, buffer.text(), &buffer.saved().revision).unwrap().unwrap();
+    buffer.apply_save(SaveOutcome::Saved(saved));
+    assert!(!moved.active().unwrap());
+    buffer.set_text("next".into());
+    drop(buffer);
+    assert!(!moved.active().unwrap());
+}
+
+#[test]
+#[ignore = "child process of local_history_draft_blocks_other_process_until_undo_move_save_or_close"]
+fn try_restore_with_remote_draft() {
+    let dir = std::path::PathBuf::from(std::env::var_os("FOLIO_HISTORY_TEST_DIR").unwrap());
+    let path = dir.join("note.md");
+    let error = files::write_document(&path, "old", &files::sha256_hex(b"base"), Some(files::HistoryWrite {
+        database: &dir.join("history.sqlite3"), key: "note.md", source: folio_history::Source::Restore,
+    })).err().unwrap();
+    assert!(error.to_string().contains("未保存草稿"));
+}
+
+#[test]
 fn local_history_survives_restart_and_restored_buffer_saves() {
     use folio_history::{History, Source};
     let dir = tempfile::tempdir().unwrap();

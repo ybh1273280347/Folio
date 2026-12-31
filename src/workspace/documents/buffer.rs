@@ -64,6 +64,8 @@ pub(crate) struct DocumentBuffer {
     conflict: Option<DiskDocument>,
     deleted: bool,
     dirty: bool,
+    draft: Option<folio_history::Activity>,
+    draft_lease: Option<folio_history::Lease>,
     /// Only plain text panes use this badge. Markdown counts edits in its source transaction.
     char_count: std::sync::OnceLock<usize>,
 }
@@ -84,6 +86,22 @@ impl DocumentBuffer {
             conflict: None,
             deleted: false,
             dirty: false,
+            draft: None,
+            draft_lease: None,
+        }
+    }
+
+    pub(super) fn bind_history_path(&mut self, path: &std::path::Path) {
+        self.draft = crate::files::supports_history(path).then(|| folio_history::Activity::draft(path));
+        self.draft_lease = self.draft.as_ref().filter(|_| self.dirty)
+            .map(|draft| draft.hold().expect("register moved Folio draft"));
+    }
+
+    fn set_dirty(&mut self, dirty: bool) {
+        if self.dirty != dirty {
+            self.draft_lease = self.draft.as_ref().filter(|_| dirty)
+                .map(|draft| draft.hold().expect("register Folio draft"));
+            self.dirty = dirty;
         }
     }
 
@@ -164,7 +182,7 @@ impl DocumentBuffer {
     }
 
     pub(super) fn set_text(&mut self, text: SharedString) -> bool {
-        self.dirty = text.as_str() != self.saved.text;
+        self.set_dirty(text.as_str() != self.saved.text);
         if self.content.eq_str(text.as_str()) {
             return false;
         }
@@ -177,7 +195,7 @@ impl DocumentBuffer {
     /// Publish an immutable Rope-backed Markdown snapshot in O(1) without
     /// flattening the Rope into a contiguous `String` on every keystroke.
     pub(super) fn set_snapshot(&mut self, snapshot: SourceSnapshot) -> bool {
-        self.dirty = !snapshot.eq_str(&self.saved.text);
+        self.set_dirty(!snapshot.eq_str(&self.saved.text));
         if self.content.eq_snapshot(&snapshot) {
             return false;
         }
@@ -200,7 +218,7 @@ impl DocumentBuffer {
         self.saved = document;
         self.conflict = None;
         self.deleted = false;
-        self.dirty = false;
+        self.set_dirty(false);
     }
 
     /// Apply the result of an optimistic disk write. This is the only state

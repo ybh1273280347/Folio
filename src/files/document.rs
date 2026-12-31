@@ -149,6 +149,11 @@ pub(crate) fn write_document(
         if text == current.text {
             return Ok(DocumentWrite { outcome: Ok(current), warning });
         }
+        if matches!(record.source, folio_history::Source::Restore)
+            && folio_history::Activity::draft(path).active()?
+        {
+            return Err(io::Error::other("其他窗口有未保存草稿，未覆盖文件"));
+        }
         let before_hash = folio_history::sha256_bytes(current.text.as_bytes());
         let outcome = folio_history::with_history(record.database, |db| {
             db.reconcile(record.key, &current.revision)?;
