@@ -46,6 +46,7 @@ pub(crate) enum RestoreBlockReason {
     Deleted,
     Conflict,
     UnsavedDraft,
+    OtherWindowDraft,
     DraftChanged,
     EditorUnsynced,
     DiskChanged,
@@ -60,6 +61,7 @@ impl RestoreBlockReason {
             Self::Deleted => "原文件已被删除，无法直接恢复".into(),
             Self::Conflict => "文件存在外部冲突，请先处理冲突后再恢复".into(),
             Self::UnsavedDraft => "当前有未保存草稿，请先保存后再恢复".into(),
+            Self::OtherWindowDraft => "其他窗口有未保存草稿，请先在该窗口保存或撤销修改".into(),
             Self::DraftChanged => "当前内容已发生变化，请关闭弹窗重新选择版本".into(),
             Self::EditorUnsynced => "编辑器尚未同步".into(),
             Self::DiskChanged => "磁盘内容已变化，未覆盖文件".into(),
@@ -72,6 +74,7 @@ impl RestoreBlockReason {
             Self::ProjectSwitched => "项目已切换".into(),
             Self::UnsupportedFile => "不支持历史恢复".into(),
             Self::Deleted | Self::Conflict | Self::UnsavedDraft => "存在草稿或冲突".into(),
+            Self::OtherWindowDraft => "其他窗口有未保存草稿".into(),
             Self::DraftChanged => "当前内容已变化".into(),
             Self::EditorUnsynced => "编辑器尚未同步".into(),
             Self::DiskChanged => "有后续修改".into(),
@@ -243,7 +246,15 @@ impl Workspace {
             }
         };
 
-        evaluate_restore_guard(open, disk, target_revision, guard)
+        let result = evaluate_restore_guard(open, disk, target_revision, guard);
+        if matches!(result, RestorePreflight::Ready { .. }) {
+            match folio_history::Activity::draft(&check_path).active() {
+                Ok(true) => return RestorePreflight::Blocked(RestoreBlockReason::OtherWindowDraft),
+                Ok(false) => {}
+                Err(error) => return RestorePreflight::Blocked(RestoreBlockReason::Io(error.to_string())),
+            }
+        }
+        result
     }
 
     pub(crate) fn apply_restore(
@@ -303,6 +314,9 @@ impl Workspace {
                     };
                     let warning = {
                         let _guard = folio_history::lock_writer(request.database)?;
+                        if folio_history::Activity::draft(&full).active()? {
+                            return Ok(RestoreOutcome::Blocked(RestoreBlockReason::OtherWindowDraft));
+                        }
                         if full.try_exists()? {
                             return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
                         }

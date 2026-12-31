@@ -318,6 +318,7 @@ impl Workspace {
             && new_kind.is_text()
         {
             document.buffer.unused = None;
+            document.buffer.bind_history_path(&full);
             document.path = full.clone();
             if matches!(old_kind, FileKind::Markdown | FileKind::Canvas | FileKind::Base)
                 && new_kind == FileKind::Text

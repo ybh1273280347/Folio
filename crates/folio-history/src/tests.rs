@@ -16,6 +16,52 @@ fn separate_windows_serialize_only_writes_to_the_same_space() -> Result<()> {
 }
 
 #[test]
+fn active_turn_survives_both_prune_limits_between_tools() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("history.sqlite3");
+    let mut db = History::open(&database)?;
+    let turn = Turn { database: &database, session: "s", entry: "active", supports: |_| true };
+    let lease = Activity::turn(&database, turn.session, turn.entry).hold()?;
+    let first = db.prepare_agent(&turn, "a", Some(b"old"), b"mid")?;
+    db.finish(first)?;
+    let idle = db.prepare_agent(&Turn { entry: "idle", ..turn }, "b", None, b"idle")?;
+    db.finish(idle)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "tests::prune_from_another_window", "--ignored"])
+        .env("FOLIO_TEST_HISTORY_DB", &database)
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
+    assert!(db.segments("s", "idle")?.is_empty());
+    assert!(!Activity::turn(&database, "s", "exited").active()?);
+    let second = db.prepare_agent(&turn, "a", Some(b"mid"), b"new")?;
+    db.finish(second)?;
+    let segments = db.segments("s", "active")?;
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].before, Some(sha256_hex(b"old")));
+    assert_eq!(segments[0].after, sha256_hex(b"new"));
+    drop(lease);
+    History::prune(&db.conn, unix_now()? + MONTH, LIMIT)?;
+    assert!(db.segments("s", "active")?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "child process of active_turn_survives_both_prune_limits_between_tools"]
+fn prune_from_another_window() -> Result<()> {
+    let database = std::path::PathBuf::from(std::env::var_os("FOLIO_TEST_HISTORY_DB").unwrap());
+    let other = History::open(&database)?;
+    History::prune(&other.conn, unix_now()?, 0)?;
+    assert_eq!(other.segments("s", "active")?.len(), 1);
+    History::prune(&other.conn, unix_now()? + MONTH, LIMIT)?;
+    assert_eq!(other.segments("s", "active")?.len(), 1);
+    // Simulate process termination without running the lease destructor.
+    let exiting = Activity::turn(&database, "s", "exited");
+    std::mem::forget(exiting.hold()?);
+    assert!(exiting.active()?);
+    Ok(())
+}
+
+#[test]
 fn turns_preserve_interleaving_creation_and_partial_rollback() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let database = dir.path().join("history.db");
