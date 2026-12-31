@@ -2,6 +2,53 @@ use super::{DocumentBuffer, SaveOutcome};
 use crate::files::{self, DiskDocument};
 
 #[test]
+fn local_history_survives_restart_and_restored_buffer_saves() {
+    use folio_history::{History, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.md");
+    let database = dir.path().join("history.sqlite3");
+    let original = "\u{feff}---\r\ntitle: 公式\r\n---\r\n$x^2$\r\n<table><tr><td>值</td></tr></table>\r\n";
+    std::fs::write(&path, original).unwrap();
+    let first = files::read_document_at(&path).unwrap();
+    let save = |text: &str, revision: &str, source| {
+        let write = files::write_document(&path, text, revision, Some(files::HistoryWrite {
+            database: &database, key: "note.md", source,
+        })).unwrap();
+        assert_eq!(write.warning, None);
+        write.outcome.unwrap()
+    };
+    let next = save("draft", &first.revision, Source::Auto("window"));
+    let latest = save("final", &next.revision, Source::Auto("window"));
+    let test = format!("{}::read_persisted_history", module_path!().split_once("::").unwrap().1);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--ignored"])
+        .env("FOLIO_HISTORY_TEST_DIR", dir.path()).output().unwrap();
+    assert!(child.status.success(), "{child:?}");
+    let mut buffer = DocumentBuffer::from_disk(files::read_document_at(&path).unwrap());
+    let restored = std::fs::read_to_string(dir.path().join("restored.md")).unwrap();
+    let saved = save(&restored, &latest.revision, Source::Restore);
+    assert!(buffer.apply_save(SaveOutcome::Saved(saved)));
+    save(buffer.text(), &buffer.saved().revision, Source::Save);
+    assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+    let history = History::open(&database).unwrap();
+    let entries = history.entries("note.md").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].source, "restore");
+    assert_eq!(history.content(&entries[0].before).unwrap(), b"final");
+    assert_eq!(entries[0].after, entries[1].before);
+}
+
+#[test]
+#[ignore = "child process of local_history_survives_restart_and_restored_buffer_saves"]
+fn read_persisted_history() {
+    let dir = std::path::PathBuf::from(std::env::var_os("FOLIO_HISTORY_TEST_DIR").unwrap());
+    let history = folio_history::History::open(&dir.join("history.sqlite3")).unwrap();
+    let entries = history.entries("note.md").unwrap();
+    assert_eq!(entries.len(), 1);
+    std::fs::write(dir.join("restored.md"), history.content(&entries[0].before).unwrap()).unwrap();
+}
+
+#[test]
 fn late_canvas_preparation_cannot_replace_newer_save_or_undo() {
     use crate::canvas::CanvasDraft;
     use folio_canvas::{SceneFile, Scene, Camera};

@@ -6,6 +6,7 @@ mod compile;
 mod database;
 mod drawio;
 mod graph;
+mod history;
 mod pdf;
 mod rag;
 mod tags;
@@ -94,6 +95,7 @@ pub(super) struct ToolRequests {
     annotation_requests: BTreeSet<String>,
     compile_requests: HashMap<String, Arc<AtomicBool>>,
     drawio_requests: HashMap<String, WorkspaceToolRequest>,
+    history_requests: HashMap<String, Arc<AtomicBool>>,
     pdf_requests: HashMap<String, Arc<AtomicBool>>,
     rag_requests: HashMap<String, Arc<AtomicBool>>,
     tag_proposals: tags::TagProposals,
@@ -112,6 +114,14 @@ impl ToolRequests {
             return false;
         }
         self.rag_requests.remove(id);
+        true
+    }
+
+    pub(super) fn finish_history_request(&mut self, id: &str, token: &Arc<AtomicBool>) -> bool {
+        if !self.history_requests.get(id).is_some_and(|active| Arc::ptr_eq(active, token)) {
+            return false;
+        }
+        self.history_requests.remove(id);
         true
     }
 
@@ -140,6 +150,7 @@ impl Workspace {
             "database" => self.database_request(request, window, cx),
             "drawio" => self.drawio_request(request, cx),
             "graph" => self.graph_request(request, cx),
+            "history" => self.history_request(request, window, cx),
             "pdf" => self.pdf_request(request, window, cx),
             "rag" => self.rag_request(request, cx),
             "tag" => self.tag_request(request, cx),

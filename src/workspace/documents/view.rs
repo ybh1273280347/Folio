@@ -79,7 +79,16 @@ fn populate_tab_context_menu(
     let delete_app = app.clone();
     let delete_path = path.clone();
 
+    let history_app = app.clone();
+    let history_file = split_file.clone();
     menu.min_w(px(196.))
+        .when(matches!(history_file.kind, files::FileKind::Markdown | files::FileKind::Text), |menu| {
+            menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
+                .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {
+                    app.close_tab_more(cx);
+                    app.open_history(&history_file, window, cx);
+                })))
+        })
         .item(
             FolioMenuItem::new(crate::i18n::workspace::MENU_CLOSE_TAB.get())
                 .icon(IconName::Close)
@@ -1354,6 +1363,11 @@ impl Workspace {
 
         if !special_open && !self.documents.active.is_empty() {
             let local_open = self.right_panel.is_showing(RightPanelView::Graph);
+            if self.documents.open.contains_key(&self.documents.active)
+                && matches!(files::FileKind::for_open_path(Path::new(&self.documents.active)), files::FileKind::Markdown | files::FileKind::Text)
+            {
+                bar = bar.child(self.history_toggle(PaneKey::tab(&self.documents.active), cx));
+            }
             bar = bar.child(with_folio_tooltip(
                 "tab-local-graph-toggle-tip",
                 "tab-bar",
@@ -1975,15 +1989,18 @@ impl Workspace {
                     }),
             );
         }
+        let history = (!graph_open && !database_open && has_open_document)
+            .then(|| self.history_surface(&PaneKey::tab(&content_active), window, cx)).flatten();
         let content_wrapper = div()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(content);
+            .child(history.unwrap_or_else(|| content.into_any_element()))
+            .children(self.documents.review.as_ref().map(|review| review.render(cx)));
         area = if content_active.is_empty() || cx.reduce_motion() {
             area.child(content_wrapper)
         } else {

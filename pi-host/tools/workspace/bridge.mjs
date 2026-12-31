@@ -32,7 +32,8 @@ export class WorkspaceToolBridge {
     if (signal?.aborted) return Promise.resolve(cancelled());
     return new Promise(resolve => {
       const id = randomUUID();
-      const writing = this.channel === 'native_local' && operation === 'apply_edits' && !params.dryRun;
+      const writing = (this.channel === 'native_local' && (operation === 'save_source' || (operation === 'apply_edits' && !params.dryRun)))
+        || (this.channel === 'history' && operation === 'restore' && !params?.dry_run);
       let timer;
       let cancellation;
       const finish = result => {

@@ -96,7 +96,7 @@ impl Workspace {
                 .map(|(path, _)| path.clone())
                 .collect();
             for path in paths {
-                if let Err(error) = self.save_file(&path, false, cx) {
+                if let Err(error) = self.save_with_mode(&path, super::SaveMode::Auto, cx) {
                     self.documents.open
                         .get_mut(&path)
                         .expect("autosave document exists")
@@ -264,6 +264,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.documents.history.as_ref().is_some_and(|h| files::remap_project_path(&h.path,moves,is_folder).is_some()) {
+            self.documents.history = None;
+        }
+        if let Err(error) = storage::relocate_history(self.projects.directory().map(|p| p.id.as_str()), moves, is_folder) {
+            self.report(format!("历史路径更新失败：{error}"), cx);
+        }
         self.relocate_tags(moves, is_folder, cx);
         self.relocate_rag_paths(moves, is_folder, cx);
         self.relocate_canvas_links(moves, is_folder, cx);

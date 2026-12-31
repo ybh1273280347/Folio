@@ -1,0 +1,15 @@
+[package]
+name = "folio-history"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+memchr = "2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = "0.11.1"
+zstd = "0.13"
+
+[dev-dependencies]
+tempfile = "3"

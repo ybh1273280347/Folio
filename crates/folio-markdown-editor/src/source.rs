@@ -804,6 +804,21 @@ impl SourceDocument {
         self.text.to_string()
     }
 
+    /// Map every tracked unit id to its UTF-8 byte range in the raw source text.
+    pub(crate) fn block_ranges(&self) -> std::collections::HashMap<BlockId, Range<usize>> {
+        let mut out = std::collections::HashMap::with_capacity(self.unit_count);
+        let mut offset = 0usize;
+        for chunk in self.chunks.iter() {
+            for &entry in &chunk.entries {
+                let start = offset + entry.gap;
+                let end = start + entry.len;
+                out.insert(entry.id, start..end);
+                offset = end;
+            }
+        }
+        out
+    }
+
     fn can_continue_literal(&self, at: usize, offset: usize, value: &str) -> bool {
         if value.chars().all(char::is_alphanumeric) {
             return true;

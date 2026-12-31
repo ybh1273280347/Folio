@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use markdown_editor::{callout_container, callout_header};
 
-pub(super) const CALLOUTS: &[(&str, &str, u32)] = &[
+pub(crate) const CALLOUTS: &[(&str, &str, u32)] = &[
     ("note", "ⓘ  Note", 0x0969da),
     ("info", "ⓘ  Info", 0x0969da),
     ("abstract", "≡  Abstract", 0x0969da),

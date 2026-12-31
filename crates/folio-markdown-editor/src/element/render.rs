@@ -1837,6 +1837,123 @@ impl RenderOnce for BlockEditor {
                         element
                     }
                 };
+                let element = {
+                    let diff_style = self.state.read(cx).diff_overlay.as_ref().and_then(|overlay| {
+                        let decor = overlay.blocks.get(&block_id)?;
+                        let active = overlay.active_change == Some(decor.change_index);
+                        Some((
+                            decor.kind,
+                            decor.change_index,
+                            active,
+                            overlay.palette(),
+                            overlay.action.clone(),
+                        ))
+                    });
+                    if let Some((kind, change_index, active, diff_palette, action)) = diff_style {
+                        let (bg, border) = match (kind, active) {
+                            (crate::diff::DiffBlockKind::Added, true) => {
+                                (diff_palette.added_block_bg, diff_palette.active_border)
+                            }
+                            (crate::diff::DiffBlockKind::Added, false) => {
+                                (diff_palette.added_block_bg, diff_palette.added_block_border)
+                            }
+                            (crate::diff::DiffBlockKind::Removed, true) => {
+                                (diff_palette.removed_block_bg, diff_palette.active_border)
+                            }
+                            (crate::diff::DiffBlockKind::Removed, false) => {
+                                (diff_palette.removed_block_bg, diff_palette.removed_block_border)
+                            }
+                            (crate::diff::DiffBlockKind::Modified, true) => {
+                                (diff_palette.active_bg, diff_palette.active_border)
+                            }
+                            (crate::diff::DiffBlockKind::Modified, false) => (
+                                gpui::transparent_black(),
+                                diff_palette.modified_block_border,
+                            ),
+                        };
+                        let muted_removed =
+                            matches!(kind, crate::diff::DiffBlockKind::Removed) && !active;
+                        let group_name: SharedString =
+                            format!("diff-blk-{}", block_id.as_u64()).into();
+                        let hover_action = action.map(|action| {
+                            let colors = &theme.tokens.colors;
+                            let surface = colors.surface;
+                            let border_c = colors.border;
+                            let fg = colors.surface_foreground;
+                            let primary = colors.primary;
+                            let hover_bg = primary.opacity(0.10);
+                            let shadow = vec![
+                                gpui::BoxShadow::new(
+                                    px(0.),
+                                    px(2.),
+                                    gpui::hsla(0., 0., 0., 0.12),
+                                )
+                                .blur_radius(px(6.)),
+                            ];
+                            let on_click = action.on_click.clone();
+                            div()
+                                .id(("diff-blk-action", block_id.as_u64() as usize))
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(6.))
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .bg(surface)
+                                .border_1()
+                                .border_color(border_c)
+                                .shadow(shadow)
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .opacity(0.0)
+                                .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                                .hover(move |s| {
+                                    s.opacity(1.0)
+                                        .bg(hover_bg)
+                                        .border_color(primary.opacity(0.45))
+                                        .text_color(primary)
+                                })
+                                .child(
+                                    Icon::new(gpui_kit::assets::IconName::RotateCcw)
+                                        .size(px(11.5)),
+                                )
+                                .child(action.label)
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_click(change_index, window, cx);
+                                })
+                        });
+                        div()
+                            .relative()
+                            .group(group_name)
+                            .w_full()
+                            .mx(px(-10.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .border(px(1.5))
+                            .border_color(border)
+                            .bg(bg)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .when(muted_removed, |d| d.opacity(0.86))
+                                    .child(element),
+                            )
+                            .children(hover_action)
+                            .into_any_element()
+                    } else {
+                        element
+                    }
+                };
                 let is_inner_list_chunk = unit
                     .items
                     .as_ref()

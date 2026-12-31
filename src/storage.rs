@@ -257,6 +257,49 @@ pub fn data_directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::i18n::workspace::ERR_DATA_DIR_NOT_FOUND.get()))
 }
 
+/// Native Pi tasks only carry their registered, canonical project root.
+/// Match the folder comparison used by add_project, even after a workspace switch.
+pub(crate) fn history_path_for_root(root: &Path) -> io::Result<PathBuf> {
+    if dirs::home_dir().is_some_and(|home| home.join(".Folio") == root) {
+        return history_path(Some("__folio_default"));
+    }
+    struct ProjectsCache {
+        path: PathBuf,
+        stamp: (u64, std::time::SystemTime),
+        folders: Vec<(String, String)>,
+    }
+    static CACHE: Mutex<Option<ProjectsCache>> = Mutex::new(None);
+    let path = data_directory()?.join("projects.json");
+    let mut cache = CACHE.lock().unwrap();
+    let metadata = fs::metadata(&path)?;
+    let stamp = (metadata.len(), metadata.modified()?);
+    if cache.as_ref().is_none_or(|c| c.path != path || c.stamp != stamp) {
+        let folders = load_projects()?.projects.into_iter().map(|p| (p.folder, p.id)).collect();
+        *cache = Some(ProjectsCache { path, stamp, folders });
+    }
+    let folder = root.to_string_lossy();
+    let (_, id) = cache.as_ref().unwrap().folders.iter()
+        .find(|(path, _)| path.eq_ignore_ascii_case(&folder))
+        .ok_or_else(|| io::Error::other("找不到写入所属的项目"))?;
+    history_path(Some(id))
+}
+
+pub(crate) fn history_path(project_id: Option<&str>) -> io::Result<PathBuf> {
+    let space = project_id.map(|id| crate::files::sha256_hex(id.as_bytes()))
+        .unwrap_or_else(|| "loose".to_owned());
+    Ok(data_directory()?.join("history").join(format!("{space}.sqlite3")))
+}
+
+pub(crate) fn relocate_history(project_id: Option<&str>, moves: &[(String, String)], folder: bool) -> io::Result<()> {
+    let path = history_path(project_id)?;
+    if path.try_exists()? {
+        let _guard = folio_history::lock_writer(&path)?;
+        folio_history::with_history_if_exists(&path, |db| db.relocate(moves, folder))
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
 /// Shared project metadata for feature-owned tables, including durable user choices.
 pub(crate) fn project_metadata_path(root: &Path) -> PathBuf {
     root.join(".folio").join("metadata.sqlite3")

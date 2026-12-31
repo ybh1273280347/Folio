@@ -206,6 +206,11 @@ fn handle_native_tool_message(
 
     std::thread::spawn(move || {
         let result = match request.channel.as_str() {
+            "native_local" if operation == "save_source" || (operation == "apply_edits"
+                && params["dryRun"] != true) => {
+                record_mutation(&tools, &root, &request, &operation, &params, &cancel)
+                    .unwrap_or_else(|error| folio_ai_tools::error_rpc_result("history_write",error.to_string(),false))
+            }
             "native_local" => tools.dispatch_local(&root, &operation, params, &cancel),
             "native_web" => tools.dispatch_web(&operation, params, &cancel),
             other => folio_ai_tools::error_rpc_result(
@@ -216,7 +221,7 @@ fn handle_native_tool_message(
         };
         cancels.lock().expect("native cancels lock").remove(&cancel_key);
         // Pi holds the edit queue until publication or rollback has actually finished.
-        if cancel.load(Ordering::Acquire) && operation != "apply_edits" {
+        if cancel.load(Ordering::Acquire) && !matches!(operation.as_str(), "apply_edits" | "save_source") {
             return;
         }
         let reply = json!({
@@ -234,6 +239,73 @@ fn handle_native_tool_message(
             let _ = stdin_tx.send(Some(line));
         }
     });
+}
+
+fn record_mutation(
+    tools: &folio_ai_tools::NativeToolEngine,
+    root: &Path,
+    request: &WorkspaceToolRequest,
+    operation: &str,
+    params: &Value,
+    cancel: &AtomicBool,
+) -> std::io::Result<Value> {
+    use crate::{files, storage};
+    use std::{fs, io::{Error, ErrorKind, Write}};
+    let relative = params["path"].as_str().unwrap_or("");
+    if operation == "save_source" && !files::supports_history(Path::new(relative)) {
+        return Ok(json!({"status":"ok","untracked":true}));
+    }
+    let database = storage::history_path_for_root(root)?;
+    let turn = folio_history::Turn {
+        database: &database, session: &request.session_id, supports: files::supports_history,
+        entry: request.arguments["turnId"].as_str().ok_or_else(|| Error::other("缺少用户轮次"))?,
+    };
+    if operation == "apply_edits" {
+        return Ok(match folio_ai_tools::edit::execute_with_history(tools,root,params,cancel,Some(&turn)) {
+            Ok(output) => output.into_rpc_result(),
+            Err(folio_ai_tools::edit::EditExecError::Cancelled) => folio_ai_tools::cancelled_rpc_result(),
+        });
+    }
+    let key = relative.replace('\\', "/");
+    let path = root.join(&key);
+    let parent = dunce::canonicalize(path.parent().ok_or_else(|| Error::other("文件路径无效"))?)?;
+    if !parent.starts_with(root) { return Err(Error::other("文件位于项目外")); }
+    let text = params["content"].as_str().ok_or_else(|| Error::other("缺少正文"))?;
+    let _guard = folio_history::lock_writer(&database)?;
+    let before = match files::project_path(root,&key) {
+        Ok(full) => Some(files::read_document_at(&full)?),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if before.as_ref().map(|d| d.text.as_str()) == Some(text) { return Ok(json!({"status":"ok"})); }
+    if text.len() > 4 * 1024 * 1024 || text.contains('\0') {
+        return Err(Error::other("正文超出文本编辑器支持范围"));
+    }
+    folio_history::with_history(&database, |db| {
+        let id = db.prepare_agent(
+            &turn,
+            &key,
+            before.as_ref().map(|d| d.text.as_bytes()),
+            text.as_bytes(),
+        )?;
+        if let Some(before_doc) = &before {
+            let unchanged = fs::read(&path)
+                .map(|bytes| bytes == before_doc.text.as_bytes())
+                .unwrap_or(false);
+            if !unchanged {
+                db.cancel(id)?;
+                return Err(Error::other("文件在写入期间发生了变化").into());
+            }
+            fs::write(&path, text)?;
+        } else {
+            fs::File::create_new(&path)?.write_all(text.as_bytes())?;
+        }
+        db.finish(id)
+            .map_err(|e| Error::other(format!("正文已写入，本地历史待核对：{e}")))?;
+        Ok(())
+    })
+    .map_err(Error::other)?;
+    Ok(json!({"status":"ok"}))
 }
 
 pub fn project_key(cwd: &Path) -> String {
@@ -469,6 +541,41 @@ impl Host {
 mod tests {
     use super::{WorkspaceToolAction, WorkspaceToolRequest};
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires isolated FOLIO_USER_DATA ending in history-trash-probe"]
+    fn local_history_records_sdk_and_batch_writes_in_one_turn() {
+        use crate::storage;
+        let data = storage::data_directory().unwrap();
+        assert!(data.ends_with("history-trash-probe"));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"),"old").unwrap();
+        let mut config = storage::load_projects().unwrap();
+        let previous = config.projects.clone();
+        let project = storage::add_project(&mut config,root).unwrap();
+        storage::save_projects(&config,&previous).unwrap();
+        let tools = folio_ai_tools::NativeToolEngine::new();
+        let request = WorkspaceToolRequest::from_host_message(json!({
+            "type":"workspace_tool_request","channel":"native_local","id":"1",
+            "projectKey":super::project_key(root),"sessionId":"s","turnId":"t"
+        })).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        super::record_mutation(&tools,root,&request,"save_source",
+            &json!({"path":"a.md","content":"second"}),&cancel).unwrap();
+        let result = super::record_mutation(&tools,root,&request,"apply_edits",
+            &json!({"edits":[{"path":"a.md","hunks":[{"target":"second","replacement":"third"}]},
+                {"path":"b.txt","create":"new"}]}),&cancel).unwrap();
+        assert_eq!(result["isError"],false,"{result}");
+        let database = storage::history_path(Some(&project.id)).unwrap();
+        let db = folio_history::History::open(&database).unwrap();
+        let segments = db.segments("s","t").unwrap();
+        assert_eq!(segments.len(),2);
+        assert_eq!(db.content(segments[0].before.as_ref().unwrap()).unwrap(),b"old");
+        assert_eq!(db.content(&segments[0].after).unwrap(),b"third");
+        assert!(segments[1].before.is_none());
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(),b"new");
+    }
 
     #[test]
     fn workspace_tool_request_keeps_its_channel_and_operation_arguments() {

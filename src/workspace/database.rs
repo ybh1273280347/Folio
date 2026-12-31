@@ -872,7 +872,7 @@ impl Workspace {
                     .map_err(|e| e.to_string())?;
                 if let Some(next_text) = update(&disk.text) {
                     let saved = self
-                        .save_workspace_document(&rel_path, &next_text, &disk.revision)
+                        .save_workspace_document(&rel_path, &next_text, &disk.revision, cx)
                         .map_err(|e| e.to_string())?;
                     if saved.is_err() {
                         return Err(crate::i18n::tags::ERR_ANN_DISK_CHANGED.get().to_owned());

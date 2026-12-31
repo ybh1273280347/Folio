@@ -48,6 +48,7 @@ mod command;
 mod code_preview;
 mod code_ui;
 mod cull;
+mod diff;
 mod direct;
 mod document;
 mod editor;
@@ -91,6 +92,7 @@ mod toolbar;
 
 pub use bracket_match::{is_bracket_byte, matching_bracket_pair};
 pub use command::{BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand};
+pub use diff::{DiffBlockAction, DiffBlockKind, DiffChange, DiffChangeKind};
 pub use document::{BlockRef, DocumentRef};
 pub use editor::BlockEditorModel;
 pub use element::BlockEditor;

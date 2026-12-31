@@ -802,6 +802,17 @@ impl Render for ChatPane {
                                                     .justify_end()
                                                     .pt(SPACING.inline_tight)
                                                     .gap(SPACING.inline_tight)
+                                                    .when_some(entry_id.as_ref().filter(|_| !editing), |row, id| {
+                                                        let turn = id.clone();
+                                                        let root = session.cwd.clone();
+                                                        let session = session.runtime_id.clone();
+                                                        row.child(crate::ui::button(("review-turn", msg_idx), "本轮修改")
+                                                            .on_click(cx.listener(move |_,_,_,cx| {
+                                                                cx.emit(AiPaneEvent::ReviewTurn {
+                                                                    session: session.clone(), turn: turn.clone(), root: root.clone(),
+                                                                });
+                                                            })))
+                                                    })
                                                     .when(!editing && !display_text.is_empty(), |row| {
                                                         row.child(ai_copy_button(
                                                             SharedString::from(format!(

@@ -82,6 +82,9 @@ version = "1"
 [dependencies.ropey]
 version = "1.6.1"
 
+[dependencies.similar]
+version = "2.7"
+
 [dependencies.unicode-general-category]
 version = "1.1.0"
 

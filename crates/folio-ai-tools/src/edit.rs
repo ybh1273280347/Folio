@@ -966,6 +966,80 @@ enum CommitError {
     RollbackIncomplete { message: String, failures: Vec<String> },
 }
 
+fn commit_recorded(
+    engine: &NativeToolEngine,
+    plans: &mut [FilePlan],
+    cancel: &AtomicBool,
+    turn: Option<&folio_history::Turn<'_>>,
+) -> Result<(), CommitError> {
+    let Some(turn) = turn else { return commit_plans(engine, plans, cancel) };
+    let _guard = folio_history::lock_writer(turn.database)
+        .map_err(|e| CommitError::RolledBack(format!("本地历史加锁失败：{e}")))?;
+    let mut tracked: Vec<(usize, String)> = Vec::new();
+    let mut raw_items: Vec<(usize, String, Option<&[u8]>, &[u8])> = Vec::new();
+    for (index, plan) in plans.iter().enumerate() {
+        if plan.is_no_op || !(turn.supports)(&plan.canonical_path) {
+            continue;
+        }
+        let Some(next) = &plan.output else { continue };
+        let path = plan
+            .canonical_path
+            .strip_prefix(&plan.real_root)
+            .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        tracked.push((index, path.clone()));
+        raw_items.push((index, path, plan.original_buffer.as_deref(), next.as_slice()));
+    }
+    if raw_items.is_empty() {
+        return commit_plans(engine, plans, cancel);
+    }
+
+    // Prepare all files in ONE WAL SQLite transaction on a pooled connection.
+    let ids = folio_history::with_history(turn.database, |db| {
+        let items: Vec<folio_history::AgentWriteItem<'_>> = raw_items
+            .iter()
+            .map(|(_, path, before, after)| folio_history::AgentWriteItem {
+                path: path.as_str(),
+                before: *before,
+                after,
+            })
+            .collect();
+        db.prepare_agent_batch(turn, &items)
+    })
+    .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?;
+    drop(raw_items);
+
+    let result = commit_plans(engine, plans, cancel);
+
+    // Confirm or cancel the entire batch in ONE SQLite transaction.
+    let mut failures = Vec::new();
+    let finalize = folio_history::with_history(turn.database, |db| {
+        match &result {
+            Ok(()) => db.finish_batch(&ids)?,
+            Err(CommitError::RolledBack(_)) => db.cancel_batch(&ids)?,
+            Err(CommitError::RollbackIncomplete { .. }) => {
+                for (index, path) in &tracked {
+                    if let Err(error) = db.reconcile_file(path, &plans[*index].canonical_path) {
+                        failures.push(format!("{path}: {error}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = finalize {
+        failures.push(error.to_string());
+    }
+    if !failures.is_empty() {
+        return Err(CommitError::RollbackIncomplete {
+            message: format!("本地历史待核对：{}", failures.join(", ")),
+            failures,
+        });
+    }
+    result
+}
+
 fn commit_plans(
     engine: &NativeToolEngine,
     plans: &mut [FilePlan],
@@ -1059,6 +1133,16 @@ pub fn execute_apply_edits(
     project_root: &Path,
     input: &Value,
     cancel: &AtomicBool,
+) -> Result<ToolExecutionOutput, EditExecError> {
+    execute_with_history(engine, project_root, input, cancel, None)
+}
+
+pub fn execute_with_history(
+    engine: &NativeToolEngine,
+    project_root: &Path,
+    input: &Value,
+    cancel: &AtomicBool,
+    turn: Option<&folio_history::Turn<'_>>,
 ) -> Result<ToolExecutionOutput, EditExecError> {
     if cancel.load(Ordering::Acquire) {
         return Err(EditExecError::Cancelled);
@@ -1317,6 +1401,7 @@ pub fn execute_apply_edits(
 
     apply_batch(
         engine,
+        turn,
         ordered_items,
         validation_errors,
         best_effort,
@@ -1327,6 +1412,7 @@ pub fn execute_apply_edits(
 
 fn apply_batch(
     engine: &NativeToolEngine,
+    turn: Option<&folio_history::Turn<'_>>,
     items: Vec<MergedEntry>,
     mut validation_errors: Vec<String>,
     best_effort: bool,
@@ -1539,7 +1625,7 @@ fn apply_batch(
         if best_effort {
             for plan in plans {
                 let mut single = [plan];
-                match commit_plans(engine, &mut single, cancel) {
+                match commit_recorded(engine, &mut single, cancel, turn) {
                     Ok(()) => {
                         let [done] = single;
                         committed_plans.push(done);
@@ -1562,7 +1648,7 @@ fn apply_batch(
                 }
             }
         } else {
-            match commit_plans(engine, &mut plans, cancel) {
+            match commit_recorded(engine, &mut plans, cancel, turn) {
                 Ok(()) => committed_plans = plans,
                 Err(CommitError::RolledBack(msg)) => {
                     return Ok(ToolExecutionOutput {

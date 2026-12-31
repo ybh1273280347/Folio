@@ -81,7 +81,7 @@ impl Workspace {
         self.close_document_pane(path, PaneRole::Reading, false, window, cx);
     }
 
-    pub(in crate::workspace) fn render_reading_pane(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workspace) fn render_reading_pane(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
         let close = path.to_owned();
         let key = PaneKey::reading(path);
@@ -311,6 +311,9 @@ impl Workspace {
             ));
 
         titlebar = titlebar.child(tab_pill).child(div().flex_1().min_w(px(4.)));
+        if markdown.is_some() || reading_editor.is_some() {
+            titlebar = titlebar.child(self.history_toggle(key.clone(), cx));
+        }
 
         if let Some(md_pane) = markdown {
             titlebar = view::markdown_toolbar_actions(
@@ -379,6 +382,9 @@ impl Workspace {
         }
 
         pane = pane.child(titlebar);
+        if let Some(history) = self.history_surface(&key, window, cx) {
+            return pane.child(history).into_any_element();
+        }
         if let Some(viewer) = self.documents.viewer(&key) {
             pane = pane.child(div().flex_1().min_h_0().child(viewer));
         } else if let Some(markdown) = markdown {

@@ -84,6 +84,14 @@ flowchart LR
 
 ## 数据由谁维护
 
+### 本地历史
+
+- [storage](src/storage.rs) 负责项目根目录到空间 ID、历史库路径的映射。Pi 原生写入按请求注册的项目根目录定位。独立文件共用 loose.sqlite3。
+- [folio-history](crates/folio-history/src/lib.rs) 负责快照、批次、待核对记录、增量链、查询和保留策略。需要协调磁盘写入与待确认记录的入口先取空间级 `lock_writer`，再借用连接。连接回调内禁止反向取写锁或重复借用同一连接。纯库内检查点修改由 SQLite 事务保护。
+- [历史抽屉](src/workspace/documents/history.rs) 协调版本选择与搜索，视图由同名子目录的 timeline、preview 和 modals 绘制。[AI 历史工具](src/workspace/tools/history.rs) 解析请求，检查点与恢复计划由独立子模块处理。计划生成后释放连接和写锁，再由 [restore](src/workspace/documents/restore.rs) 复核磁盘、草稿和项目归属并执行恢复。历史库不直接修改文档缓冲区。
+
+### 其他数据
+
 | 数据 | 权威来源与写入入口 |
 | --- | --- |
 | 文档与草稿 | 文档保存于原路径。[DocumentBuffer](src/workspace/documents/buffer.rs) 持有当前草稿、已保存快照和外部冲突，统一处理保存、磁盘同步和删除。[workspace/documents.rs](src/workspace/documents.rs) 统一项目文档和独立文件的版本化读写。前台与 AI 编译共用 [批量保存](src/workspace/documents/save_batch.rs)。前台按顺序保存并在首次失败时停止，AI 编译在任何写入前拒绝已知冲突或删除。Markdown 批注通过文档模块取得草稿快照并在提交时复核，保存成功同时提交共享正文和磁盘版本。数据库和知识库通过文档模块取得仍有对应文件的未保存草稿；删除后的草稿保留给编辑与退出提示，但不进入查询。 |

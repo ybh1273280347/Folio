@@ -1158,7 +1158,8 @@ impl Session {
                     ConfirmationContent::Message(message)
                 };
                 let trash_approval = req["trashApproval"].as_bool() == Some(true);
-                if self.auto_approve_shell && (command_approval || trash_approval) {
+                let history_approval = req["historyApproval"].as_bool() == Some(true);
+                if self.auto_approve_shell && (command_approval || trash_approval || history_approval) {
                     if let Some(client) = &self.client {
                         let _ = client.respond_extension_confirm(&id, true);
                     }
