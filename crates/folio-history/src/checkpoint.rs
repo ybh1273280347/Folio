@@ -356,6 +356,83 @@ impl History {
         }))
     }
 
+    /// Update a checkpoint's name, note, and pinned state without altering its captured files.
+    pub fn update_checkpoint(
+        &mut self,
+        id: i64,
+        name: &str,
+        note: &str,
+        pinned: bool,
+    ) -> Result<CheckpointDetail> {
+        let name = validate_checkpoint_name(name)?;
+        let note = note.trim();
+        ensure!(
+            note.chars().count() <= MAX_CHECKPOINT_NOTE_CHARS,
+            "检查点备注不能超过 {MAX_CHECKPOINT_NOTE_CHARS} 个字符"
+        );
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT created, source, pinned FROM checkpoints WHERE id=?",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            )
+            .optional()?;
+        let Some((created, source, was_pinned)) = current else {
+            bail!("未找到要编辑的检查点");
+        };
+        let duplicate = tx
+            .query_row(
+                "SELECT 1 FROM checkpoints WHERE name=?1 AND id!=?2",
+                params![name, id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if duplicate {
+            bail!("检查点名称已存在：{name}");
+        }
+        if pinned && !was_pinned {
+            Self::ensure_pinned_quota(&tx, 1)?;
+        }
+        tx.execute(
+            "UPDATE checkpoints SET name=?1, note=?2, pinned=?3 WHERE id=?4",
+            params![name, note, pinned, id],
+        )?;
+        if pinned && !was_pinned {
+            Self::ensure_pinned_bytes_quota(&tx)?;
+        }
+        let mut stmt = tx.prepare(
+            "SELECT cf.path, cf.hash, c.size
+             FROM checkpoint_files cf
+             JOIN contents c ON c.hash = cf.hash
+             WHERE cf.checkpoint=?
+             ORDER BY cf.path ASC",
+        )?;
+        let files = stmt
+            .query_map([id], |r| {
+                Ok(CheckpointFile {
+                    path: r.get(0)?,
+                    hash: r.get(1)?,
+                    size: r.get::<_, u32>(2)? as usize,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        tx.commit()?;
+        Ok(CheckpointDetail {
+            id,
+            name: name.to_owned(),
+            note: note.to_owned(),
+            created,
+            source,
+            pinned,
+            files,
+        })
+    }
+
     /// Toggle whether a checkpoint is protected from automatic time/size pruning.
     pub fn set_checkpoint_pinned(&mut self, id: i64, pinned: bool) -> Result<bool> {
         let tx = self

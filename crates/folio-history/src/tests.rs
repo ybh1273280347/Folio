@@ -375,9 +375,15 @@ fn checkpoints_survive_pruning_when_pinned_relocate_on_rename_and_upgrade_legacy
         }],
     })?;
 
+    // Updating a checkpoint renames/updates note & pin while guarding duplicate names.
+    let renamed = h.update_checkpoint(pinned_cp.id, "milestone-1-renamed", "已更新说明", true)?;
+    assert_eq!(renamed.name, "milestone-1-renamed");
+    assert_eq!(renamed.note, "已更新说明");
+    assert!(h.update_checkpoint(pinned_cp.id, "temp-cp", "", true).is_err());
+
     // Folder rename relocates both entries and checkpoint_files.
     h.relocate(&[("docs".into(), "archive".into())], true)?;
-    let relocated = h.checkpoint("milestone-1")?.expect("checkpoint exists");
+    let relocated = h.checkpoint("milestone-1-renamed")?.expect("checkpoint exists");
     assert_eq!(relocated.files[0].path, "archive/a.md");
     assert_eq!(h.list_checkpoints(Some("archive/a.md"), 10, None)?.items.len(), 2);
 
@@ -386,7 +392,7 @@ fn checkpoints_survive_pruning_when_pinned_relocate_on_rename_and_upgrade_legacy
     History::prune(&h.0, i64::MAX / 2, 0)?;
     assert!(h.entries("archive/a.md")?.is_empty());
     assert!(h.checkpoint(&unpinned_cp.name)?.is_none());
-    assert!(h.checkpoint(&pinned_cp.name)?.is_some());
+    assert!(h.checkpoint(&renamed.name)?.is_some());
     assert_eq!(h.content(&pinned_cp.files[0].hash)?, b"important draft");
 
     // Unpinning and deleting releases the last content blob cleanly to 0 bytes.

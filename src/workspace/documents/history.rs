@@ -7,7 +7,10 @@ use crate::ui::{
     self, FolioTooltipExt as _, RADIUS, SPACING, SharedSelectionIndicator, with_folio_tooltip,
 };
 use chrono::{Datelike as _, Weekday};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::{
+    diff::{Diff, DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState},
+    input::InputState,
+};
 use markdown_editor::{BlockEditor, BlockEditorState, CalloutStyle, DiffBlockAction, DiffChange};
 use similar::{ChangeTag, DiffTag, TextDiff};
 use std::{ops::Range, sync::Arc};
@@ -52,9 +55,39 @@ impl Author {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AuthorFilter {
+enum TimelineFilter {
     All,
+    CheckpointsOnly,
     AgentOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckpointMeta {
+    id: i64,
+    name: String,
+    note: String,
+    pinned: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SearchHitInfo {
+    line_number: usize,
+    excerpt: String,
+    match_count: usize,
+}
+
+enum CheckpointModalMode {
+    Create { snapshot_text: String },
+    Edit { id: i64 },
+}
+
+struct CheckpointModal {
+    mode: CheckpointModalMode,
+    source_label: String,
+    name_input: Entity<InputState>,
+    note_input: Entity<InputState>,
+    pinned: bool,
+    error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +102,7 @@ enum CompareTarget {
 
 #[derive(Clone, Debug)]
 struct Version {
+    started: i64,
     time_label: String,
     time_with_seconds: String,
     author: Author,
@@ -78,6 +112,7 @@ struct Version {
     prev_time_label: Option<String>,
     is_current: bool,
     is_baseline: bool,
+    checkpoint: Option<CheckpointMeta>,
 }
 
 struct LineChange {
@@ -157,10 +192,15 @@ pub(super) struct Drawer {
     scroll: ScrollHandle,
     database: PathBuf,
     versions: Vec<Version>,
-    filter: AuthorFilter,
+    filter: TimelineFilter,
     has_agent_versions: bool,
+    has_checkpoints: bool,
+    search_input: Entity<InputState>,
+    search_query: String,
+    search_hits: HashMap<String, SearchHitInfo>,
+    checkpoint_modal: Option<CheckpointModal>,
     selection_indicator: SharedSelectionIndicator<usize>,
-    filter_indicator: SharedSelectionIndicator<AuthorFilter>,
+    filter_indicator: SharedSelectionIndicator<TimelineFilter>,
     compare_indicator: SharedSelectionIndicator<CompareTarget>,
     /// Reusable read-only WYSIWYG editor for Markdown history previews & inline diffs.
     editor: Option<Entity<BlockEditorState>>,
@@ -309,6 +349,7 @@ fn build_versions(
             }
         };
         versions.push(Version {
+            started: rev.started,
             time_label,
             time_with_seconds,
             author,
@@ -318,10 +359,16 @@ fn build_versions(
             prev_time_label: None,
             is_current,
             is_baseline,
+            checkpoint: None,
         });
     }
 
-    // Disambiguate adjacent versions that landed within the exact same minute.
+    disambiguate_version_times(&mut versions);
+    populate_prev_time_labels(&mut versions);
+    versions
+}
+
+fn disambiguate_version_times(versions: &mut [Version]) {
     let mut needs_seconds = vec![false; versions.len()];
     for i in 1..versions.len() {
         if versions[i - 1].time_label == versions[i].time_label {
@@ -334,16 +381,17 @@ fn build_versions(
             v.time_label = v.time_with_seconds.clone();
         }
     }
+}
 
-    // Populate human-readable predecessor labels so the UI always tells the user
-    // exactly which two versions are being compared.
+fn populate_prev_time_labels(versions: &mut [Version]) {
     for i in 0..versions.len() {
         let Some(prev_hash) = versions[i].prev_hash.clone() else {
+            versions[i].prev_time_label = None;
             continue;
         };
         let label = versions[i + 1..]
             .iter()
-            .find(|older| older.hash == prev_hash)
+            .find(|older| older.detail != "已归档标签" && older.hash == prev_hash)
             .map(|older| {
                 if older.is_baseline {
                     format!("初始版本 ({})", older.time_label)
@@ -354,8 +402,142 @@ fn build_versions(
             .unwrap_or_else(|| "上一版本".to_owned());
         versions[i].prev_time_label = Some(label);
     }
+}
 
-    versions
+fn merge_checkpoints_into_versions(
+    mut versions: Vec<Version>,
+    checkpoints: Vec<(folio_history::CheckpointDetail, String)>,
+    today: chrono::NaiveDate,
+) -> Vec<Version> {
+    if checkpoints.is_empty() {
+        return versions;
+    }
+    let mut standalone: Vec<(i64, usize, Version)> = Vec::new();
+    for (order, (cp, hash)) in checkpoints.into_iter().enumerate() {
+        let meta = CheckpointMeta {
+            id: cp.id,
+            name: cp.name,
+            note: cp.note,
+            pinned: cp.pinned,
+        };
+        if let Some(existing) = versions
+            .iter_mut()
+            .find(|v| v.hash == hash && v.checkpoint.is_none())
+        {
+            existing.checkpoint = Some(meta);
+        } else {
+            let (time_label, time_with_seconds) = format_version_time(cp.created, today);
+            standalone.push((
+                cp.created,
+                order,
+                Version {
+                    started: cp.created,
+                    time_label,
+                    time_with_seconds,
+                    author: Author::from_source(&cp.source),
+                    detail: "已归档标签",
+                    hash,
+                    prev_hash: None,
+                    prev_time_label: None,
+                    is_current: false,
+                    is_baseline: false,
+                    checkpoint: Some(meta),
+                },
+            ));
+        }
+    }
+    if standalone.is_empty() {
+        return versions;
+    }
+    let mut merged: Vec<(i64, u8, usize, Version)> =
+        Vec::with_capacity(versions.len() + standalone.len());
+    for (started, order, version) in standalone {
+        merged.push((started, 0, order, version));
+    }
+    for (order, version) in versions.drain(..).enumerate() {
+        merged.push((version.started, 1, order, version));
+    }
+    merged.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut out: Vec<Version> = merged.into_iter().map(|(_, _, _, v)| v).collect();
+    disambiguate_version_times(&mut out);
+    populate_prev_time_labels(&mut out);
+    out
+}
+
+fn load_versions_with_checkpoints(
+    db: &folio_history::History,
+    path: &str,
+    current_saved_revision: &str,
+    buffer_dirty: bool,
+    today: chrono::NaiveDate,
+) -> io::Result<Vec<Version>> {
+    let entries = db.entries(path).map_err(io::Error::other)?;
+    let base = build_versions(&entries, current_saved_revision, buffer_dirty, today);
+    let summaries = db
+        .list_checkpoints(Some(path), 200, None)
+        .map_err(io::Error::other)?
+        .items;
+    let mut checkpoints = Vec::with_capacity(summaries.len());
+    for summary in summaries {
+        if let Some(detail) = db.checkpoint(&summary.name).map_err(io::Error::other)?
+            && let Some(hash) = detail
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .map(|file| file.hash.clone())
+        {
+            checkpoints.push((detail, hash));
+        }
+    }
+    Ok(merge_checkpoints_into_versions(base, checkpoints, today))
+}
+
+fn truncate_excerpt(line: &str, max_chars: usize) -> String {
+    let trimmed = line.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    }
+}
+
+fn collect_search_hits(
+    db: &folio_history::History,
+    path: &str,
+    query: &str,
+) -> io::Result<HashMap<String, SearchHitInfo>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let result = db
+        .search_text(
+            &folio_history::SearchScope {
+                path: Some(path.to_owned()),
+                ..folio_history::SearchScope::default()
+            },
+            trimmed,
+            false,
+            300,
+        )
+        .map_err(io::Error::other)?;
+    let mut hits: HashMap<String, SearchHitInfo> = HashMap::new();
+    for item in result.matches {
+        hits.entry(item.hash)
+            .and_modify(|info| info.match_count += 1)
+            .or_insert_with(|| SearchHitInfo {
+                line_number: item.line_number,
+                excerpt: truncate_excerpt(&item.line_text, 44),
+                match_count: 1,
+            });
+    }
+    Ok(hits)
 }
 
 fn default_compare_for_version(v: &Version, preferred: Option<CompareTarget>) -> CompareTarget {
@@ -569,9 +751,14 @@ impl Workspace {
             db.reconcile(path, &disk.revision)
                 .map_err(io::Error::other)?;
             let today = chrono::Local::now().date_naive();
-            let entries = db.entries(path).map_err(io::Error::other)?;
             let buffer = &self.documents.open[path].buffer;
-            versions = build_versions(&entries, &buffer.saved().revision, buffer.is_dirty(), today);
+            versions = load_versions_with_checkpoints(
+                &db,
+                path,
+                &buffer.saved().revision,
+                buffer.is_dirty(),
+                today,
+            )?;
         }
 
         let is_markdown = files::is_markdown(path);
@@ -588,6 +775,14 @@ impl Workspace {
             )
         });
         let has_agent_versions = versions.iter().any(|v| v.author == Author::Agent);
+        let has_checkpoints = versions.iter().any(|v| v.checkpoint.is_some());
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索历史内容…"));
+        cx.subscribe_in(&search_input, window, |app, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                app.run_history_search(cx);
+            }
+        })
+        .detach();
         let initial = (!versions.is_empty()).then_some(0);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -602,8 +797,13 @@ impl Workspace {
             path: path.to_owned(),
             database,
             versions,
-            filter: AuthorFilter::All,
+            filter: TimelineFilter::All,
             has_agent_versions,
+            has_checkpoints,
+            search_input,
+            search_query: String::new(),
+            search_hits: HashMap::new(),
+            checkpoint_modal: None,
             selection_indicator: SharedSelectionIndicator::default(),
             filter_indicator: SharedSelectionIndicator::default(),
             compare_indicator: SharedSelectionIndicator::default(),
@@ -813,6 +1013,386 @@ impl Workspace {
         }
     }
 
+    fn run_history_search(&mut self, cx: &mut Context<Self>) {
+        let Some((database, path, query)) = self.documents.history.as_ref().map(|drawer| {
+            (
+                drawer.database.clone(),
+                drawer.path.clone(),
+                drawer.search_input.read(cx).value().trim().to_owned(),
+            )
+        }) else {
+            return;
+        };
+        let hits = if query.is_empty() || !database.exists() {
+            HashMap::new()
+        } else {
+            match folio_history::History::open(&database)
+                .map_err(io::Error::other)
+                .and_then(|db| collect_search_hits(&db, &path, &query))
+            {
+                Ok(hits) => hits,
+                Err(error) => {
+                    self.report(error, cx);
+                    return;
+                }
+            }
+        };
+        let target_idx = {
+            let drawer = self.documents.history.as_mut().unwrap();
+            drawer.search_query = query;
+            drawer.search_hits = hits;
+            drawer.list.set_offset(point(px(0.), px(0.)));
+            let visible = drawer.visible_indices();
+            let current = drawer.preview.as_ref().map(|p| p.selected);
+            if current.is_some_and(|idx| visible.contains(&idx)) {
+                None
+            } else {
+                visible.first().copied()
+            }
+        };
+        if let Some(idx) = target_idx {
+            let compare = self
+                .documents
+                .history
+                .as_ref()
+                .and_then(|d| d.preview.as_ref())
+                .map(|p| p.compare);
+            if let Err(error) = self.select_version(idx, compare, cx) {
+                self.report(error, cx);
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn clear_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((search_input, focus)) = self
+            .documents
+            .history
+            .as_ref()
+            .map(|d| (d.search_input.clone(), d.focus.clone()))
+        else {
+            return;
+        };
+        search_input.update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some(drawer) = self.documents.history.as_mut() {
+            drawer.search_query.clear();
+            drawer.search_hits.clear();
+        }
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn open_tag_modal_for_version(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((database, hash, source_label)) = self.documents.history.as_ref().and_then(|d| {
+            let v = d.versions.get(index)?;
+            Some((d.database.clone(), v.hash.clone(), v.time_label.clone()))
+        }) else {
+            return;
+        };
+        let snapshot_text = match folio_history::History::open(&database)
+            .and_then(|db| db.content_text(&hash))
+        {
+            Ok(text) => text,
+            Err(error) => {
+                self.report(error, cx);
+                return;
+            }
+        };
+        self.show_checkpoint_modal(
+            CheckpointModalMode::Create { snapshot_text },
+            source_label,
+            "",
+            "",
+            true,
+            window,
+            cx,
+        );
+    }
+
+    fn open_edit_tag_modal_for_version(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((cp, source_label)) = self.documents.history.as_ref().and_then(|d| {
+            let v = d.versions.get(index)?;
+            Some((v.checkpoint.clone()?, v.time_label.clone()))
+        }) else {
+            return;
+        };
+        self.show_checkpoint_modal(
+            CheckpointModalMode::Edit { id: cp.id },
+            source_label,
+            &cp.name,
+            &cp.note,
+            cp.pinned,
+            window,
+            cx,
+        );
+    }
+
+    fn show_checkpoint_modal(
+        &mut self,
+        mode: CheckpointModalMode,
+        source_label: String,
+        initial_name: &str,
+        initial_note: &str,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如：初稿完成、重构前备份"));
+        let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("备注说明（可选）"));
+        if !initial_name.is_empty() {
+            let val = initial_name.to_owned();
+            name_input.update(cx, |input, cx| input.set_value(val, window, cx));
+        }
+        if !initial_note.is_empty() {
+            let val = initial_note.to_owned();
+            note_input.update(cx, |input, cx| input.set_value(val, window, cx));
+        }
+        cx.subscribe_in(&name_input, window, |app, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                app.submit_checkpoint_modal(window, cx);
+            } else if matches!(event, InputEvent::Change)
+                && let Some(modal) = app
+                    .documents
+                    .history
+                    .as_mut()
+                    .and_then(|d| d.checkpoint_modal.as_mut())
+            {
+                modal.error = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&note_input, window, |app, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                app.submit_checkpoint_modal(window, cx);
+            }
+        })
+        .detach();
+        let name_focus = name_input.focus_handle(cx);
+        if let Some(drawer) = self.documents.history.as_mut() {
+            drawer.checkpoint_modal = Some(CheckpointModal {
+                mode,
+                source_label,
+                name_input,
+                note_input,
+                pinned,
+                error: None,
+            });
+            window.focus(&name_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn close_checkpoint_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drawer) = self.documents.history.as_mut() {
+            drawer.checkpoint_modal = None;
+            let focus = drawer.focus.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn submit_checkpoint_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((database, path, name, note, pinned, edit_id, snapshot_text)) =
+            self.documents.history.as_ref().and_then(|d| {
+                let modal = d.checkpoint_modal.as_ref()?;
+                let (edit_id, snapshot_text) = match &modal.mode {
+                    CheckpointModalMode::Create { snapshot_text } => {
+                        (None, Some(snapshot_text.clone()))
+                    }
+                    CheckpointModalMode::Edit { id } => (Some(*id), None),
+                };
+                Some((
+                    d.database.clone(),
+                    d.path.clone(),
+                    modal.name_input.read(cx).value().trim().to_owned(),
+                    modal.note_input.read(cx).value().trim().to_owned(),
+                    modal.pinned,
+                    edit_id,
+                    snapshot_text,
+                ))
+            })
+        else {
+            return;
+        };
+        let saved = {
+            let _guard = folio_history::WRITER.lock().unwrap();
+            folio_history::History::open(&database).and_then(|mut db| {
+                if let Some(id) = edit_id {
+                    db.update_checkpoint(id, &name, &note, pinned)
+                } else {
+                    let bytes = snapshot_text.as_deref().unwrap_or_default().as_bytes();
+                    db.create_checkpoint(&folio_history::CheckpointInput {
+                        name: &name,
+                        note: &note,
+                        source: "user",
+                        pinned,
+                        files: vec![folio_history::CheckpointFileInput {
+                            path: &path,
+                            content: bytes,
+                        }],
+                    })
+                }
+            })
+        };
+        match saved {
+            Ok(detail) => {
+                if let Some(drawer) = self.documents.history.as_mut() {
+                    drawer.checkpoint_modal = None;
+                    let focus = drawer.focus.clone();
+                    window.focus(&focus, cx);
+                }
+                if let Err(error) = self.refresh_history_versions(None, cx) {
+                    self.report(error, cx);
+                } else {
+                    let msg = if edit_id.is_some() {
+                        format!("已更新标签「{}」", detail.name)
+                    } else {
+                        format!("已打标签「{}」", detail.name)
+                    };
+                    self.report(msg, cx);
+                }
+            }
+            Err(error) => {
+                if let Some(modal) = self
+                    .documents
+                    .history
+                    .as_mut()
+                    .and_then(|d| d.checkpoint_modal.as_mut())
+                {
+                    modal.error = Some(error.to_string());
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn delete_checkpoint(&mut self, checkpoint_id: i64, cx: &mut Context<Self>) {
+        let Some(database) = self.documents.history.as_ref().map(|d| d.database.clone()) else {
+            return;
+        };
+        let result = {
+            let _guard = folio_history::WRITER.lock().unwrap();
+            folio_history::History::open(&database)
+                .and_then(|mut db| db.delete_checkpoint(checkpoint_id))
+        };
+        match result {
+            Ok(_) => {
+                if let Err(error) = self.refresh_history_versions(None, cx) {
+                    self.report(error, cx);
+                } else {
+                    self.report("已删除标签", cx);
+                }
+            }
+            Err(error) => self.report(error, cx),
+        }
+    }
+
+    fn refresh_history_versions(
+        &mut self,
+        prefer_hash: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let Some((database, path, query, current_hash)) =
+            self.documents.history.as_ref().map(|d| {
+                let current_hash = d
+                    .preview
+                    .as_ref()
+                    .and_then(|p| d.versions.get(p.selected))
+                    .map(|v| v.hash.clone());
+                (
+                    d.database.clone(),
+                    d.path.clone(),
+                    d.search_query.clone(),
+                    current_hash,
+                )
+            })
+        else {
+            return Ok(());
+        };
+        let (refreshed, hits) = if database.try_exists()? {
+            let _guard = folio_history::WRITER.lock().unwrap();
+            let db = folio_history::History::open(&database).map_err(io::Error::other)?;
+            let buffer = &self.documents.open[&path].buffer;
+            let today = chrono::Local::now().date_naive();
+            let versions = load_versions_with_checkpoints(
+                &db,
+                &path,
+                &buffer.saved().revision,
+                buffer.is_dirty(),
+                today,
+            )?;
+            let hits = collect_search_hits(&db, &path, &query)?;
+            (versions, hits)
+        } else {
+            (Vec::new(), HashMap::new())
+        };
+
+        let reselect = {
+            let drawer = self.documents.history.as_mut().unwrap();
+            drawer.has_agent_versions = refreshed.iter().any(|v| v.author == Author::Agent);
+            drawer.has_checkpoints = refreshed.iter().any(|v| v.checkpoint.is_some());
+            if drawer.filter == TimelineFilter::CheckpointsOnly && !drawer.has_checkpoints {
+                drawer.filter = TimelineFilter::All;
+            }
+            if drawer.filter == TimelineFilter::AgentOnly && !drawer.has_agent_versions {
+                drawer.filter = TimelineFilter::All;
+            }
+            drawer.versions = refreshed;
+            drawer.search_hits = hits;
+
+            let visible = drawer.visible_indices();
+            if prefer_hash.is_none()
+                && let Some(cur_hash) = current_hash.as_deref()
+                && let Some(same_idx) = drawer
+                    .versions
+                    .iter()
+                    .position(|v| v.hash == cur_hash)
+                    .filter(|idx| visible.contains(idx))
+                && let Some(preview) = drawer.preview.as_mut()
+            {
+                // Preserve the active preview untouched when tagging/editing/deleting.
+                preview.selected = same_idx;
+                None
+            } else {
+                let picked = prefer_hash
+                    .and_then(|h| drawer.versions.iter().position(|v| v.hash == h))
+                    .filter(|idx| visible.contains(idx))
+                    .or_else(|| visible.first().copied());
+                if picked.is_none() {
+                    drawer.preview = None;
+                }
+                picked
+            }
+        };
+
+        if let Some(idx) = reselect {
+            let preferred_compare = (prefer_hash.is_some()).then(|| {
+                if idx == 0 {
+                    CompareTarget::Previous
+                } else {
+                    CompareTarget::Current
+                }
+            });
+            self.select_version(idx, preferred_compare, cx)?;
+        } else {
+            cx.notify();
+        }
+        Ok(())
+    }
+
     fn step_history_change(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(drawer) = self.documents.history.as_mut() else {
             return;
@@ -945,35 +1525,7 @@ impl Workspace {
                     .and_then(|d| d.versions.get(selected))
                     .map(|v| v.hash.clone())
             };
-            if database.try_exists()? {
-                let _guard = folio_history::WRITER.lock().unwrap();
-                let db = folio_history::History::open(&database).map_err(io::Error::other)?;
-                let entries = db.entries(&path).map_err(io::Error::other)?;
-                let buffer = &self.documents.open[&path].buffer;
-                let today = chrono::Local::now().date_naive();
-                let refreshed =
-                    build_versions(&entries, &buffer.saved().revision, buffer.is_dirty(), today);
-                if let Some(drawer) = self.documents.history.as_mut() {
-                    drawer.has_agent_versions =
-                        refreshed.iter().any(|v| v.author == Author::Agent);
-                    drawer.versions = refreshed;
-                }
-            }
-            let next_idx = target_hash
-                .as_deref()
-                .and_then(|h| {
-                    self.documents
-                        .history
-                        .as_ref()
-                        .and_then(|d| d.versions.iter().position(|v| v.hash == h))
-                })
-                .unwrap_or(0);
-            let next_compare = if next_idx == 0 {
-                CompareTarget::Previous
-            } else {
-                CompareTarget::Current
-            };
-            self.select_version(next_idx, Some(next_compare), cx)?;
+            self.refresh_history_versions(target_hash.as_deref(), cx)?;
         } else {
             self.close_history(window, cx);
         }
@@ -1023,6 +1575,7 @@ impl Workspace {
     fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let drawer = self.documents.history.as_mut().unwrap();
         drawer.open = false;
+        drawer.checkpoint_modal = None;
         if let Some(p) = drawer.preview.as_mut() {
             p.restore_modal = None;
         }
@@ -1089,6 +1642,7 @@ impl Workspace {
             .as_ref()
             .and_then(|p| self.restore_blocked_reason(&drawer.path, &p.compared_draft));
         let restore_modal = drawer.restore_modal(&self.settings, blocked_reason, window, cx);
+        let checkpoint_modal = drawer.checkpoint_modal(window, cx);
 
         Some(
             div()
@@ -1105,28 +1659,42 @@ impl Workspace {
                 .bg(rgb(palette.surface))
                 .on_action(
                     cx.listener(|app, _: &crate::workspace::Dismiss, window, cx| {
-                        let has_modal = app
+                        let (has_cp_modal, has_restore_modal, search_active) = app
                             .documents
                             .history
                             .as_ref()
-                            .and_then(|d| d.preview.as_ref())
-                            .is_some_and(|p| p.restore_modal.is_some());
-                        if has_modal {
+                            .map(|d| {
+                                (
+                                    d.checkpoint_modal.is_some(),
+                                    d.preview
+                                        .as_ref()
+                                        .is_some_and(|p| p.restore_modal.is_some()),
+                                    !d.search_query.is_empty()
+                                        || d.search_input.focus_handle(cx).is_focused(window),
+                                )
+                            })
+                            .unwrap_or((false, false, false));
+                        if has_cp_modal {
+                            app.close_checkpoint_modal(window, cx);
+                        } else if has_restore_modal {
                             app.close_restore_modal(cx);
+                        } else if search_active {
+                            app.clear_history_search(window, cx);
                         } else {
                             app.close_history(window, cx);
                         }
                         cx.stop_propagation();
                     }),
                 )
-                .on_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
-                    let has_modal = app
-                        .documents
-                        .history
-                        .as_ref()
-                        .and_then(|d| d.preview.as_ref())
-                        .is_some_and(|p| p.restore_modal.is_some());
-                    if has_modal {
+                .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                    let busy_input = app.documents.history.as_ref().is_some_and(|d| {
+                        d.checkpoint_modal.is_some()
+                            || d.preview
+                                .as_ref()
+                                .is_some_and(|p| p.restore_modal.is_some())
+                            || d.search_input.focus_handle(cx).is_focused(window)
+                    });
+                    if busy_input {
                         return;
                     }
                     let mods = event.keystroke.modifiers;
@@ -1181,6 +1749,7 @@ impl Workspace {
                 .child(drawer.page(&self.settings, window, cx))
                 .child(timeline)
                 .children(restore_modal)
+                .children(checkpoint_modal)
                 .into_any_element(),
         )
     }
@@ -1188,12 +1757,17 @@ impl Workspace {
 
 impl Drawer {
     fn visible_indices(&self) -> Vec<usize> {
+        let searching = !self.search_query.is_empty();
         self.versions
             .iter()
             .enumerate()
-            .filter(|(_, v)| match self.filter {
-                AuthorFilter::All => true,
-                AuthorFilter::AgentOnly => v.author == Author::Agent,
+            .filter(|(_, v)| {
+                let matches_filter = match self.filter {
+                    TimelineFilter::All => true,
+                    TimelineFilter::CheckpointsOnly => v.checkpoint.is_some(),
+                    TimelineFilter::AgentOnly => v.author == Author::Agent,
+                };
+                matches_filter && (!searching || self.search_hits.contains_key(&v.hash))
             })
             .map(|(i, _)| i)
             .collect()
@@ -1204,6 +1778,7 @@ impl Drawer {
         let is_dark = palette.is_dark();
         let text = rgb(palette.text);
         let muted = rgb(palette.muted);
+        let accent = rgb(palette.accent);
         let divider = palette.subtle_divider();
         let selection_bg = if is_dark {
             rgb(palette.selection)
@@ -1213,6 +1788,7 @@ impl Drawer {
         let hover_bg = rgb(palette.hover).opacity(if is_dark { 0.55 } else { 0.6 });
         let visible = self.visible_indices();
         let selected_index = self.preview.as_ref().map(|p| p.selected);
+        let searching = !self.search_query.is_empty();
 
         let header = div()
             .h(px(HEADER_HEIGHT))
@@ -1250,13 +1826,47 @@ impl Drawer {
                     .on_click(cx.listener(|app, _, window, cx| app.close_history(window, cx))),
             );
 
-        let filter_bar = self.has_agent_versions.then(|| {
+        let search_bar = div()
+            .px(SPACING.inset_compact)
+            .pt(SPACING.inline)
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline_tight)
+            .child(ui::SearchField::new("history-search", &self.search_input).surface_bg())
+            .when(searching, |col| {
+                col.child(
+                    div()
+                        .px(px(4.))
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .child(if visible.is_empty() {
+                            "未找到匹配的历史版本".to_owned()
+                        } else {
+                            format!("匹配 {} 个历史版本", visible.len())
+                        }),
+                )
+            });
+
+        let filter_bar = (self.has_agent_versions || self.has_checkpoints).then(|| {
             let pill_bg = rgb(palette.surface);
             let track_bg = if is_dark {
                 rgb(palette.hover).opacity(0.6)
             } else {
                 rgb(palette.border).opacity(0.45)
             };
+            let mut modes: Vec<(TimelineFilter, &'static str, Option<Rgba>)> =
+                vec![(TimelineFilter::All, "全部", None)];
+            if self.has_checkpoints {
+                modes.push((TimelineFilter::CheckpointsOnly, "标签", Some(accent)));
+            }
+            if self.has_agent_versions {
+                modes.push((
+                    TimelineFilter::AgentOnly,
+                    "仅 AI",
+                    Some(Author::Agent.dot_color(is_dark)),
+                ));
+            }
             div()
                 .px(SPACING.inset_compact)
                 .pt(SPACING.inline)
@@ -1277,16 +1887,7 @@ impl Drawer {
                                 .radius(px(5.))
                                 .animated(!cx.reduce_motion()),
                         )
-                        .children([
-                            (AuthorFilter::All, "全部", None),
-                            (
-                                AuthorFilter::AgentOnly,
-                                "仅 AI",
-                                Some(Author::Agent.dot_color(is_dark)),
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(mode, label, dot)| {
+                        .children(modes.into_iter().map(|(mode, label, dot)| {
                             let active = self.filter == mode;
                             div()
                                 .id(("history-filter", mode as usize))
@@ -1372,7 +1973,23 @@ impl Drawer {
                         let v = &self.versions[index];
                         let selected = selected_index == Some(index);
                         let dot_color = v.author.dot_color(is_dark);
-                        let tooltip = if v.is_baseline {
+                        let hit = searching
+                            .then(|| self.search_hits.get(&v.hash))
+                            .flatten();
+                        let row_group = SharedString::from(format!("history-row-{index}"));
+                        let pressed_bg = rgb(palette.pressed);
+                        let danger_fg = rgb(palette.danger);
+                        let danger_bg = palette.danger_surface();
+                        let tooltip = if let Some(cp) = &v.checkpoint {
+                            if cp.note.is_empty() {
+                                format!("{} · 标签「{}」", v.time_with_seconds, cp.name)
+                            } else {
+                                format!(
+                                    "{} · 标签「{}」\n{}",
+                                    v.time_with_seconds, cp.name, cp.note
+                                )
+                            }
+                        } else if v.is_baseline {
                             format!("{} · 初始版本", v.time_with_seconds)
                         } else {
                             format!("{} · {}", v.time_with_seconds, v.detail)
@@ -1383,8 +2000,89 @@ impl Drawer {
                             rgb(palette.surface).opacity(0.85)
                         };
 
+                        let row_actions: AnyElement = if let Some(cp) = &v.checkpoint {
+                            let cp_id = cp.id;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(("history-tag-edit", index))
+                                        .size(px(22.))
+                                        .rounded(RADIUS.chip)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .opacity(0.0)
+                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                        .hover(move |s| s.bg(pressed_bg).text_color(text))
+                                        .folio_tooltip("history-list", "编辑标签")
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            cx.stop_propagation();
+                                            app.open_edit_tag_modal_for_version(index, window, cx);
+                                        }))
+                                        .child(ui::icon(IconName::PencilLine).size(px(12.))),
+                                )
+                                .child(
+                                    div()
+                                        .id(("history-tag-delete", index))
+                                        .size(px(22.))
+                                        .rounded(RADIUS.chip)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .opacity(0.0)
+                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                        .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
+                                        .folio_tooltip("history-list", "删除标签")
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            cx.stop_propagation();
+                                            app.delete_checkpoint(cp_id, cx);
+                                        }))
+                                        .child(ui::icon(IconName::Trash).size(px(12.))),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id(("history-tag-add", index))
+                                .size(px(22.))
+                                .flex_shrink_0()
+                                .rounded(RADIUS.chip)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(muted)
+                                .opacity(0.0)
+                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                .hover(move |s| s.bg(pressed_bg).text_color(text))
+                                .folio_tooltip("history-list", "打标签")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.open_tag_modal_for_version(index, window, cx);
+                                }))
+                                .child(ui::icon(IconName::Tag).size(px(12.)))
+                                .into_any_element()
+                        };
+
                         div()
                             .id(("history-version", index))
+                            .group(row_group)
                             .relative()
                             .w_full()
                             .rounded(RADIUS.control)
@@ -1442,6 +2140,8 @@ impl Drawer {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .h(px(20.))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
@@ -1454,11 +2154,84 @@ impl Drawer {
                                     )
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(muted)
                                             .child(v.author.label()),
-                                    ),
+                                    )
+                                    .child(row_actions),
                             )
+                            .when_some(v.checkpoint.as_ref(), |row, cp| {
+                                row.child(
+                                    div()
+                                        .w_full()
+                                        .pt(px(1.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .child(
+                                            ui::icon(IconName::Tag)
+                                                .size(px(11.))
+                                                .flex_shrink_0()
+                                                .text_color(accent),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(text)
+                                                .truncate()
+                                                .child(cp.name.clone()),
+                                        )
+                                        .when(cp.pinned, |tag_row| {
+                                            tag_row.child(
+                                                ui::icon(IconName::Pin)
+                                                    .size(px(10.5))
+                                                    .flex_shrink_0()
+                                                    .text_color(muted),
+                                            )
+                                        })
+                                        .when(!cp.note.is_empty(), |tag_row| {
+                                            tag_row
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(muted)
+                                                        .child("·"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(11.))
+                                                        .text_color(muted)
+                                                        .child(cp.note.clone()),
+                                                )
+                                        }),
+                                )
+                            })
+                            .when_some(hit, |row, info| {
+                                let suffix = if info.match_count > 1 {
+                                    format!(" (+{})", info.match_count - 1)
+                                } else {
+                                    String::new()
+                                };
+                                row.child(
+                                    div()
+                                        .w_full()
+                                        .pt(px(2.))
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(accent)
+                                        .child(format!(
+                                            "L{}: {}{}",
+                                            info.line_number, info.excerpt, suffix
+                                        )),
+                                )
+                            })
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 let (focus, compare) = {
                                     let drawer = app.documents.history.as_ref().unwrap();
@@ -1483,6 +2256,7 @@ impl Drawer {
             .border_color(divider)
             .bg(rgb(palette.background))
             .child(header)
+            .child(search_bar)
             .children(filter_bar)
             .child(list)
     }
@@ -1573,11 +2347,42 @@ impl Drawer {
                     .items_center()
                     .gap(SPACING.inline)
                     .min_w_0()
+                    .when_some(v.checkpoint.as_ref(), |row, cp| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .min_w_0()
+                                .child(
+                                    ui::icon(IconName::Tag)
+                                        .size(px(13.))
+                                        .flex_shrink_0()
+                                        .text_color(rgb(palette.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text_color)
+                                        .truncate()
+                                        .child(cp.name.clone()),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(text_color)
+                            .font_weight(if v.checkpoint.is_some() {
+                                FontWeight::NORMAL
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if v.checkpoint.is_some() {
+                                muted
+                            } else {
+                                text_color
+                            })
                             .whitespace_nowrap()
                             .child(v.time_label.clone()),
                     )
@@ -1594,7 +2399,7 @@ impl Drawer {
                                 .child("当前版本"),
                         )
                     })
-                    .when(!v.is_current, |row| {
+                    .when(!v.is_current && v.checkpoint.is_none(), |row| {
                         row.child(
                             div()
                                 .flex()
@@ -1967,7 +2772,7 @@ impl Drawer {
                 &self.scroll,
                 settings,
                 px(88.),
-                p.restore_modal.is_none(),
+                p.restore_modal.is_none() && self.checkpoint_modal.is_none(),
                 floating_pill,
                 window,
                 cx,
@@ -2406,6 +3211,257 @@ impl Drawer {
                 .into_any_element(),
         )
     }
+
+    fn checkpoint_modal(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Option<AnyElement> {
+        let modal = self.checkpoint_modal.as_ref()?;
+        let palette = crate::theme::palette();
+        let is_dark = palette.is_dark();
+        let text = rgb(palette.text);
+        let muted = rgb(palette.muted);
+        let accent = rgb(palette.accent);
+        let divider = palette.subtle_divider();
+        let backdrop = rgba(if is_dark { 0x00000094 } else { 0x0000005c });
+        let pinned = modal.pinned;
+        let is_edit = matches!(modal.mode, CheckpointModalMode::Edit { .. });
+        let modal_title = if is_edit { "编辑标签" } else { "打标签" };
+        let submit_label = if is_edit { "保存修改" } else { "保存标签" };
+
+        Some(
+            div()
+                .id("history-checkpoint-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(backdrop)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _, window, cx| {
+                        app.close_checkpoint_modal(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("history-checkpoint-dialog")
+                        .occlude()
+                        .w(px(400.))
+                        .max_w(relative(0.92))
+                        .rounded(px(12.))
+                        .bg(palette.elevated_surface())
+                        .border_1()
+                        .border_color(palette.card_border())
+                        .shadow(palette.modal_shadow())
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .px(px(20.))
+                                .py(px(14.))
+                                .border_b_1()
+                                .border_color(divider)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(text)
+                                                .child(
+                                                    ui::icon(IconName::Tag)
+                                                        .size(px(14.))
+                                                        .text_color(accent),
+                                                )
+                                                .child(modal_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(muted)
+                                                .child(format!("目标版本：{}", modal.source_label)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("history-cp-close")
+                                        .ghost()
+                                        .compact()
+                                        .size(px(26.))
+                                        .rounded(RADIUS.chip)
+                                        .icon(ui::icon(IconName::Close).size(px(14.)))
+                                        .accessibility_label("关闭")
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            app.close_checkpoint_modal(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p(px(20.))
+                                .flex()
+                                .flex_col()
+                                .gap(SPACING.inset)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(SPACING.inline_tight)
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(text)
+                                                .child("标签名称"),
+                                        )
+                                        .child(
+                                            ui::TextField::new(&modal.name_input).surface_bg(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(SPACING.inline_tight)
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(text)
+                                                .child("备注（可选）"),
+                                        )
+                                        .child(
+                                            ui::TextField::new(&modal.note_input).surface_bg(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("history-cp-pin-toggle")
+                                        .flex()
+                                        .items_center()
+                                        .gap(SPACING.inline)
+                                        .px(px(8.))
+                                        .py(px(7.))
+                                        .rounded(RADIUS.control)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(palette.hover)))
+                                        .on_click(cx.listener(|app, _, _, cx| {
+                                            if let Some(m) = app
+                                                .documents
+                                                .history
+                                                .as_mut()
+                                                .and_then(|d| d.checkpoint_modal.as_mut())
+                                            {
+                                                m.pinned = !m.pinned;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(15.))
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(if pinned {
+                                                    accent
+                                                } else {
+                                                    palette.card_border()
+                                                })
+                                                .when(pinned, |b| b.bg(accent))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(pinned, |b| {
+                                                    b.child(
+                                                        ui::icon(IconName::Check)
+                                                            .size(px(10.5))
+                                                            .text_color(rgb(palette.on_accent)),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(1.))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(text)
+                                                        .child("永久固定"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(muted)
+                                                        .child("不受 30 天和容量上限自动清理影响"),
+                                                ),
+                                        ),
+                                )
+                                .when_some(modal.error.as_ref(), |col, error| {
+                                    let (bg, border, fg) = palette.warning_badge();
+                                    col.child(
+                                        div()
+                                            .px(px(10.))
+                                            .py(px(7.))
+                                            .rounded(RADIUS.control)
+                                            .bg(bg)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_size(px(11.5))
+                                            .text_color(fg)
+                                            .child(error.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px(px(20.))
+                                .py(px(12.))
+                                .border_t_1()
+                                .border_color(divider)
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(SPACING.inline)
+                                .child(
+                                    button("history-cp-cancel", "取消")
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            app.close_checkpoint_modal(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    ui::button_primary("history-cp-submit", submit_label)
+                                        .min_h(px(30.))
+                                        .px(px(14.))
+                                        .text_size(px(12.5))
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            app.submit_checkpoint_modal(window, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -2482,5 +3538,41 @@ mod tests {
         assert_eq!(stats.hunks, 2);
         assert_eq!(stats.added_lines, 2);
         assert_eq!(stats.removed_lines, 1);
+    }
+
+    #[test]
+    fn checkpoints_merge_into_timeline_and_keep_search_excerpts() {
+        let today = chrono::Local::now().date_naive();
+        let now = chrono::Utc::now().timestamp();
+        let entries = vec![folio_history::Entry {
+            id: 1,
+            started: now - 600,
+            source: "save".into(),
+            before: "h0".into(),
+            after: "h1".into(),
+            interrupted: false,
+        }];
+        let base = build_versions(&entries, "h1", false, today);
+        let cp = folio_history::CheckpointDetail {
+            id: 9,
+            name: "交稿前".into(),
+            note: "给导师审阅".into(),
+            created: now,
+            source: "user".into(),
+            pinned: true,
+            files: vec![folio_history::CheckpointFile {
+                path: "paper.md".into(),
+                hash: "h1".into(),
+                size: 12,
+            }],
+        };
+        let merged = super::merge_checkpoints_into_versions(base, vec![(cp, "h1".into())], today);
+        // Tag attaches directly to the matching version row without duplicating it.
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].hash, "h1");
+        assert_eq!(merged[0].checkpoint.as_ref().unwrap().name, "交稿前");
+        assert!(merged[0].checkpoint.as_ref().unwrap().pinned);
+        assert!(merged[1].is_baseline);
+        assert_eq!(super::truncate_excerpt("   hello world   ", 8), "hello w…");
     }
 }
