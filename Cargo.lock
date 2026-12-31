@@ -2745,6 +2745,7 @@ dependencies = [
  "markup5ever_rcdom",
  "regex",
  "ropey 1.6.1",
+ "similar",
  "unicode-general-category",
  "unicode-segmentation",
 ]

@@ -88,6 +88,20 @@ impl BlockEditorModel {
         Ok(())
     }
 
+    /// Replace the underlying document tree directly (used for read-only diff projections).
+    pub(crate) fn replace_document(&mut self, mut doc: EditorDocument) {
+        doc.revision = self.doc.revision + 1;
+        doc.structure_revision = self.doc.structure_revision + 1;
+        doc.frame_revision = self.doc.frame_revision + 1;
+        self.doc = doc;
+        self.source = super::source::SourceDocument::empty();
+        self.source_cache.borrow_mut().take();
+        self.prefix_cache.borrow_mut().take();
+        self.selection = BlockSelection::caret(self.doc.first_body_caret());
+        self.stored_marks = None;
+        self.history.clear();
+    }
+
     /// Current Markdown, including the original spelling of untouched syntax.
     pub fn source(&self) -> String {
         self.source_snapshot().text().to_string()

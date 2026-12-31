@@ -767,6 +767,7 @@ pub struct BlockEditorState {
     hovered_image: Option<BlockPosition>,
     hovered_image_grip: Option<f32>,
     pub(crate) readonly: bool,
+    pub(crate) diff_overlay: Option<super::diff::DiffOverlay>,
     image_policy: super::ImagePolicy,
     image_source: Option<Arc<dyn Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync>>,
     submit_policy: SubmitPolicy,
@@ -960,6 +961,7 @@ impl BlockEditorState {
             hovered_image: None,
             hovered_image_grip: None,
             readonly: false,
+            diff_overlay: None,
             toolbar_hidden: false,
             image_policy: super::ImagePolicy::default(),
             image_source: None,
@@ -1443,6 +1445,7 @@ impl BlockEditorState {
         self.fold_scroll_anchor_active.set(false);
         self.reveal_selection_folds();
         self.projection.invalidate();
+        self.diff_overlay = None;
         self.search_cache.get_mut().take();
         cx.notify();
         Ok(())
@@ -1468,9 +1471,84 @@ impl BlockEditorState {
         self.composition_open = false;
         self.pending_paste = None;
         self.projection.invalidate();
+        self.diff_overlay = None;
         self.search_cache.get_mut().take();
         cx.notify();
         Ok(())
+    }
+
+    /// Replace the read-only editor with a merged WYSIWYG diff between
+    /// `base_markdown` and `target_markdown`, returning navigable change spans.
+    pub fn set_diff_sources(
+        &mut self,
+        base_markdown: &str,
+        target_markdown: &str,
+        is_dark: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<super::diff::DiffChange>, SharedString> {
+        let built = super::diff::build_diff_document(
+            base_markdown,
+            target_markdown,
+            self.model.doc.extensions.clone(),
+            is_dark,
+        )?;
+        self.model.replace_document(built.doc);
+        self.diff_overlay = Some(built.overlay);
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
+        self.image_resize = None;
+        self.image_caption_edit = None;
+        self.reset_code_preview_selection();
+        self.fold_open.clear();
+        self.fold_motion.clear();
+        self.fold_body_heights
+            .lock()
+            .expect("fold body heights")
+            .clear();
+        self.fold_collapsed_heights
+            .lock()
+            .expect("fold collapsed heights")
+            .clear();
+        self.fold_scroll_anchor_active.set(false);
+        self.marked = None;
+        self.composition_open = false;
+        self.pending_paste = None;
+        self.projection.invalidate();
+        self.search_cache.get_mut().take();
+        cx.notify();
+        Ok(built.changes)
+    }
+
+    /// Highlight a specific diff change and smoothly scroll its primary block into view.
+    pub fn set_active_diff_change(
+        &mut self,
+        change_index: Option<usize>,
+        jump_block: Option<BlockId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(overlay) = self.diff_overlay.as_mut() {
+            overlay.active_change = change_index;
+        }
+        if let Some(block) = jump_block {
+            let pos = self.model.doc.first_leaf_in(block);
+            let _ = self.model.set_selection(BlockSelection::caret(pos));
+            self.reveal_selection_folds();
+            self.reveal.set(true);
+            self.navigation_jump.set(Some(pos.block));
+        }
+        cx.notify();
+    }
+
+    /// Attach or clear the hover action button shown on diff-decorated blocks.
+    pub fn set_diff_block_action(
+        &mut self,
+        action: Option<super::diff::DiffBlockAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(overlay) = self.diff_overlay.as_mut() {
+            overlay.action = action;
+            cx.notify();
+        }
     }
 
     /// Project a saved highlight removal onto the live blocks without a caret reveal
