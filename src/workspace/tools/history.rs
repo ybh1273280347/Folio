@@ -508,13 +508,21 @@ fn build_unified_diff(
     (stats, out, truncated)
 }
 
-fn open_history_if_exists(database: &Path) -> Result<Option<History>, Failure> {
-    match database.try_exists() {
-        Ok(true) => History::open(database)
-            .map(Some)
-            .map_err(|e| Failure::new("history_unavailable", e.to_string())),
-        Ok(false) => Ok(None),
-        Err(e) => Err(Failure::new("history_unavailable", e.to_string())),
+fn with_history_opt<T>(
+    database: &Path,
+    op: impl FnOnce(Option<&mut History>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let mut op = Some(op);
+    let mut outcome: Option<Result<T, Failure>> = None;
+    let found = folio_history::with_history_if_exists(database, |db| {
+        outcome = Some((op.take().expect("op called once"))(Some(db)));
+        Ok(())
+    })
+    .map_err(|e| Failure::new("history_unavailable", e.to_string()))?;
+    if found.is_some() {
+        outcome.expect("pooled history callback executed")
+    } else {
+        (op.take().expect("op called once"))(None)
     }
 }
 
@@ -695,7 +703,22 @@ fn execute_log(
         .clamp(1, MAX_LOG_LIMIT);
     let since = parse_time_bound(params.since.as_ref(), false)?;
     let until = parse_time_bound(params.until.as_ref(), true)?;
-    let db = open_history_if_exists(database)?;
+    with_history_opt(database, |db| {
+        execute_log_with_db(db.as_deref(), root, open_buffers, current_session, params, limit, since, until)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_log_with_db(
+    db: Option<&History>,
+    root: &Path,
+    open_buffers: &HashMap<String, OpenBufferInfo>,
+    current_session: &str,
+    params: LogParams,
+    limit: usize,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<Value, Failure> {
 
     if let Some(raw_path) = params.path.as_deref().filter(|p| !p.trim().is_empty())
         && !params.turns_only
@@ -735,31 +758,18 @@ fn execute_log(
             .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
         let head_hash = timeline.first().map(|r| r.hash.clone());
 
-        // Map checkpoints pointing to this file so labels surface directly in `log`.
+        // Map checkpoints pointing to this file in ONE SQL query (no N+1 lookups).
         let mut cp_by_hash: HashMap<String, Vec<String>> = HashMap::new();
         let mut all_cp_for_file: Vec<(String, String, i64, String, bool)> = Vec::new();
-        let cp_summaries = db
-            .list_checkpoints(Some(&path), 200, None)
-            .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-            .items;
-        for summary in cp_summaries {
-            if let Some(detail) = db
-                .checkpoint(&summary.name)
-                .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-                && let Some(file) = detail.files.iter().find(|f| f.path == path)
-            {
-                cp_by_hash
-                    .entry(file.hash.clone())
-                    .or_default()
-                    .push(detail.name.clone());
-                all_cp_for_file.push((
-                    detail.name,
-                    file.hash.clone(),
-                    detail.created,
-                    detail.note,
-                    detail.pinned,
-                ));
-            }
+        let file_cps = db
+            .file_checkpoints(&path, 200)
+            .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
+        for cp in file_cps {
+            cp_by_hash
+                .entry(cp.hash.clone())
+                .or_default()
+                .push(cp.name.clone());
+            all_cp_for_file.push((cp.name, cp.hash, cp.created, cp.note, cp.pinned));
         }
         let timeline_hashes: BTreeSet<&str> = timeline.iter().map(|r| r.hash.as_str()).collect();
         let pinned_only_checkpoints: Vec<Value> = all_cp_for_file
@@ -944,15 +954,26 @@ fn execute_show(
     current_session: &str,
     params: ShowParams,
 ) -> Result<Value, Failure> {
-    let rev = params.rev.trim();
+    let rev = params.rev.trim().to_owned();
     if rev.is_empty() {
         return Err(Failure::new("invalid_request", "rev 不能为空。"));
     }
-    let db = open_history_if_exists(database)?;
+    with_history_opt(database, |db| {
+        execute_show_with_db(db, root, open_buffers, current_session, params, &rev)
+    })
+}
 
+fn execute_show_with_db(
+    db: Option<&mut History>,
+    root: &Path,
+    open_buffers: &HashMap<String, OpenBufferInfo>,
+    current_session: &str,
+    params: ShowParams,
+    rev: &str,
+) -> Result<Value, Failure> {
     if let Some(raw_path) = params.path.as_deref().filter(|p| !p.trim().is_empty()) {
         let path = normalize_rel_path(raw_path)?;
-        let resolved = resolve_file_content(db.as_ref(), root, open_buffers, &path, rev)?;
+        let resolved = resolve_file_content(db.as_deref(), root, open_buffers, &path, rev)?;
         if resolved.missing {
             return Err(Failure::new(
                 "file_not_found",
@@ -984,7 +1005,7 @@ fn execute_show(
         }));
     }
 
-    let Some(mut db) = db else {
+    let Some(db) = db else {
         return Err(Failure::new("history_empty", "当前空间还没有本地历史记录。"));
     };
 
@@ -1075,7 +1096,7 @@ fn execute_show(
 
     if let Some(turn_spec) = rev.strip_prefix("turn:") {
         let (session, turn, batch_id) =
-            resolve_turn_target(&db, params.session.as_deref(), turn_spec, current_session)?;
+            resolve_turn_target(db, params.session.as_deref(), turn_spec, current_session)?;
         let segments = {
             let _guard = folio_history::WRITER.lock().unwrap();
             db.reconcile_turn(&session, &turn, root)
@@ -1146,11 +1167,34 @@ fn execute_diff(
         None => None,
     };
 
-    let mut db = open_history_if_exists(database)?;
+    with_history_opt(database, |db| {
+        execute_diff_with_db(
+            db,
+            root,
+            open_buffers,
+            current_session,
+            params,
+            context_lines,
+            max_chars,
+            path_filter,
+        )
+    })
+}
 
+#[allow(clippy::too_many_arguments)]
+fn execute_diff_with_db(
+    mut db: Option<&mut History>,
+    root: &Path,
+    open_buffers: &HashMap<String, OpenBufferInfo>,
+    current_session: &str,
+    params: DiffParams,
+    context_lines: usize,
+    max_chars: usize,
+    path_filter: Option<String>,
+) -> Result<Value, Failure> {
     // Mode A: Batch or Turn diff
     if params.batch_id.is_some() || params.turn.is_some() {
-        let Some(db) = db.as_mut() else {
+        let Some(db) = db.as_deref_mut() else {
             return Err(Failure::new("history_empty", "当前空间还没有本地历史记录。"));
         };
         let mut pairs: Vec<(String, String, String, String, String, bool)> = Vec::new();
@@ -1264,7 +1308,7 @@ fn execute_diff(
             .strip_prefix("cp:")
             .or_else(|| from_spec.trim().strip_prefix("checkpoint:"))
     {
-        let Some(db) = db.as_ref() else {
+        let Some(db) = db.as_deref() else {
             return Err(Failure::new("history_empty", "当前空间还没有本地历史记录。"));
         };
         let from_cp = db
@@ -1400,9 +1444,9 @@ fn execute_diff(
         (None, None) => {
             // Smart Git-like default: compare HEAD vs WORKTREE if modified, else HEAD vs DRAFT if dirty, else HEAD~1 vs HEAD.
             let head_hash = db
-                .as_ref()
-                .and_then(|d| d.timeline(&path).ok())
-                .and_then(|t| t.into_iter().next().map(|r| r.hash));
+                .as_deref()
+                .and_then(|d| d.resolve_revision(&path, RevisionRef::TimelineOffset(0)).ok())
+                .map(|r| r.hash);
             let disk_hash = files::read_document(root, &path).ok().map(|d| d.revision);
             let open = open_buffers.get(&path);
             if head_hash.is_some() && disk_hash != head_hash {
@@ -1415,8 +1459,8 @@ fn execute_diff(
         }
     };
 
-    let from_content = resolve_file_content(db.as_ref(), root, open_buffers, &path, &from_spec)?;
-    let to_content = resolve_file_content(db.as_ref(), root, open_buffers, &path, &to_spec)?;
+    let from_content = resolve_file_content(db.as_deref(), root, open_buffers, &path, &from_spec)?;
+    let to_content = resolve_file_content(db.as_deref(), root, open_buffers, &path, &to_spec)?;
     let stat_only = params.stat_only.unwrap_or(false);
     let (stats, diff_text, truncated) = if stat_only {
         (
@@ -1545,17 +1589,6 @@ fn execute_search_bg(
         None
     };
 
-    let Some(db) = open_history_if_exists(database)? else {
-        return Ok(json!({
-            "status": "ok",
-            "query": params.query,
-            "regex": params.regex,
-            "matches": [],
-            "scanned_snapshots": 0,
-            "truncated": false,
-        }));
-    };
-
     let scope = SearchScope {
         path,
         path_prefix,
@@ -1564,25 +1597,25 @@ fn execute_search_bg(
         until,
     };
 
-    let result = if let Some(re) = compiled_regex {
-        db.search_lines_with(&scope, limit, |line| {
-            !cancelled.load(Ordering::Relaxed) && re.is_match(line)
-        })
-    } else {
-        let needle = params.query.clone();
-        let lowered = (!params.case_sensitive).then(|| needle.to_lowercase());
-        db.search_lines_with(&scope, limit, |line| {
-            if cancelled.load(Ordering::Relaxed) {
-                return false;
-            }
-            if let Some(lowered) = &lowered {
-                line.to_lowercase().contains(lowered)
-            } else {
-                line.contains(&needle)
-            }
-        })
-    }
-    .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
+    let result = with_history_opt(database, |db| {
+        let Some(db) = db else {
+            return Ok(folio_history::SearchResult {
+                matches: Vec::new(),
+                scanned_snapshots: 0,
+                truncated: false,
+            });
+        };
+        if let Some(re) = &compiled_regex {
+            db.search_lines_with(&scope, limit, |line| {
+                !cancelled.load(Ordering::Relaxed) && re.is_match(line)
+            })
+        } else {
+            db.search_text_with_cancel(&scope, &params.query, params.case_sensitive, limit, || {
+                cancelled.load(Ordering::Relaxed)
+            })
+        }
+        .map_err(|e| Failure::new("history_query_failed", e.to_string()))
+    })?;
 
     if cancelled.load(Ordering::Relaxed) {
         return Err(Failure::new("cancelled", "操作已取消。"));
@@ -1669,19 +1702,30 @@ impl Workspace {
                 self.start_history_search(request, database, params, cx);
             }
             HistoryOperation::Log { params } => {
-                let open_buffers = self.snapshot_open_buffers();
+                let open_buffers = match params.path.as_deref().filter(|p| !p.trim().is_empty()) {
+                    Some(raw) if !params.turns_only => self.snapshot_open_buffers(Some(raw)),
+                    _ => HashMap::new(),
+                };
                 let payload = execute_log(&database, &root, &open_buffers, &request.session_id, params)
                     .unwrap_or_else(Failure::result);
                 self.ai.read(cx).respond_workspace_tool(request, payload);
             }
             HistoryOperation::Show { params } => {
-                let open_buffers = self.snapshot_open_buffers();
+                let open_buffers = match params.path.as_deref().filter(|p| !p.trim().is_empty()) {
+                    Some(raw) => self.snapshot_open_buffers(Some(raw)),
+                    None => HashMap::new(),
+                };
                 let payload = execute_show(&database, &root, &open_buffers, &request.session_id, params)
                     .unwrap_or_else(Failure::result);
                 self.ai.read(cx).respond_workspace_tool(request, payload);
             }
             HistoryOperation::Diff { params } => {
-                let open_buffers = self.snapshot_open_buffers();
+                let target_path = params.path.as_deref().filter(|p| !p.trim().is_empty());
+                let open_buffers = if params.batch_id.is_some() || params.turn.is_some() {
+                    HashMap::new()
+                } else {
+                    self.snapshot_open_buffers(target_path)
+                };
                 let payload = execute_diff(&database, &root, &open_buffers, &request.session_id, params)
                     .unwrap_or_else(Failure::result);
                 self.ai.read(cx).respond_workspace_tool(request, payload);
@@ -1701,16 +1745,28 @@ impl Workspace {
         }
     }
 
-    fn snapshot_open_buffers(&self) -> HashMap<String, OpenBufferInfo> {
+    fn snapshot_open_buffers(&self, only_path: Option<&str>) -> HashMap<String, OpenBufferInfo> {
+        let normalized_target = only_path.and_then(|raw| normalize_rel_path(raw).ok());
         self.documents
             .open_buffers()
+            .filter(|(path, _)| {
+                normalized_target
+                    .as_deref()
+                    .is_none_or(|target| *path == target)
+            })
             .map(|(path, buffer)| {
+                let dirty = buffer.is_dirty();
                 let draft_text = buffer.text().to_owned();
-                let draft_revision = files::sha256_hex(draft_text.as_bytes());
+                // Clean buffers already have their exact SHA-256 cached in `saved().revision`.
+                let draft_revision = if dirty {
+                    files::sha256_hex(draft_text.as_bytes())
+                } else {
+                    buffer.saved().revision.clone()
+                };
                 (
                     path.to_owned(),
                     OpenBufferInfo {
-                        dirty: buffer.is_dirty(),
+                        dirty,
                         deleted: buffer.is_deleted(),
                         conflict: buffer.conflict().is_some(),
                         draft_text,
@@ -1838,7 +1894,15 @@ impl Workspace {
                     Some(raw) => Some(normalize_rel_path(raw)?),
                     None => None,
                 };
-                let Some(db) = open_history_if_exists(database)? else {
+                let page = with_history_opt(database, |db| {
+                    let Some(db) = db else {
+                        return Ok(None);
+                    };
+                    db.list_checkpoints(path_filter.as_deref(), limit, cursor)
+                        .map(Some)
+                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))
+                })?;
+                let Some(page) = page else {
                     return Ok(json!({
                         "status": "ok",
                         "action": "list",
@@ -1846,9 +1910,6 @@ impl Workspace {
                         "next_cursor": Value::Null,
                     }));
                 };
-                let page = db
-                    .list_checkpoints(path_filter.as_deref(), limit, cursor)
-                    .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
                 let checkpoints: Vec<Value> = page
                     .items
                     .into_iter()
@@ -1884,15 +1945,14 @@ impl Workspace {
                     .ok_or_else(|| {
                         Failure::new("invalid_request", "请提供检查点名称或编号 name_or_id。")
                     })?;
-                let Some(db) = open_history_if_exists(database)? else {
-                    return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
-                };
-                let Some(cp) = db
-                    .checkpoint(key)
-                    .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-                else {
-                    return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
-                };
+                let cp = with_history_opt(database, |db| {
+                    let Some(db) = db else {
+                        return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
+                    };
+                    db.checkpoint(key)
+                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
+                        .ok_or_else(|| Failure::new("not_found", format!("未找到检查点：{key}")))
+                })?;
                 let files: Vec<Value> = cp
                     .files
                     .into_iter()
@@ -1935,21 +1995,20 @@ impl Workspace {
                 {
                     self.expand_history_paths(paths)?
                 } else if params.scope.as_deref() == Some("recent_turn") {
-                    let Some(db) = open_history_if_exists(database)? else {
-                        return Err(Failure::new(
-                            "not_found",
-                            "当前会话还没有可归档的历史轮次修改。",
-                        ));
-                    };
-                    let page = db
-                        .list_turns(Some(current_session), 1, None)
-                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
-                    let Some(latest) = page.items.into_iter().next() else {
-                        return Err(Failure::new(
-                            "not_found",
-                            "当前会话还没有记录到 AI 修改轮次。",
-                        ));
-                    };
+                    let latest = with_history_opt(database, |db| {
+                        let Some(db) = db else {
+                            return Err(Failure::new(
+                                "not_found",
+                                "当前会话还没有可归档的历史轮次修改。",
+                            ));
+                        };
+                        let page = db
+                            .list_turns(Some(current_session), 1, None)
+                            .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
+                        page.items.into_iter().next().ok_or_else(|| {
+                            Failure::new("not_found", "当前会话还没有记录到 AI 修改轮次。")
+                        })
+                    })?;
                     latest
                         .paths
                         .into_iter()
@@ -2028,8 +2087,6 @@ impl Workspace {
 
                 let detail = {
                     let _guard = folio_history::WRITER.lock().unwrap();
-                    let mut db = History::open(database)
-                        .map_err(|e| Failure::new("history_write_failed", e.to_string()))?;
                     let file_inputs: Vec<CheckpointFileInput<'_>> = captured
                         .iter()
                         .map(|(path, bytes)| CheckpointFileInput {
@@ -2037,12 +2094,14 @@ impl Workspace {
                             content: bytes.as_slice(),
                         })
                         .collect();
-                    db.create_checkpoint(&CheckpointInput {
-                        name,
-                        note,
-                        source: "agent",
-                        pinned,
-                        files: file_inputs,
+                    folio_history::with_history(database, |db| {
+                        db.create_checkpoint(&CheckpointInput {
+                            name,
+                            note,
+                            source: "agent",
+                            pinned,
+                            files: file_inputs,
+                        })
                     })
                     .map_err(|e| Failure::new("checkpoint_failed", e.to_string()))?
                 };
@@ -2077,26 +2136,31 @@ impl Workspace {
                     })?;
                 let (updated, affected_paths) = {
                     let _guard = folio_history::WRITER.lock().unwrap();
-                    let Some(mut db) = open_history_if_exists(database)? else {
-                        return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
-                    };
-                    let existing = db
-                        .checkpoint(key)
-                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-                        .ok_or_else(|| Failure::new("not_found", format!("未找到检查点：{key}")))?;
-                    let next_name = params
-                        .new_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&existing.name);
-                    let next_note = params.note.as_deref().unwrap_or(&existing.note);
-                    let next_pinned = params.pinned.unwrap_or(existing.pinned);
-                    let updated = db
-                        .update_checkpoint(existing.id, next_name, next_note, next_pinned)
-                        .map_err(|e| Failure::new("checkpoint_failed", e.to_string()))?;
-                    let paths: Vec<String> = updated.files.iter().map(|f| f.path.clone()).collect();
-                    (updated, paths)
+                    with_history_opt(database, |db| {
+                        let Some(db) = db else {
+                            return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
+                        };
+                        let existing = db
+                            .checkpoint(key)
+                            .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
+                            .ok_or_else(|| {
+                                Failure::new("not_found", format!("未找到检查点：{key}"))
+                            })?;
+                        let next_name = params
+                            .new_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&existing.name);
+                        let next_note = params.note.as_deref().unwrap_or(&existing.note);
+                        let next_pinned = params.pinned.unwrap_or(existing.pinned);
+                        let updated = db
+                            .update_checkpoint(existing.id, next_name, next_note, next_pinned)
+                            .map_err(|e| Failure::new("checkpoint_failed", e.to_string()))?;
+                        let paths: Vec<String> =
+                            updated.files.iter().map(|f| f.path.clone()).collect();
+                        Ok((updated, paths))
+                    })?
                 };
                 self.refresh_open_history_drawer_if_affected(&affected_paths, cx);
                 Ok(json!({
@@ -2122,17 +2186,22 @@ impl Workspace {
                     })?;
                 let (deleted_name, deleted_id, affected_paths) = {
                     let _guard = folio_history::WRITER.lock().unwrap();
-                    let Some(mut db) = open_history_if_exists(database)? else {
-                        return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
-                    };
-                    let existing = db
-                        .checkpoint(key)
-                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-                        .ok_or_else(|| Failure::new("not_found", format!("未找到检查点：{key}")))?;
-                    let paths: Vec<String> = existing.files.iter().map(|f| f.path.clone()).collect();
-                    db.delete_checkpoint(existing.id)
-                        .map_err(|e| Failure::new("checkpoint_failed", e.to_string()))?;
-                    (existing.name, existing.id, paths)
+                    with_history_opt(database, |db| {
+                        let Some(db) = db else {
+                            return Err(Failure::new("not_found", format!("未找到检查点：{key}")));
+                        };
+                        let existing = db
+                            .checkpoint(key)
+                            .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
+                            .ok_or_else(|| {
+                                Failure::new("not_found", format!("未找到检查点：{key}"))
+                            })?;
+                        let paths: Vec<String> =
+                            existing.files.iter().map(|f| f.path.clone()).collect();
+                        db.delete_checkpoint(existing.id)
+                            .map_err(|e| Failure::new("checkpoint_failed", e.to_string()))?;
+                        Ok((existing.name, existing.id, paths))
+                    })?
                 };
                 self.refresh_open_history_drawer_if_affected(&affected_paths, cx);
                 Ok(json!({
@@ -2169,10 +2238,6 @@ impl Workspace {
             ));
         }
 
-        let Some(mut db) = open_history_if_exists(database)? else {
-            return Err(Failure::new("history_empty", "当前空间还没有本地历史记录。"));
-        };
-
         struct PlannedRestore {
             path: String,
             target_ref: String,
@@ -2183,172 +2248,181 @@ impl Workspace {
             allow_recreate: bool,
         }
 
-        let mut plan: Vec<PlannedRestore> = Vec::new();
-        let mut seen = BTreeSet::new();
+        // Release the pooled DB guard BEFORE calling `self.apply_restore` to avoid re-entrant pool locking.
+        let plan: Vec<PlannedRestore> = with_history_opt(database, |db| {
+            let Some(db) = db else {
+                return Err(Failure::new("history_empty", "当前空间还没有本地历史记录。"));
+            };
+            let mut plan: Vec<PlannedRestore> = Vec::new();
+            let mut seen = BTreeSet::new();
 
-        if let Some(file_specs) = params.files {
-            if file_specs.is_empty() || file_specs.len() > MAX_RESTORE_FILES {
-                return Err(Failure::new(
-                    "invalid_request",
-                    format!("`files` 必须包含 1 到 {MAX_RESTORE_FILES} 项。"),
-                ));
-            }
-            for spec in file_specs {
-                let path = normalize_rel_path(&spec.path)?;
-                if !seen.insert(path.clone()) {
+            if let Some(file_specs) = params.files {
+                if file_specs.is_empty() || file_specs.len() > MAX_RESTORE_FILES {
                     return Err(Failure::new(
                         "invalid_request",
-                        format!("恢复列表包含重复路径：{path}"),
+                        format!("`files` 必须包含 1 到 {MAX_RESTORE_FILES} 项。"),
                     ));
                 }
-                let rev_ref = RevisionRef::parse(&spec.rev)
-                    .map_err(|e| Failure::new("invalid_revision", e.to_string()))?;
-                let resolved = db
-                    .resolve_revision(&path, rev_ref)
-                    .map_err(|e| Failure::new("revision_not_found", e.to_string()))?;
-                let text = db
-                    .content_text(&resolved.hash)
-                    .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
-                let label = canonical_ref(
-                    resolved.entry_id,
-                    resolved.checkpoint.as_deref(),
-                    &resolved.hash,
-                );
-                plan.push(PlannedRestore {
-                    path,
-                    target_ref: format!("{} ({})", spec.rev.trim(), label),
-                    target: RestoreTarget::Content(text.clone()),
-                    target_text: Some(text),
-                    forced_expected_disk: None,
-                    pre_blocked: None,
-                    allow_recreate: params.recreate_missing,
-                });
-            }
-        } else if let Some(cp_key) = params.checkpoint {
-            let trimmed = cp_key
-                .trim()
-                .strip_prefix("cp:")
-                .or_else(|| cp_key.trim().strip_prefix("checkpoint:"))
-                .unwrap_or(cp_key.trim());
-            let cp = db
-                .checkpoint(trimmed)
-                .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-                .ok_or_else(|| Failure::new("not_found", format!("未找到检查点：{trimmed}")))?;
-            let subset: Option<BTreeSet<String>> = match params.paths {
-                Some(raw_list) if !raw_list.is_empty() => {
-                    let mut set = BTreeSet::new();
-                    for raw in raw_list {
-                        set.insert(normalize_rel_path(&raw)?);
+                for spec in file_specs {
+                    let path = normalize_rel_path(&spec.path)?;
+                    if !seen.insert(path.clone()) {
+                        return Err(Failure::new(
+                            "invalid_request",
+                            format!("恢复列表包含重复路径：{path}"),
+                        ));
                     }
-                    Some(set)
+                    let rev_ref = RevisionRef::parse(&spec.rev)
+                        .map_err(|e| Failure::new("invalid_revision", e.to_string()))?;
+                    let resolved = db
+                        .resolve_revision(&path, rev_ref)
+                        .map_err(|e| Failure::new("revision_not_found", e.to_string()))?;
+                    let text = db
+                        .content_text(&resolved.hash)
+                        .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
+                    let label = canonical_ref(
+                        resolved.entry_id,
+                        resolved.checkpoint.as_deref(),
+                        &resolved.hash,
+                    );
+                    plan.push(PlannedRestore {
+                        path,
+                        target_ref: format!("{} ({})", spec.rev.trim(), label),
+                        target: RestoreTarget::Content(text.clone()),
+                        target_text: Some(text),
+                        forced_expected_disk: None,
+                        pre_blocked: None,
+                        allow_recreate: params.recreate_missing,
+                    });
                 }
-                _ => None,
-            };
-            for file in cp.files {
-                if let Some(sub) = &subset
-                    && !sub.contains(&file.path)
-                {
-                    continue;
-                }
-                if plan.len() >= MAX_RESTORE_FILES {
-                    return Err(Failure::new(
-                        "too_many_files",
-                        format!(
-                            "单次最多恢复 {MAX_RESTORE_FILES} 个文件，请通过 `paths` 分批指定里程碑内的文件。"
-                        ),
-                    ));
-                }
-                let text = db
-                    .content_text(&file.hash)
-                    .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
-                plan.push(PlannedRestore {
-                    path: file.path,
-                    target_ref: format!("cp:{}", cp.name),
-                    target: RestoreTarget::Content(text.clone()),
-                    target_text: Some(text),
-                    forced_expected_disk: None,
-                    pre_blocked: None,
-                    allow_recreate: params.recreate_missing,
-                });
-            }
-            if plan.is_empty() {
-                return Err(Failure::new(
-                    "not_found",
-                    "指定里程碑中没有匹配 `paths` 的文件。",
-                ));
-            }
-        } else if let Some(turn_spec) = params.turn {
-            let (session, turn, _batch_id) = resolve_turn_target(
-                &db,
-                turn_spec.session.as_deref(),
-                &turn_spec.turn,
-                current_session,
-            )?;
-            let subset: Option<BTreeSet<String>> = match turn_spec.paths {
-                Some(raw_list) if !raw_list.is_empty() => {
-                    let mut set = BTreeSet::new();
-                    for raw in raw_list {
-                        set.insert(normalize_rel_path(&raw)?);
-                    }
-                    Some(set)
-                }
-                _ => None,
-            };
-            let segments = {
-                let _guard = folio_history::WRITER.lock().unwrap();
-                db.reconcile_turn(&session, &turn, root)
-                    .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
-                db.segments(&session, &turn)
+            } else if let Some(cp_key) = params.checkpoint {
+                let trimmed = cp_key
+                    .trim()
+                    .strip_prefix("cp:")
+                    .or_else(|| cp_key.trim().strip_prefix("checkpoint:"))
+                    .unwrap_or(cp_key.trim());
+                let cp = db
+                    .checkpoint(trimmed)
                     .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
-            };
-            for seg in segments {
-                if let Some(sub) = &subset
-                    && !sub.contains(&seg.path)
-                {
-                    continue;
+                    .ok_or_else(|| Failure::new("not_found", format!("未找到检查点：{trimmed}")))?;
+                let subset: Option<BTreeSet<String>> = match params.paths {
+                    Some(raw_list) if !raw_list.is_empty() => {
+                        let mut set = BTreeSet::new();
+                        for raw in raw_list {
+                            set.insert(normalize_rel_path(&raw)?);
+                        }
+                        Some(set)
+                    }
+                    _ => None,
+                };
+                for file in cp.files {
+                    if let Some(sub) = &subset
+                        && !sub.contains(&file.path)
+                    {
+                        continue;
+                    }
+                    if plan.len() >= MAX_RESTORE_FILES {
+                        return Err(Failure::new(
+                            "too_many_files",
+                            format!(
+                                "单次最多恢复 {MAX_RESTORE_FILES} 个文件，请通过 `paths` 分批指定里程碑内的文件。"
+                            ),
+                        ));
+                    }
+                    let text = db
+                        .content_text(&file.hash)
+                        .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
+                    plan.push(PlannedRestore {
+                        path: file.path,
+                        target_ref: format!("cp:{}", cp.name),
+                        target: RestoreTarget::Content(text.clone()),
+                        target_text: Some(text),
+                        forced_expected_disk: None,
+                        pre_blocked: None,
+                        allow_recreate: params.recreate_missing,
+                    });
                 }
-                if plan.len() >= MAX_RESTORE_FILES {
+                if plan.is_empty() {
                     return Err(Failure::new(
-                        "too_many_files",
-                        format!("单次最多撤回 {MAX_RESTORE_FILES} 个文件，请用 `paths` 分批处理。"),
+                        "not_found",
+                        "指定里程碑中没有匹配 `paths` 的文件。",
                     ));
                 }
-                let (target, target_text, target_ref) = match &seg.before {
-                    None => (
-                        RestoreTarget::TrashCreated,
-                        None,
-                        format!("undo turn:{turn} (移入废纸篓)"),
-                    ),
-                    Some(before_hash) => {
-                        let text = db
-                            .content_text(before_hash)
-                            .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
-                        (
-                            RestoreTarget::Content(text.clone()),
-                            Some(text),
-                            format!("undo turn:{turn} ({})", short_hash(before_hash)),
-                        )
+            } else if let Some(turn_spec) = params.turn {
+                let (session, turn, _batch_id) = resolve_turn_target(
+                    db,
+                    turn_spec.session.as_deref(),
+                    &turn_spec.turn,
+                    current_session,
+                )?;
+                let subset: Option<BTreeSet<String>> = match turn_spec.paths {
+                    Some(raw_list) if !raw_list.is_empty() => {
+                        let mut set = BTreeSet::new();
+                        for raw in raw_list {
+                            set.insert(normalize_rel_path(&raw)?);
+                        }
+                        Some(set)
                     }
+                    _ => None,
                 };
-                plan.push(PlannedRestore {
-                    path: seg.path,
-                    target_ref,
-                    target,
-                    target_text,
-                    forced_expected_disk: Some(seg.after),
-                    pre_blocked: seg
-                        .conflict
-                        .then(|| "写入交错、路径变化或记录未完成".to_owned()),
-                    allow_recreate: false,
-                });
+                let segments = {
+                    let _guard = folio_history::WRITER.lock().unwrap();
+                    db.reconcile_turn(&session, &turn, root)
+                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?;
+                    db.segments(&session, &turn)
+                        .map_err(|e| Failure::new("history_query_failed", e.to_string()))?
+                };
+                for seg in segments {
+                    if let Some(sub) = &subset
+                        && !sub.contains(&seg.path)
+                    {
+                        continue;
+                    }
+                    if plan.len() >= MAX_RESTORE_FILES {
+                        return Err(Failure::new(
+                            "too_many_files",
+                            format!(
+                                "单次最多撤回 {MAX_RESTORE_FILES} 个文件，请用 `paths` 分批处理。"
+                            ),
+                        ));
+                    }
+                    let (target, target_text, target_ref) = match &seg.before {
+                        None => (
+                            RestoreTarget::TrashCreated,
+                            None,
+                            format!("undo turn:{turn} (移入废纸篓)"),
+                        ),
+                        Some(before_hash) => {
+                            let text = db
+                                .content_text(before_hash)
+                                .map_err(|e| Failure::new("content_unavailable", e.to_string()))?;
+                            (
+                                RestoreTarget::Content(text.clone()),
+                                Some(text),
+                                format!("undo turn:{turn} ({})", short_hash(before_hash)),
+                            )
+                        }
+                    };
+                    plan.push(PlannedRestore {
+                        path: seg.path,
+                        target_ref,
+                        target,
+                        target_text,
+                        forced_expected_disk: Some(seg.after),
+                        pre_blocked: seg
+                            .conflict
+                            .then(|| "写入交错、路径变化或记录未完成".to_owned()),
+                        allow_recreate: false,
+                    });
+                }
+                if plan.is_empty() {
+                    return Err(Failure::new(
+                        "not_found",
+                        "该 AI 轮次没有记录到生效的文本修改。",
+                    ));
+                }
             }
-            if plan.is_empty() {
-                return Err(Failure::new(
-                    "not_found",
-                    "该 AI 轮次没有记录到生效的文本修改。",
-                ));
-            }
-        }
+            Ok(plan)
+        })?;
 
         let mut file_reports = Vec::with_capacity(plan.len());
         let mut ready_count = 0usize;

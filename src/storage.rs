@@ -266,8 +266,8 @@ pub(crate) fn history_path(project_id: Option<&str>) -> io::Result<PathBuf> {
 pub(crate) fn relocate_history(project_id: Option<&str>, moves: &[(String, String)], folder: bool) -> io::Result<()> {
     let path = history_path(project_id)?;
     if path.try_exists()? {
-        folio_history::History::open(&path)
-            .and_then(|mut db| db.relocate(moves, folder))
+        let _guard = folio_history::WRITER.lock().unwrap();
+        folio_history::with_history_if_exists(&path, |db| db.relocate(moves, folder))
             .map_err(io::Error::other)?;
     }
     Ok(())

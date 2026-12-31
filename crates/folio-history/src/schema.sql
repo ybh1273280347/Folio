@@ -1,30 +1,80 @@
+PRAGMA foreign_keys=OFF;
+DROP TRIGGER IF EXISTS collect_checkpoint;
+DROP TRIGGER IF EXISTS collect_base;
+DROP TRIGGER IF EXISTS collect;
+DROP TRIGGER IF EXISTS released;
+DROP TRIGGER IF EXISTS allocated;
+DROP TABLE IF EXISTS checkpoint_files;
+DROP TABLE IF EXISTS checkpoints;
+DROP TABLE IF EXISTS agent_files;
+DROP TABLE IF EXISTS turns;
+DROP TABLE IF EXISTS entries;
+DROP TABLE IF EXISTS batches;
+DROP TABLE IF EXISTS contents;
+DROP TABLE IF EXISTS paths;
+DROP TABLE IF EXISTS usage;
 PRAGMA foreign_keys=ON;
-PRAGMA synchronous=FULL;
+PRAGMA recursive_triggers=ON;
+
 BEGIN IMMEDIATE;
-CREATE TABLE IF NOT EXISTS contents(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS batches(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, started INTEGER NOT NULL, token TEXT
+
+CREATE TABLE paths(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE
 );
-CREATE INDEX IF NOT EXISTS by_time ON batches(started);
-CREATE TABLE IF NOT EXISTS entries(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, batch INTEGER NOT NULL REFERENCES batches ON DELETE CASCADE,
-    path TEXT NOT NULL, before TEXT NOT NULL REFERENCES contents, after TEXT NOT NULL REFERENCES contents,
-    state TEXT NOT NULL
+
+-- encoding: 0 = standalone zstd, 1 = zstd raw-prefix delta against base_id
+-- data is the last column so SQLite never reads BLOB overflow pages on metadata queries.
+CREATE TABLE contents(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hash BLOB NOT NULL UNIQUE,
+    raw_size INTEGER NOT NULL,
+    stored_size INTEGER NOT NULL,
+    encoding INTEGER NOT NULL DEFAULT 0,
+    depth INTEGER NOT NULL DEFAULT 0,
+    base_id INTEGER REFERENCES contents(id),
+    data BLOB NOT NULL
 );
-CREATE INDEX IF NOT EXISTS by_file ON entries(path,id);
-CREATE INDEX IF NOT EXISTS by_batch ON entries(batch);
-CREATE INDEX IF NOT EXISTS by_before ON entries(before);
-CREATE INDEX IF NOT EXISTS by_after ON entries(after);
-CREATE UNIQUE INDEX IF NOT EXISTS writing ON entries(path) WHERE state='pending';
-CREATE TABLE IF NOT EXISTS turns(
-    batch INTEGER PRIMARY KEY REFERENCES batches ON DELETE CASCADE,
-    session TEXT NOT NULL, turn TEXT NOT NULL, UNIQUE(session,turn)
+CREATE INDEX contents_by_base ON contents(base_id) WHERE base_id IS NOT NULL;
+
+-- source enum: 0=auto, 1=save, 2=restore, 3=external, 4=agent
+CREATE TABLE batches(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source INTEGER NOT NULL,
+    started INTEGER NOT NULL,
+    token TEXT
 );
-CREATE TABLE IF NOT EXISTS agent_files(
-    entry INTEGER PRIMARY KEY REFERENCES entries ON DELETE CASCADE,
-    original_path TEXT NOT NULL, created INTEGER NOT NULL
+CREATE INDEX batches_by_time ON batches(started, id);
+
+-- state enum: 0=pending, 1=saved, 2=interrupted
+CREATE TABLE entries(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    path_id INTEGER NOT NULL REFERENCES paths(id),
+    before_id INTEGER NOT NULL REFERENCES contents(id),
+    after_id INTEGER NOT NULL REFERENCES contents(id),
+    state INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS checkpoints(
+CREATE INDEX entries_by_file ON entries(path_id, id);
+CREATE INDEX entries_by_batch ON entries(batch, id);
+CREATE INDEX entries_by_before ON entries(before_id);
+CREATE INDEX entries_by_after ON entries(after_id);
+CREATE UNIQUE INDEX entries_writing ON entries(path_id) WHERE state = 0;
+
+CREATE TABLE turns(
+    batch INTEGER PRIMARY KEY REFERENCES batches(id) ON DELETE CASCADE,
+    session TEXT NOT NULL,
+    turn TEXT NOT NULL,
+    UNIQUE(session, turn)
+);
+
+CREATE TABLE agent_files(
+    entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    original_path TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+
+CREATE TABLE checkpoints(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     note TEXT NOT NULL DEFAULT '',
@@ -32,33 +82,60 @@ CREATE TABLE IF NOT EXISTS checkpoints(
     source TEXT NOT NULL DEFAULT 'user',
     pinned INTEGER NOT NULL DEFAULT 1
 );
-CREATE INDEX IF NOT EXISTS checkpoints_by_time ON checkpoints(created DESC, id DESC);
-CREATE TABLE IF NOT EXISTS checkpoint_files(
-    checkpoint INTEGER NOT NULL REFERENCES checkpoints ON DELETE CASCADE,
-    path TEXT NOT NULL,
-    hash TEXT NOT NULL REFERENCES contents,
-    PRIMARY KEY (checkpoint, path)
+CREATE INDEX checkpoints_by_pinned_time ON checkpoints(pinned, created, id);
+
+CREATE TABLE checkpoint_files(
+    checkpoint INTEGER NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
+    path_id INTEGER NOT NULL REFERENCES paths(id),
+    content_id INTEGER NOT NULL REFERENCES contents(id),
+    PRIMARY KEY (checkpoint, path_id)
 );
-CREATE INDEX IF NOT EXISTS checkpoint_files_by_path ON checkpoint_files(path, checkpoint);
-CREATE TABLE IF NOT EXISTS usage(bytes INTEGER NOT NULL);
-INSERT INTO usage SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM usage);
-CREATE TRIGGER IF NOT EXISTS allocated AFTER INSERT ON contents BEGIN
-    UPDATE usage SET bytes=bytes+length(new.data);
+CREATE INDEX checkpoint_files_by_path ON checkpoint_files(path_id, checkpoint);
+CREATE INDEX checkpoint_files_by_content ON checkpoint_files(content_id);
+
+CREATE TABLE usage(
+    bytes INTEGER NOT NULL,
+    last_prune INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO usage(bytes, last_prune) VALUES (0, 0);
+
+CREATE TRIGGER allocated AFTER INSERT ON contents BEGIN
+    UPDATE usage SET bytes = bytes + new.stored_size;
 END;
-CREATE TRIGGER IF NOT EXISTS released AFTER DELETE ON contents BEGIN
-    UPDATE usage SET bytes=bytes-length(old.data);
+
+CREATE TRIGGER released AFTER DELETE ON contents BEGIN
+    UPDATE usage SET bytes = bytes - old.stored_size;
 END;
-DROP TRIGGER IF EXISTS collect;
+
+CREATE TRIGGER collect_base AFTER DELETE ON contents WHEN old.base_id IS NOT NULL BEGIN
+    DELETE FROM contents WHERE id = old.base_id
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE before_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE after_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE content_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM contents c2 WHERE c2.base_id = contents.id);
+END;
+
 CREATE TRIGGER collect AFTER DELETE ON entries BEGIN
-    DELETE FROM contents WHERE hash IN (old.before,old.after)
-        AND NOT EXISTS (SELECT 1 FROM entries WHERE before=contents.hash OR after=contents.hash)
-        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE hash=contents.hash);
+    DELETE FROM contents WHERE id = old.before_id
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE before_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE after_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE content_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM contents c2 WHERE c2.base_id = contents.id);
+    DELETE FROM contents WHERE id = old.after_id
+        AND old.after_id != old.before_id
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE before_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE after_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE content_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM contents c2 WHERE c2.base_id = contents.id);
 END;
-DROP TRIGGER IF EXISTS collect_checkpoint;
+
 CREATE TRIGGER collect_checkpoint AFTER DELETE ON checkpoint_files BEGIN
-    DELETE FROM contents WHERE hash=old.hash
-        AND NOT EXISTS (SELECT 1 FROM entries WHERE before=contents.hash OR after=contents.hash)
-        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE hash=contents.hash);
+    DELETE FROM contents WHERE id = old.content_id
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE before_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE after_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM checkpoint_files WHERE content_id = contents.id)
+        AND NOT EXISTS (SELECT 1 FROM contents c2 WHERE c2.base_id = contents.id);
 END;
-PRAGMA user_version=2;
+
+PRAGMA user_version = 3;
 COMMIT;

@@ -13,7 +13,13 @@ use gpui_kit::component::{
 };
 use markdown_editor::{BlockEditor, BlockEditorState, CalloutStyle, DiffBlockAction, DiffChange};
 use similar::{ChangeTag, DiffTag, TextDiff};
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 const PREVIEW_PADDING_X: f32 = 36.;
 const HEADER_HEIGHT: f32 = 40.;
@@ -148,11 +154,13 @@ struct Preview {
     differs_from_draft: bool,
     /// Whether `base_text != selected_text` under the active `compare` mode.
     has_raw_diff: bool,
-    /// Navigable block-level WYSIWYG changes (for Markdown mode).
+    /// Navigable block-level WYSIWYG changes (for Markdown mode, computed lazily).
     wysiwyg_changes: Vec<DiffChange>,
-    /// Line-level diff state & changes (for source diff mode and non-Markdown files).
+    wysiwyg_ready: bool,
+    /// Line-level diff state & changes (for source diff mode and non-Markdown files, computed lazily).
     source_diff: Option<Entity<DiffState>>,
     line_changes: Vec<LineChange>,
+    source_diff_ready: bool,
     active_change: usize,
     /// Notion-style full-preview restore confirmation modal.
     restore_modal: Option<RestoreModal>,
@@ -198,6 +206,8 @@ pub(super) struct Drawer {
     search_input: Entity<InputState>,
     search_query: String,
     search_hits: HashMap<String, SearchHitInfo>,
+    search_seq: u64,
+    search_cancel: Option<Arc<AtomicBool>>,
     checkpoint_modal: Option<CheckpointModal>,
     selection_indicator: SharedSelectionIndicator<usize>,
     filter_indicator: SharedSelectionIndicator<TimelineFilter>,
@@ -384,36 +394,38 @@ fn disambiguate_version_times(versions: &mut [Version]) {
 }
 
 fn populate_prev_time_labels(versions: &mut [Version]) {
-    for i in 0..versions.len() {
-        let Some(prev_hash) = versions[i].prev_hash.clone() else {
-            versions[i].prev_time_label = None;
-            continue;
-        };
-        let label = versions[i + 1..]
-            .iter()
-            .find(|older| older.detail != "已归档标签" && older.hash == prev_hash)
-            .map(|older| {
-                if older.is_baseline {
-                    format!("初始版本 ({})", older.time_label)
-                } else {
-                    older.time_label.clone()
-                }
-            })
-            .unwrap_or_else(|| "上一版本".to_owned());
-        versions[i].prev_time_label = Some(label);
+    // O(N) reverse pass: tracks the newest non-checkpoint version index for each hash seen after `i`.
+    let mut latest_older: HashMap<String, String> = HashMap::with_capacity(versions.len());
+    for i in (0..versions.len()).rev() {
+        let label = versions[i].prev_hash.as_ref().map(|prev_hash| {
+            latest_older
+                .get(prev_hash)
+                .cloned()
+                .unwrap_or_else(|| "上一版本".to_owned())
+        });
+        versions[i].prev_time_label = label;
+        if versions[i].detail != "已归档标签" {
+            let formatted = if versions[i].is_baseline {
+                format!("初始版本 ({})", versions[i].time_label)
+            } else {
+                versions[i].time_label.clone()
+            };
+            latest_older.insert(versions[i].hash.clone(), formatted);
+        }
     }
 }
 
 fn merge_checkpoints_into_versions(
     mut versions: Vec<Version>,
-    checkpoints: Vec<(folio_history::CheckpointDetail, String)>,
+    checkpoints: Vec<folio_history::FileCheckpoint>,
     today: chrono::NaiveDate,
 ) -> Vec<Version> {
     if checkpoints.is_empty() {
         return versions;
     }
     let mut standalone: Vec<(i64, usize, Version)> = Vec::new();
-    for (order, (cp, hash)) in checkpoints.into_iter().enumerate() {
+    for (order, cp) in checkpoints.into_iter().enumerate() {
+        let hash = cp.hash;
         let meta = CheckpointMeta {
             id: cp.id,
             name: cp.name,
@@ -477,22 +489,7 @@ fn load_versions_with_checkpoints(
 ) -> io::Result<Vec<Version>> {
     let entries = db.entries(path).map_err(io::Error::other)?;
     let base = build_versions(&entries, current_saved_revision, buffer_dirty, today);
-    let summaries = db
-        .list_checkpoints(Some(path), 200, None)
-        .map_err(io::Error::other)?
-        .items;
-    let mut checkpoints = Vec::with_capacity(summaries.len());
-    for summary in summaries {
-        if let Some(detail) = db.checkpoint(&summary.name).map_err(io::Error::other)?
-            && let Some(hash) = detail
-                .files
-                .iter()
-                .find(|file| file.path == path)
-                .map(|file| file.hash.clone())
-        {
-            checkpoints.push((detail, hash));
-        }
-    }
+    let checkpoints = db.file_checkpoints(path, 200).map_err(io::Error::other)?;
     Ok(merge_checkpoints_into_versions(base, checkpoints, today))
 }
 
@@ -511,13 +508,14 @@ fn collect_search_hits(
     db: &folio_history::History,
     path: &str,
     query: &str,
+    cancelled: Option<&AtomicBool>,
 ) -> io::Result<HashMap<String, SearchHitInfo>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(HashMap::new());
     }
     let result = db
-        .search_text(
+        .search_text_with_cancel(
             &folio_history::SearchScope {
                 path: Some(path.to_owned()),
                 ..folio_history::SearchScope::default()
@@ -525,6 +523,7 @@ fn collect_search_hits(
             trimmed,
             false,
             300,
+            || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)),
         )
         .map_err(io::Error::other)?;
     let mut hits: HashMap<String, SearchHitInfo> = HashMap::new();
@@ -747,18 +746,16 @@ impl Workspace {
         if database.try_exists()? {
             let _guard = folio_history::WRITER.lock().unwrap();
             let disk = self.read_workspace_document(path)?;
-            let mut db = folio_history::History::open(&database).map_err(io::Error::other)?;
-            db.reconcile(path, &disk.revision)
-                .map_err(io::Error::other)?;
             let today = chrono::Local::now().date_naive();
             let buffer = &self.documents.open[path].buffer;
-            versions = load_versions_with_checkpoints(
-                &db,
-                path,
-                &buffer.saved().revision,
-                buffer.is_dirty(),
-                today,
-            )?;
+            let saved_rev = buffer.saved().revision.clone();
+            let is_dirty = buffer.is_dirty();
+            versions = folio_history::with_history_if_exists(&database, |db| {
+                db.reconcile(path, &disk.revision)?;
+                Ok(load_versions_with_checkpoints(db, path, &saved_rev, is_dirty, today)?)
+            })
+            .map_err(io::Error::other)?
+            .unwrap_or_default();
         }
 
         let is_markdown = files::is_markdown(path);
@@ -778,8 +775,10 @@ impl Workspace {
         let has_checkpoints = versions.iter().any(|v| v.checkpoint.is_some());
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索历史内容…"));
         cx.subscribe_in(&search_input, window, |app, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                app.run_history_search(cx);
+            match event {
+                InputEvent::Change => app.run_history_search(true, cx),
+                InputEvent::PressEnter { .. } => app.run_history_search(false, cx),
+                _ => {}
             }
         })
         .detach();
@@ -803,6 +802,8 @@ impl Workspace {
             search_input,
             search_query: String::new(),
             search_hits: HashMap::new(),
+            search_seq: 0,
+            search_cancel: None,
             checkpoint_modal: None,
             selection_indicator: SharedSelectionIndicator::default(),
             filter_indicator: SharedSelectionIndicator::default(),
@@ -840,119 +841,235 @@ impl Workspace {
             )
         };
 
-        let db = folio_history::History::open(&database).map_err(io::Error::other)?;
-        let selected_bytes = db.content(&version.hash).map_err(io::Error::other)?;
-        let selected_text = String::from_utf8(selected_bytes).map_err(io::Error::other)?;
+        let effective_compare = default_compare_for_version(&version, preferred_compare);
+        let (selected_text, base_text_from_db) = folio_history::with_history_if_exists(&database, |db| {
+            let selected_text = db.content_text(&version.hash)?;
+            let prev_text = if effective_compare == CompareTarget::Previous {
+                if let Some(prev_hash) = &version.prev_hash {
+                    Some(db.content_text(prev_hash)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Ok((selected_text, prev_text))
+        })
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("历史数据库不存在"))?;
+
         let current_draft = self.documents.open[&path].buffer.text().to_owned();
         let differs_from_draft = selected_text != current_draft;
-        let effective_compare = default_compare_for_version(&version, preferred_compare);
-
         let base_text = match effective_compare {
-            CompareTarget::Previous => {
-                if let Some(prev_hash) = &version.prev_hash {
-                    let prev_bytes = db.content(prev_hash).map_err(io::Error::other)?;
-                    String::from_utf8(prev_bytes).map_err(io::Error::other)?
-                } else {
-                    selected_text.clone()
-                }
-            }
+            CompareTarget::Previous => base_text_from_db.unwrap_or_else(|| selected_text.clone()),
             CompareTarget::Current => current_draft.clone(),
             CompareTarget::Clean => selected_text.clone(),
         };
 
+        let effective_show_source = if is_markdown { show_source_diff } else { true };
         let has_raw_diff = effective_compare != CompareTarget::Clean && base_text != selected_text;
-        let (old_header, new_header) = match effective_compare {
-            CompareTarget::Previous => ("a/previous", "b/selected"),
-            CompareTarget::Current => ("a/current", "b/history"),
-            CompareTarget::Clean => ("a/selected", "b/selected"),
-        };
 
-        let (line_changes, source_diff) = if has_raw_diff {
-            let lines = TextDiff::configure()
-                .timeout(Duration::from_millis(150))
-                .diff_lines(&base_text, &selected_text);
-            let changes = line_changes(&lines);
-            let diff = if changes.is_empty() {
-                None
-            } else {
-                let patch = lines
-                    .unified_diff()
-                    .header(old_header, new_header)
-                    .to_string();
-                let files = DiffFile::parse(&patch).map_err(io::Error::other)?;
-                Some(cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Unified)))
-            };
-            (changes, diff)
+        // Compute ONLY the active view mode upfront; build the other view lazily if toggled.
+        let (line_changes, source_diff, source_diff_ready) = if effective_show_source {
+            let (changes, diff) = Self::build_source_diff_state(
+                effective_compare,
+                has_raw_diff,
+                &base_text,
+                &selected_text,
+                cx,
+            )?;
+            (changes, diff, true)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, false)
         };
 
-        let is_dark = crate::theme::palette().is_dark();
-        let partial_label = match effective_compare {
-            CompareTarget::Current if has_raw_diff => Some("恢复此处"),
-            CompareTarget::Previous if !differs_from_draft && has_raw_diff => Some("撤销此处"),
-            _ => None,
+        let (wysiwyg_changes, wysiwyg_ready) = if !effective_show_source {
+            let changes = Self::populate_wysiwyg_editor(
+                editor.as_ref(),
+                effective_compare,
+                differs_from_draft,
+                has_raw_diff,
+                &base_text,
+                &selected_text,
+                cx,
+            );
+            (changes, true)
+        } else {
+            (Vec::new(), false)
         };
-        let mut wysiwyg_changes = Vec::new();
-        if let Some(editor) = editor {
-            let result = editor.update(cx, |ed, cx| {
-                if has_raw_diff {
-                    ed.set_diff_sources(&base_text, &selected_text, is_dark, cx)
-                } else {
-                    ed.set_source(&selected_text, cx).map(|()| Vec::new())
-                }
-            });
-            match result {
-                Ok(changes) => {
-                    if let Some(first) = changes.first() {
-                        let block = first.block;
-                        editor.update(cx, |ed, cx| {
-                            ed.set_active_diff_change(Some(0), Some(block), cx);
-                        });
-                    }
-                    let workspace = cx.entity().downgrade();
-                    let block_action = partial_label.map(|label| DiffBlockAction {
-                        label: label.into(),
-                        on_click: Arc::new(move |change_idx, window, cx| {
-                            let _ = workspace.update(cx, |app, cx| {
-                                if let Err(error) =
-                                    app.restore_version(Some(change_idx), window, cx)
-                                {
-                                    app.report(error, cx);
-                                }
-                            });
-                        }),
-                    });
-                    editor.update(cx, |ed, cx| {
-                        ed.set_diff_block_action(block_action, cx);
-                    });
-                    wysiwyg_changes = changes;
-                }
-                Err(_) => {
-                    let _ = editor.update(cx, |ed, cx| ed.set_source(&selected_text, cx));
-                }
-            }
-        }
 
         let drawer = self.documents.history.as_mut().unwrap();
         drawer.scroll.set_offset(point(px(0.), px(0.)));
         drawer.preview = Some(Preview {
             selected: index,
             compare: effective_compare,
-            show_source_diff: if is_markdown { show_source_diff } else { true },
+            show_source_diff: effective_show_source,
             selected_text: selected_text.into(),
             base_text,
             compared_draft: current_draft,
             differs_from_draft,
             has_raw_diff,
             wysiwyg_changes,
+            wysiwyg_ready,
             source_diff,
             line_changes,
+            source_diff_ready,
             active_change: 0,
             restore_modal: None,
         });
         cx.notify();
         Ok(())
+    }
+
+    fn build_source_diff_state(
+        compare: CompareTarget,
+        has_raw_diff: bool,
+        base_text: &str,
+        selected_text: &str,
+        cx: &mut Context<Self>,
+    ) -> io::Result<(Vec<LineChange>, Option<Entity<DiffState>>)> {
+        if !has_raw_diff {
+            return Ok((Vec::new(), None));
+        }
+        let (old_header, new_header) = match compare {
+            CompareTarget::Previous => ("a/previous", "b/selected"),
+            CompareTarget::Current => ("a/current", "b/history"),
+            CompareTarget::Clean => ("a/selected", "b/selected"),
+        };
+        let lines = TextDiff::configure()
+            .timeout(Duration::from_millis(150))
+            .diff_lines(base_text, selected_text);
+        let changes = line_changes(&lines);
+        let diff = if changes.is_empty() {
+            None
+        } else {
+            let patch = lines
+                .unified_diff()
+                .header(old_header, new_header)
+                .to_string();
+            let files = DiffFile::parse(&patch).map_err(io::Error::other)?;
+            Some(cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Unified)))
+        };
+        Ok((changes, diff))
+    }
+
+    fn populate_wysiwyg_editor(
+        editor: Option<&Entity<BlockEditorState>>,
+        compare: CompareTarget,
+        differs_from_draft: bool,
+        has_raw_diff: bool,
+        base_text: &str,
+        selected_text: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<DiffChange> {
+        let Some(editor) = editor else {
+            return Vec::new();
+        };
+        let is_dark = crate::theme::palette().is_dark();
+        let partial_label = match compare {
+            CompareTarget::Current if has_raw_diff => Some("恢复此处"),
+            CompareTarget::Previous if !differs_from_draft && has_raw_diff => Some("撤销此处"),
+            _ => None,
+        };
+        let result = editor.update(cx, |ed, cx| {
+            if has_raw_diff {
+                ed.set_diff_sources(base_text, selected_text, is_dark, cx)
+            } else {
+                ed.set_source(selected_text, cx).map(|()| Vec::new())
+            }
+        });
+        match result {
+            Ok(changes) => {
+                if let Some(first) = changes.first() {
+                    let block = first.block;
+                    editor.update(cx, |ed, cx| {
+                        ed.set_active_diff_change(Some(0), Some(block), cx);
+                    });
+                }
+                let workspace = cx.entity().downgrade();
+                let block_action = partial_label.map(|label| DiffBlockAction {
+                    label: label.into(),
+                    on_click: Arc::new(move |change_idx, window, cx| {
+                        let _ = workspace.update(cx, |app, cx| {
+                            if let Err(error) = app.restore_version(Some(change_idx), window, cx) {
+                                app.report(error, cx);
+                            }
+                        });
+                    }),
+                });
+                editor.update(cx, |ed, cx| {
+                    ed.set_diff_block_action(block_action, cx);
+                });
+                changes
+            }
+            Err(_) => {
+                let _ = editor.update(cx, |ed, cx| ed.set_source(selected_text, cx));
+                Vec::new()
+            }
+        }
+    }
+
+    fn set_history_source_diff(&mut self, show_source: bool, cx: &mut Context<Self>) {
+        let Some((
+            is_markdown,
+            editor,
+            compare,
+            differs_from_draft,
+            has_raw_diff,
+            needs_source,
+            needs_wysiwyg,
+            base_text,
+            selected_text,
+        )) = self.documents.history.as_mut().and_then(|d| {
+            let p = d.preview.as_mut()?;
+            let target = if d.is_markdown { show_source } else { true };
+            p.show_source_diff = target;
+            p.active_change = 0;
+            Some((
+                d.is_markdown,
+                d.editor.clone(),
+                p.compare,
+                p.differs_from_draft,
+                p.has_raw_diff,
+                target && !p.source_diff_ready,
+                d.is_markdown && !target && !p.wysiwyg_ready,
+                p.base_text.clone(),
+                p.selected_text.to_string(),
+            ))
+        }) else {
+            return;
+        };
+
+        if needs_source {
+            match Self::build_source_diff_state(compare, has_raw_diff, &base_text, &selected_text, cx)
+            {
+                Ok((changes, diff)) => {
+                    if let Some(p) = self.documents.history.as_mut().and_then(|d| d.preview.as_mut())
+                    {
+                        p.line_changes = changes;
+                        p.source_diff = diff;
+                        p.source_diff_ready = true;
+                    }
+                }
+                Err(error) => self.report(error, cx),
+            }
+        }
+        if is_markdown && needs_wysiwyg {
+            let changes = Self::populate_wysiwyg_editor(
+                editor.as_ref(),
+                compare,
+                differs_from_draft,
+                has_raw_diff,
+                &base_text,
+                &selected_text,
+                cx,
+            );
+            if let Some(p) = self.documents.history.as_mut().and_then(|d| d.preview.as_mut()) {
+                p.wysiwyg_changes = changes;
+                p.wysiwyg_ready = true;
+            }
+        }
+        cx.notify();
     }
 
     fn open_restore_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1013,42 +1130,84 @@ impl Workspace {
         }
     }
 
-    fn run_history_search(&mut self, cx: &mut Context<Self>) {
-        let Some((database, path, query)) = self.documents.history.as_ref().map(|drawer| {
+    fn run_history_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        let Some((database, path, query, seq, cancel)) = self.documents.history.as_mut().map(|drawer| {
+            drawer.search_seq = drawer.search_seq.wrapping_add(1);
+            if let Some(prev) = drawer.search_cancel.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            drawer.search_cancel = Some(cancel.clone());
+            let query = drawer.search_input.read(cx).value().trim().to_owned();
             (
                 drawer.database.clone(),
                 drawer.path.clone(),
-                drawer.search_input.read(cx).value().trim().to_owned(),
+                query,
+                drawer.search_seq,
+                cancel,
             )
         }) else {
             return;
         };
-        let hits = if query.is_empty() || !database.exists() {
-            HashMap::new()
-        } else {
-            match folio_history::History::open(&database)
-                .map_err(io::Error::other)
-                .and_then(|db| collect_search_hits(&db, &path, &query))
-            {
-                Ok(hits) => hits,
-                Err(error) => {
-                    self.report(error, cx);
-                    return;
-                }
+
+        if query.is_empty() || !database.exists() {
+            self.apply_history_search_results(seq, query, HashMap::new(), cx);
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            if debounce {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
             }
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let bg_cancel = cancel.clone();
+            let bg_query = query.clone();
+            let outcome = cx
+                .background_spawn(async move {
+                    folio_history::with_history_if_exists(&database, |db| {
+                        Ok(collect_search_hits(db, &path, &bg_query, Some(bg_cancel.as_ref()))?)
+                    })
+                    .map_err(io::Error::other)
+                    .map(|opt| opt.unwrap_or_default())
+                })
+                .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(hits) => app.apply_history_search_results(seq, query, hits, cx),
+                Err(error) => app.report(error, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn apply_history_search_results(
+        &mut self,
+        seq: u64,
+        query: String,
+        hits: HashMap<String, SearchHitInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drawer) = self.documents.history.as_mut() else {
+            return;
         };
-        let target_idx = {
-            let drawer = self.documents.history.as_mut().unwrap();
-            drawer.search_query = query;
-            drawer.search_hits = hits;
-            drawer.list.set_offset(point(px(0.), px(0.)));
-            let visible = drawer.visible_indices();
-            let current = drawer.preview.as_ref().map(|p| p.selected);
-            if current.is_some_and(|idx| visible.contains(&idx)) {
-                None
-            } else {
-                visible.first().copied()
-            }
+        if drawer.search_seq != seq {
+            return;
+        }
+        drawer.search_query = query;
+        drawer.search_hits = hits;
+        drawer.list.set_offset(point(px(0.), px(0.)));
+        let visible = drawer.visible_indices();
+        let current = drawer.preview.as_ref().map(|p| p.selected);
+        let target_idx = if current.is_some_and(|idx| visible.contains(&idx)) {
+            None
+        } else {
+            visible.first().copied()
         };
         if let Some(idx) = target_idx {
             let compare = self
@@ -1076,6 +1235,10 @@ impl Workspace {
         };
         search_input.update(cx, |input, cx| input.set_value("", window, cx));
         if let Some(drawer) = self.documents.history.as_mut() {
+            drawer.search_seq = drawer.search_seq.wrapping_add(1);
+            if let Some(prev) = drawer.search_cancel.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
             drawer.search_query.clear();
             drawer.search_hits.clear();
         }
@@ -1095,10 +1258,14 @@ impl Workspace {
         }) else {
             return;
         };
-        let snapshot_text = match folio_history::History::open(&database)
-            .and_then(|db| db.content_text(&hash))
-        {
-            Ok(text) => text,
+        let snapshot_text = match folio_history::with_history_if_exists(&database, |db| {
+            db.content_text(&hash)
+        }) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                self.report("历史数据库不存在", cx);
+                return;
+            }
             Err(error) => {
                 self.report(error, cx);
                 return;
@@ -1229,7 +1396,7 @@ impl Workspace {
         };
         let saved = {
             let _guard = folio_history::WRITER.lock().unwrap();
-            folio_history::History::open(&database).and_then(|mut db| {
+            folio_history::with_history(&database, |db| {
                 if let Some(id) = edit_id {
                     db.update_checkpoint(id, &name, &note, pinned)
                 } else {
@@ -1285,8 +1452,9 @@ impl Workspace {
         };
         let result = {
             let _guard = folio_history::WRITER.lock().unwrap();
-            folio_history::History::open(&database)
-                .and_then(|mut db| db.delete_checkpoint(checkpoint_id))
+            folio_history::with_history_if_exists(&database, |db| {
+                db.delete_checkpoint(checkpoint_id)
+            })
         };
         match result {
             Ok(_) => {
@@ -1324,18 +1492,17 @@ impl Workspace {
         };
         let (refreshed, hits) = if database.try_exists()? {
             let _guard = folio_history::WRITER.lock().unwrap();
-            let db = folio_history::History::open(&database).map_err(io::Error::other)?;
             let buffer = &self.documents.open[&path].buffer;
+            let saved_rev = buffer.saved().revision.clone();
+            let is_dirty = buffer.is_dirty();
             let today = chrono::Local::now().date_naive();
-            let versions = load_versions_with_checkpoints(
-                &db,
-                &path,
-                &buffer.saved().revision,
-                buffer.is_dirty(),
-                today,
-            )?;
-            let hits = collect_search_hits(&db, &path, &query)?;
-            (versions, hits)
+            folio_history::with_history_if_exists(&database, |db| {
+                let versions = load_versions_with_checkpoints(db, &path, &saved_rev, is_dirty, today)?;
+                let hits = collect_search_hits(db, &path, &query, None)?;
+                Ok((versions, hits))
+            })
+            .map_err(io::Error::other)?
+            .unwrap_or_else(|| (Vec::new(), HashMap::new()))
         } else {
             (Vec::new(), HashMap::new())
         };
@@ -2536,17 +2703,13 @@ impl Drawer {
                         .icon(ui::icon(IconName::Code).size(px(14.)))
                         .accessibility_label(tip)
                         .on_click(cx.listener(|app, _, _, cx| {
-                            let p = app
+                            let next = !app
                                 .documents
                                 .history
-                                .as_mut()
-                                .unwrap()
-                                .preview
-                                .as_mut()
-                                .unwrap();
-                            p.show_source_diff = !p.show_source_diff;
-                            p.active_change = 0;
-                            cx.notify();
+                                .as_ref()
+                                .and_then(|d| d.preview.as_ref())
+                                .is_some_and(|p| p.show_source_diff);
+                            app.set_history_source_diff(next, cx);
                         })),
                 ))
             })
@@ -2708,16 +2871,7 @@ impl Drawer {
                                     .text_color(rgb(palette.accent))
                                     .child("查看源码")
                                     .on_click(cx.listener(|app, _, _, cx| {
-                                        let p = app
-                                            .documents
-                                            .history
-                                            .as_mut()
-                                            .unwrap()
-                                            .preview
-                                            .as_mut()
-                                            .unwrap();
-                                        p.show_source_diff = true;
-                                        cx.notify();
+                                        app.set_history_source_diff(true, cx);
                                     })),
                             ),
                     )
@@ -3553,20 +3707,16 @@ mod tests {
             interrupted: false,
         }];
         let base = build_versions(&entries, "h1", false, today);
-        let cp = folio_history::CheckpointDetail {
+        let cp = folio_history::FileCheckpoint {
             id: 9,
             name: "交稿前".into(),
             note: "给导师审阅".into(),
             created: now,
             source: "user".into(),
             pinned: true,
-            files: vec![folio_history::CheckpointFile {
-                path: "paper.md".into(),
-                hash: "h1".into(),
-                size: 12,
-            }],
+            hash: "h1".into(),
         };
-        let merged = super::merge_checkpoints_into_versions(base, vec![(cp, "h1".into())], today);
+        let merged = super::merge_checkpoints_into_versions(base, vec![cp], today);
         // Tag attaches directly to the matching version row without duplicating it.
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].hash, "h1");

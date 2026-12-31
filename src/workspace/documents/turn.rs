@@ -1,6 +1,6 @@
 //! Agent review owns immutable comparisons. Only Workspace can publish a restoration.
 use super::*;
-use folio_history::{History, Segment};
+use folio_history::Segment;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use similar::TextDiff;
 
@@ -64,25 +64,28 @@ impl Workspace {
         self.documents.review = None;
         let mut items = Vec::new();
         if database.try_exists()? {
-            let mut db = History::open(&database).map_err(io::Error::other)?;
-            let segments = {
+            let (segments, diffs) = {
                 let _guard = folio_history::WRITER.lock().unwrap();
-                db.reconcile_turn(session, turn, root)
-                    .map_err(io::Error::other)?;
-                db.segments(session, turn).map_err(io::Error::other)?
+                folio_history::with_history_if_exists(&database, |db| {
+                    db.reconcile_turn(session, turn, root)?;
+                    let segments = db.segments(session, turn)?;
+                    let mut diffs = Vec::with_capacity(segments.len());
+                    for segment in &segments {
+                        let old = segment
+                            .before
+                            .as_deref()
+                            .map(|h| db.content_text(h))
+                            .transpose()?
+                            .unwrap_or_default();
+                        let new = db.content_text(&segment.after)?;
+                        diffs.push((old, new));
+                    }
+                    Ok((segments, diffs))
+                })
+                .map_err(io::Error::other)?
+                .unwrap_or_default()
             };
-            for segment in segments {
-                let read = |hash: &str| {
-                    String::from_utf8(db.content(hash).map_err(io::Error::other)?)
-                        .map_err(io::Error::other)
-                };
-                let old = segment
-                    .before
-                    .as_deref()
-                    .map(read)
-                    .transpose()?
-                    .unwrap_or_default();
-                let new = read(&segment.after)?;
+            for (segment, (old, new)) in segments.into_iter().zip(diffs) {
                 let lines = TextDiff::configure()
                     .timeout(Duration::from_millis(150))
                     .diff_lines(&old, &new);
@@ -136,10 +139,12 @@ impl Workspace {
 
     fn undo_turn(&mut self, only: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let mut review = self.documents.review.take().unwrap();
-        let current = History::open(&review.database)
-            .and_then(|db| db.segments(&review.session, &review.turn));
+        let current = folio_history::with_history_if_exists(&review.database, |db| {
+            db.segments(&review.session, &review.turn)
+        });
         let segments = match current {
-            Ok(segments) => segments,
+            Ok(Some(segments)) => segments,
+            Ok(None) => Vec::new(),
             Err(error) => {
                 self.report(error, cx);
                 return;
@@ -163,12 +168,7 @@ impl Workspace {
             if only.is_some_and(|id| id != index) || item.status != Status::Safe {
                 continue;
             }
-            let segment = &item.segment;
-            item.status = self.turn_status(&review.database, segment);
-            if item.status != Status::Safe {
-                continue;
-            }
-            let result = self.undo_segment(&review.database, segment, window, cx);
+            let result = self.undo_segment(&review.database, &item.segment, window, cx);
             item.status = match result {
                 Ok(()) => Status::Restored,
                 Err(e) => Status::Blocked(e.to_string()),
@@ -188,9 +188,11 @@ impl Workspace {
         let target = match &segment.before {
             None => restore::RestoreTarget::TrashCreated,
             Some(hash) => {
-                let text = History::open(database)
-                    .and_then(|db| db.content_text(hash))
-                    .map_err(io::Error::other)?;
+                let text = folio_history::with_history_if_exists(database, |db| {
+                    db.content_text(hash)
+                })
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("历史数据库不存在"))?;
                 restore::RestoreTarget::Content(text)
             }
         };

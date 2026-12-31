@@ -2708,6 +2708,7 @@ name = "folio-history"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "memchr",
  "rusqlite",
  "sha2 0.11.1",
  "zstd",

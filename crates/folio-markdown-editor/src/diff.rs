@@ -5,11 +5,17 @@
 //! highlight and strikethrough marks, and tracks exact source byte ranges so
 //! callers can patch original Markdown bytes without round-tripping.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{App, Hsla, SharedString, Window, rgb, rgba};
 use gpui_kit::base::text::editor_host::TextMark;
-use similar::{Algorithm, DiffOp, capture_diff_slices};
+use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 use super::{
     document::{BlockContent, EditorDocument},
@@ -158,7 +164,8 @@ pub(crate) fn build_diff_document(
         .map(|&id| block_diff_key(&target_model.doc, id, target_markdown, target_ranges.get(&id)))
         .collect();
 
-    let ops = capture_diff_slices(Algorithm::Myers, &base_keys, &target_keys);
+    let deadline = Some(Instant::now() + Duration::from_millis(120));
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &base_keys, &target_keys, deadline);
 
     let mut doc = EditorDocument::empty(extensions);
     let root = doc.root;
@@ -517,7 +524,8 @@ fn merge_child_sequence(
         .iter()
         .map(|&id| subtree_text_key(new_doc, id))
         .collect();
-    let ops = capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
+    let deadline = Some(Instant::now() + Duration::from_millis(50));
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &old_keys, &new_keys, deadline);
     let mut out = Vec::with_capacity(new_kids.len());
     for op in ops {
         match op {
@@ -595,26 +603,26 @@ fn merge_nested_child(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum InlineTokenKey {
-    Text(String),
-    Atom(String),
+enum InlineTokenKey<'a> {
+    Text(&'a str),
+    Atom(Cow<'a, str>),
 }
 
-struct InlineToken {
+struct InlineToken<'a> {
     range: Range<usize>,
-    key: InlineTokenKey,
+    key: InlineTokenKey<'a>,
 }
 
-fn tokenize_inline(inline: &InlineText) -> Vec<InlineToken> {
-    let mut tokens = Vec::new();
+fn tokenize_inline<'a>(inline: &'a InlineText) -> Vec<InlineToken<'a>> {
     let full = inline.text();
+    let mut tokens = Vec::with_capacity(full.len() / 3 + 4);
     for (run_range, _mark, atom) in inline.pieces() {
         if let Some(atom) = atom {
             let key = match atom {
                 InlineAtom::Image(img) => {
-                    format!("img:{}:{}", img.url, img.alt.as_deref().unwrap_or(""))
+                    Cow::Owned(format!("img:{}:{}", img.url, img.alt.as_deref().unwrap_or("")))
                 }
-                InlineAtom::Custom(node) => format!("custom:{}", node.as_text()),
+                InlineAtom::Custom(node) => Cow::Owned(format!("custom:{}", node.as_text())),
             };
             tokens.push(InlineToken {
                 range: run_range,
@@ -631,7 +639,7 @@ fn tokenize_inline(inline: &InlineText) -> Vec<InlineToken> {
                 let len = ch.len_utf8();
                 tokens.push(InlineToken {
                     range: run_range.start + cursor..run_range.start + cursor + len,
-                    key: InlineTokenKey::Atom(String::new()),
+                    key: InlineTokenKey::Atom(Cow::Borrowed("")),
                 });
                 cursor += len;
             } else if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -643,7 +651,7 @@ fn tokenize_inline(inline: &InlineText) -> Vec<InlineToken> {
                 }
                 tokens.push(InlineToken {
                     range: run_range.start + start..run_range.start + cursor,
-                    key: InlineTokenKey::Text(slice[start..cursor].to_owned()),
+                    key: InlineTokenKey::Text(&slice[start..cursor]),
                 });
             } else if ch.is_whitespace() {
                 let start = cursor;
@@ -656,13 +664,13 @@ fn tokenize_inline(inline: &InlineText) -> Vec<InlineToken> {
                 }
                 tokens.push(InlineToken {
                     range: run_range.start + start..run_range.start + cursor,
-                    key: InlineTokenKey::Text(slice[start..cursor].to_owned()),
+                    key: InlineTokenKey::Text(&slice[start..cursor]),
                 });
             } else {
                 let len = ch.len_utf8();
                 tokens.push(InlineToken {
                     range: run_range.start + cursor..run_range.start + cursor + len,
-                    key: InlineTokenKey::Text(slice[cursor..cursor + len].to_owned()),
+                    key: InlineTokenKey::Text(&slice[cursor..cursor + len]),
                 });
                 cursor += len;
             }
@@ -671,7 +679,7 @@ fn tokenize_inline(inline: &InlineText) -> Vec<InlineToken> {
     tokens
 }
 
-fn token_byte_span(tokens: &[InlineToken], range: Range<usize>) -> Range<usize> {
+fn token_byte_span(tokens: &[InlineToken<'_>], range: Range<usize>) -> Range<usize> {
     if range.is_empty() {
         return 0..0;
     }
@@ -685,9 +693,10 @@ pub(crate) fn merge_inline_diff(
 ) -> InlineText {
     let old_tokens = tokenize_inline(old);
     let new_tokens = tokenize_inline(new);
-    let old_keys: Vec<&InlineTokenKey> = old_tokens.iter().map(|t| &t.key).collect();
-    let new_keys: Vec<&InlineTokenKey> = new_tokens.iter().map(|t| &t.key).collect();
-    let ops = capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
+    let old_keys: Vec<&InlineTokenKey<'_>> = old_tokens.iter().map(|t| &t.key).collect();
+    let new_keys: Vec<&InlineTokenKey<'_>> = new_tokens.iter().map(|t| &t.key).collect();
+    let deadline = Some(Instant::now() + Duration::from_millis(50));
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &old_keys, &new_keys, deadline);
 
     let mut out = InlineText::new();
     for op in ops {

@@ -974,39 +974,66 @@ fn commit_recorded(
 ) -> Result<(), CommitError> {
     let Some(turn) = turn else { return commit_plans(engine, plans, cancel) };
     let _guard = folio_history::WRITER.lock().unwrap();
-    let mut db = folio_history::History::open(turn.database)
-        .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?;
-    let mut pending = Vec::new();
-    let backup = plans.iter().enumerate().try_for_each(|(index, plan)| {
+    let mut tracked: Vec<(usize, String)> = Vec::new();
+    let mut raw_items: Vec<(usize, String, Option<&[u8]>, &[u8])> = Vec::new();
+    for (index, plan) in plans.iter().enumerate() {
         if plan.is_no_op || !(turn.supports)(&plan.canonical_path) {
-            return Ok(());
+            continue;
         }
-        let Some(next) = &plan.output else { return Ok(()) };
-        let path = plan.canonical_path.strip_prefix(&plan.real_root)
-            .map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-        let before = plan.original_buffer.as_deref();
-        let id = db.prepare_agent(turn, &path, before, next).map_err(|e| e.to_string())?;
-        pending.push((index, path, id));
-        Ok::<_,String>(())
-    });
-    let result = backup.map_err(CommitError::RolledBack)
-        .and_then(|_| commit_plans(engine, plans, cancel));
+        let Some(next) = &plan.output else { continue };
+        let path = plan
+            .canonical_path
+            .strip_prefix(&plan.real_root)
+            .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        tracked.push((index, path.clone()));
+        raw_items.push((index, path, plan.original_buffer.as_deref(), next.as_slice()));
+    }
+    if raw_items.is_empty() {
+        return commit_plans(engine, plans, cancel);
+    }
+
+    // Prepare all files in ONE WAL SQLite transaction on a pooled connection.
+    let ids = folio_history::with_history(turn.database, |db| {
+        let items: Vec<folio_history::AgentWriteItem<'_>> = raw_items
+            .iter()
+            .map(|(_, path, before, after)| folio_history::AgentWriteItem {
+                path: path.as_str(),
+                before: *before,
+                after,
+            })
+            .collect();
+        db.prepare_agent_batch(turn, &items)
+    })
+    .map_err(|e| CommitError::RolledBack(format!("本地历史备份失败：{e}")))?;
+    drop(raw_items);
+
+    let result = commit_plans(engine, plans, cancel);
+
+    // Confirm or cancel the entire batch in ONE SQLite transaction.
     let mut failures = Vec::new();
-    for (index, path, id) in pending {
-        let recorded = match &result {
-            Ok(()) => db.finish(id),
-            Err(CommitError::RolledBack(_)) => db.cancel(id),
+    let finalize = folio_history::with_history(turn.database, |db| {
+        match &result {
+            Ok(()) => db.finish_batch(&ids)?,
+            Err(CommitError::RolledBack(_)) => db.cancel_batch(&ids)?,
             Err(CommitError::RollbackIncomplete { .. }) => {
-                db.reconcile_file(&path, &plans[index].canonical_path)
+                for (index, path) in &tracked {
+                    if let Err(error) = db.reconcile_file(path, &plans[*index].canonical_path) {
+                        failures.push(format!("{path}: {error}"));
+                    }
+                }
             }
-        };
-        if let Err(error) = recorded {
-            failures.push(format!("{path}: {error}"));
         }
+        Ok(())
+    });
+    if let Err(error) = finalize {
+        failures.push(error.to_string());
     }
     if !failures.is_empty() {
         return Err(CommitError::RollbackIncomplete {
-            message: format!("本地历史待核对：{}", failures.join(", ")), failures,
+            message: format!("本地历史待核对：{}", failures.join(", ")),
+            failures,
         });
     }
     result

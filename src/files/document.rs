@@ -144,25 +144,46 @@ pub(crate) fn write_document(
     validate_text_size(text.len() as u64, document_limit(path))?;
     reject_binary_text(text.as_bytes())?;
     let mut warning = None;
+    let after_hash = folio_history::sha256_bytes(text.as_bytes());
     if let Some(record) = history {
         if text == current.text {
             return Ok(DocumentWrite { outcome: Ok(current), warning });
         }
-        let (mut db, id) = folio_history::History::open(record.database).and_then(|mut db| {
+        let before_hash = folio_history::sha256_bytes(current.text.as_bytes());
+        let outcome = folio_history::with_history(record.database, |db| {
             db.reconcile(record.key, &current.revision)?;
-            let id = db.prepare(record.key, record.source, current.text.as_bytes(), text.as_bytes())?;
-            Ok((db, id))
-        }).map_err(|error| io::Error::other(format!("本地历史备份失败：{error}")))?;
-        // Compression and the SQLite commit can outlast an external edit.
-        let disk = read_document_at(path)?;
-        if disk.revision != expected_revision {
-            db.cancel(id).map_err(io::Error::other)?;
-            return Ok(DocumentWrite { outcome: Err(disk), warning });
-        }
-        // A failed write can be partial. Keep the pending backup for reconciliation.
-        fs::write(path, text.as_bytes())?;
-        if let Err(error) = db.finish(id) {
-            warning = Some(format!("正文已保存，本地历史待核对：{error}"));
+            let id = db.prepare_hashed(
+                record.key,
+                record.source,
+                current.text.as_bytes(),
+                &before_hash,
+                text.as_bytes(),
+                &after_hash,
+            )?;
+            // Compare raw disk bytes against `current.text` without re-running UTF-8 / SHA-256.
+            let disk_unchanged = fs::read(path)
+                .map(|bytes| bytes == current.text.as_bytes())
+                .unwrap_or(false);
+            if !disk_unchanged {
+                let disk = read_document_at(path)?;
+                if disk.revision != expected_revision {
+                    db.cancel(id)?;
+                    return Ok(Err(disk));
+                }
+            }
+            // A failed write can be partial. Keep the pending backup for reconciliation.
+            fs::write(path, text.as_bytes())?;
+            let finish_warning = db
+                .finish(id)
+                .err()
+                .map(|error| format!("正文已保存，本地历史待核对：{error}"));
+            Ok(Ok(finish_warning))
+        })
+        .map_err(|error| io::Error::other(format!("本地历史备份失败：{error}")))?;
+
+        match outcome {
+            Err(disk) => return Ok(DocumentWrite { outcome: Err(disk), warning: None }),
+            Ok(finish_warning) => warning = finish_warning,
         }
     } else {
         fs::write(path, text.as_bytes())?;
@@ -170,7 +191,7 @@ pub(crate) fn write_document(
     Ok(DocumentWrite {
         outcome: Ok(DiskDocument {
             text: text.to_owned(),
-            revision: sha256_hex(text.as_bytes()),
+            revision: folio_history::hash32_to_hex(&after_hash),
         }),
         warning,
     })

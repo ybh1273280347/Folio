@@ -303,38 +303,46 @@ impl Workspace {
                         if full.try_exists()? {
                             return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
                         }
-                        let (mut db, id) = folio_history::History::open(request.database)
-                            .and_then(|mut db| {
-                                db.reconcile(path, "")?;
-                                let id = db.prepare(
-                                    path,
-                                    folio_history::Source::Restore,
-                                    b"",
-                                    text.as_bytes(),
-                                )?;
-                                Ok((db, id))
-                            })
-                            .map_err(|error| io::Error::other(format!("本地历史备份失败：{error}")))?;
-                        fs::create_dir_all(parent)?;
-                        let mut file = match fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&full)
-                        {
-                            Ok(file) => file,
-                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                                let _ = db.cancel(id);
-                                return Ok(RestoreOutcome::Blocked(RestoreBlockReason::DiskChanged));
-                            }
-                            Err(error) => {
-                                let _ = db.cancel(id);
-                                return Err(error);
-                            }
-                        };
-                        file.write_all(text.as_bytes())?;
-                        db.finish(id)
-                            .err()
-                            .map(|error| format!("正文已恢复，本地历史待核对：{error}"))
+                        let empty_hash = folio_history::sha256_bytes(b"");
+                        let text_hash = folio_history::sha256_bytes(text.as_bytes());
+                        let outcome = folio_history::with_history(request.database, |db| {
+                            db.reconcile(path, "")?;
+                            let id = db.prepare_hashed(
+                                path,
+                                folio_history::Source::Restore,
+                                b"",
+                                &empty_hash,
+                                text.as_bytes(),
+                                &text_hash,
+                            )?;
+                            fs::create_dir_all(parent)?;
+                            let mut file = match fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&full)
+                            {
+                                Ok(file) => file,
+                                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                                    let _ = db.cancel(id);
+                                    return Ok(Err(RestoreBlockReason::DiskChanged));
+                                }
+                                Err(error) => {
+                                    let _ = db.cancel(id);
+                                    return Err(error.into());
+                                }
+                            };
+                            file.write_all(text.as_bytes())?;
+                            let warn = db
+                                .finish(id)
+                                .err()
+                                .map(|error| format!("正文已恢复，本地历史待核对：{error}"));
+                            Ok(Ok(warn))
+                        })
+                        .map_err(|error| io::Error::other(format!("本地历史备份失败：{error}")))?;
+                        match outcome {
+                            Err(reason) => return Ok(RestoreOutcome::Blocked(reason)),
+                            Ok(warn) => warn,
+                        }
                     };
                     if let Some(warning) = warning {
                         self.report(warning, cx);

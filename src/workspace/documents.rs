@@ -1841,9 +1841,12 @@ impl Workspace {
             {
                 let _guard = folio_history::WRITER.lock().unwrap();
                 let result = storage::history_path(self.projects.directory().map(|p| p.id.as_str()))
-                    .and_then(|database| folio_history::History::open(&database)
-                        .and_then(|mut db| db.observe(&path, previous.text.as_bytes(), disk.text.as_bytes()))
-                        .map_err(io::Error::other));
+                    .and_then(|database| {
+                        folio_history::with_history(&database, |db| {
+                            db.observe(&path, previous.text.as_bytes(), disk.text.as_bytes())
+                        })
+                        .map_err(io::Error::other)
+                    });
                 if let Err(error) = result {
                     self.report(format!("未能记录外部修改：{error}"), cx);
                 }

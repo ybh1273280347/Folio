@@ -1,8 +1,11 @@
-//! Named checkpoints (milestones) with optional GC protection.
-use crate::{History, MAX_CONTENT_BYTES, Page, store_content_in_tx};
+//! Named checkpoints (milestones) with optional GC protection (Schema v3).
+use crate::{
+    History, MAX_CONTENT_BYTES, Page, hash32_to_hex, intern_path_in_tx, lookup_path_id,
+    sha256_bytes, store_content_in_tx, unix_now,
+};
 use anyhow::{Result, bail, ensure};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use std::{collections::HashSet, time::SystemTime};
+use rusqlite::{OptionalExtension, TransactionBehavior, params, params_from_iter, types::Value};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const PINNED_COUNT_LIMIT: i64 = 200;
 pub(crate) const PINNED_BYTES_LIMIT: i64 = 256 * 1024 * 1024;
@@ -54,6 +57,18 @@ pub struct CheckpointDetail {
     pub files: Vec<CheckpointFile>,
 }
 
+/// Single-file checkpoint projection returned in one SQL query without N+1 lookups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileCheckpoint {
+    pub id: i64,
+    pub name: String,
+    pub note: String,
+    pub created: i64,
+    pub source: String,
+    pub pinned: bool,
+    pub hash: String,
+}
+
 fn validate_checkpoint_name(name: &str) -> Result<&str> {
     let trimmed = name.trim();
     ensure!(!trimmed.is_empty(), "检查点名称不能为空");
@@ -103,18 +118,19 @@ impl History {
                 file.content.len() <= MAX_CONTENT_BYTES,
                 "检查点文件大小超出上限（4 MiB）：{path}"
             );
-            normalized_files.push((path, file.content));
+            let hash = sha256_bytes(file.content);
+            normalized_files.push((path, file.content, hash));
         }
 
-        let created = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_secs() as i64;
+        let created = unix_now()?;
         let tx = self
-            .0
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut codec = self.codec.borrow_mut();
 
         let exists = tx
-            .query_row("SELECT 1 FROM checkpoints WHERE name=?", [name], |_| Ok(()))
+            .prepare_cached("SELECT 1 FROM checkpoints WHERE name = ?1")?
+            .query_row([name], |_| Ok(()))
             .optional()?
             .is_some();
         if exists {
@@ -125,22 +141,23 @@ impl History {
             Self::ensure_pinned_quota(&tx, 1)?;
         }
 
-        tx.execute(
-            "INSERT INTO checkpoints(name,note,created,source,pinned) VALUES (?,?,?,?,?)",
-            params![name, note, created, source, input.pinned],
-        )?;
+        tx.prepare_cached(
+            "INSERT INTO checkpoints(name, note, created, source, pinned) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![name, note, created, source, input.pinned])?;
         let id = tx.last_insert_rowid();
 
         let mut files = Vec::with_capacity(normalized_files.len());
-        for (path, bytes) in normalized_files {
-            let hash = store_content_in_tx(&tx, bytes)?;
-            tx.execute(
-                "INSERT INTO checkpoint_files(checkpoint,path,hash) VALUES (?,?,?)",
-                params![id, path, hash],
-            )?;
+        for (path, bytes, hash) in normalized_files {
+            let path_id = intern_path_in_tx(&tx, &path)?;
+            let (content_id, _, _) = store_content_in_tx(&tx, &mut codec, bytes, &hash, None)?;
+            tx.prepare_cached(
+                "INSERT INTO checkpoint_files(checkpoint, path_id, content_id) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![id, path_id, content_id])?;
             files.push(CheckpointFile {
                 path,
-                hash,
+                hash: hash32_to_hex(&hash),
                 size: bytes.len(),
             });
         }
@@ -149,6 +166,7 @@ impl History {
             Self::ensure_pinned_bytes_quota(&tx)?;
         }
 
+        drop(codec);
         tx.commit()?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(CheckpointDetail {
@@ -163,11 +181,9 @@ impl History {
     }
 
     fn ensure_pinned_quota(tx: &rusqlite::Connection, adding: i64) -> Result<()> {
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM checkpoints WHERE pinned=1",
-            [],
-            |r| r.get(0),
-        )?;
+        let count: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM checkpoints WHERE pinned = 1")?
+            .query_row([], |r| r.get(0))?;
         ensure!(
             count + adding <= PINNED_COUNT_LIMIT,
             "已固定的检查点数量已达上限（{PINNED_COUNT_LIMIT}），请取消固定或删除旧检查点"
@@ -176,22 +192,59 @@ impl History {
     }
 
     fn ensure_pinned_bytes_quota(tx: &rusqlite::Connection) -> Result<()> {
-        let bytes: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(length(c.data)), 0)
-             FROM contents c
-             WHERE EXISTS (
-                 SELECT 1 FROM checkpoint_files cf
-                 JOIN checkpoints cp ON cp.id = cf.checkpoint
-                 WHERE cp.pinned = 1 AND cf.hash = c.hash
-             )",
-            [],
-            |r| r.get(0),
-        )?;
+        // Drives from indexed checkpoints(pinned=1) -> checkpoint_files -> contents(id),
+        // reading integer stored_size without scanning contents or BLOB overflow pages.
+        let bytes: i64 = tx
+            .prepare_cached(
+                "SELECT COALESCE(SUM(c.stored_size), 0)
+                 FROM contents c
+                 WHERE c.id IN (
+                     SELECT DISTINCT cf.content_id
+                     FROM checkpoints cp
+                     JOIN checkpoint_files cf ON cf.checkpoint = cp.id
+                     WHERE cp.pinned = 1
+                 )",
+            )?
+            .query_row([], |r| r.get(0))?;
         ensure!(
             bytes <= PINNED_BYTES_LIMIT,
             "已固定检查点占用的历史空间已达上限（256 MiB），请取消固定或删除旧检查点"
         );
         Ok(())
+    }
+
+    /// Fetch all checkpoints referencing a single file path in ONE SQL query (replaces 1+3N lookups).
+    pub fn file_checkpoints(&self, path: &str, limit: usize) -> Result<Vec<FileCheckpoint>> {
+        let limit = limit.clamp(1, 200) as i64;
+        let normalized = path.trim().replace('\\', "/");
+        let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+        let Some(path_id) = lookup_path_id(&self.conn, normalized)? else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT cp.id, cp.name, cp.note, cp.created, cp.source, cp.pinned, c.hash
+             FROM checkpoint_files cf
+             JOIN checkpoints cp ON cp.id = cf.checkpoint
+             JOIN contents c ON c.id = cf.content_id
+             WHERE cf.path_id = ?1
+             ORDER BY cp.id DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![path_id, limit], |r| {
+                let hash_blob: Vec<u8> = r.get(6)?;
+                Ok(FileCheckpoint {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    note: r.get(2)?,
+                    created: r.get(3)?,
+                    source: r.get(4)?,
+                    pinned: r.get(5)?,
+                    hash: hash32_to_hex(&hash_blob),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// List checkpoints newest first, optionally filtered to checkpoints containing `path`.
@@ -203,19 +256,28 @@ impl History {
     ) -> Result<Page<CheckpointSummary>> {
         let limit = limit.clamp(1, 200);
         let fetch = (limit + 1) as i64;
-        let path_filter = path.map(|p| p.trim().replace('\\', "/"));
+        let path_filter = path.map(|p| {
+            let s = p.trim().replace('\\', "/");
+            s.strip_prefix("./").unwrap_or(&s).to_owned()
+        });
 
         let mut rows_meta: Vec<(i64, String, String, i64, String, bool)> = Vec::new();
         if let Some(path) = path_filter.as_deref() {
-            let mut stmt = self.0.prepare(
+            let Some(path_id) = lookup_path_id(&self.conn, path)? else {
+                return Ok(Page {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
+            };
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT cp.id, cp.name, cp.note, cp.created, cp.source, cp.pinned
-                 FROM checkpoints cp
-                 WHERE EXISTS (SELECT 1 FROM checkpoint_files cf WHERE cf.checkpoint = cp.id AND cf.path = ?1)
-                   AND (?2 IS NULL OR cp.id < ?2)
+                 FROM checkpoint_files cf
+                 JOIN checkpoints cp ON cp.id = cf.checkpoint
+                 WHERE cf.path_id = ?1 AND (?2 IS NULL OR cp.id < ?2)
                  ORDER BY cp.id DESC
                  LIMIT ?3",
             )?;
-            let mut rows = stmt.query(params![path, before_id, fetch])?;
+            let mut rows = stmt.query(params![path_id, before_id, fetch])?;
             while let Some(r) = rows.next()? {
                 rows_meta.push((
                     r.get(0)?,
@@ -227,7 +289,7 @@ impl History {
                 ));
             }
         } else {
-            let mut stmt = self.0.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT id, name, note, created, source, pinned
                  FROM checkpoints
                  WHERE (?1 IS NULL OR id < ?1)
@@ -253,14 +315,30 @@ impl History {
         }
         let next_cursor = has_more.then(|| rows_meta.last().map(|r| r.0)).flatten();
 
-        let mut path_stmt = self.0.prepare(
-            "SELECT path FROM checkpoint_files WHERE checkpoint=? ORDER BY path ASC",
-        )?;
+        // Batch-fetch all paths for the page in ONE query instead of N queries.
+        let mut paths_by_cp: HashMap<i64, Vec<String>> = HashMap::with_capacity(rows_meta.len());
+        if !rows_meta.is_empty() {
+            let placeholders = vec!["?"; rows_meta.len()].join(",");
+            let sql = format!(
+                "SELECT cf.checkpoint, p.path
+                 FROM checkpoint_files cf
+                 JOIN paths p ON p.id = cf.path_id
+                 WHERE cf.checkpoint IN ({placeholders})
+                 ORDER BY cf.checkpoint, p.path ASC"
+            );
+            let ids: Vec<Value> = rows_meta.iter().map(|r| Value::Integer(r.0)).collect();
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(ids))?;
+            while let Some(r) = rows.next()? {
+                let cp_id: i64 = r.get(0)?;
+                let path: String = r.get(1)?;
+                paths_by_cp.entry(cp_id).or_default().push(path);
+            }
+        }
+
         let mut items = Vec::with_capacity(rows_meta.len());
         for (id, name, note, created, source, pinned) in rows_meta {
-            let paths: Vec<String> = path_stmt
-                .query_map([id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            let paths = paths_by_cp.remove(&id).unwrap_or_default();
             let file_count = paths.len();
             items.push(CheckpointSummary {
                 id,
@@ -284,42 +362,40 @@ impl History {
             return Ok(None);
         }
         let row = self
-            .0
-            .query_row(
-                "SELECT id, name, note, created, source, pinned FROM checkpoints WHERE name=?",
-                [trimmed],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, bool>(5)?,
-                    ))
-                },
-            )
+            .conn
+            .prepare_cached(
+                "SELECT id, name, note, created, source, pinned FROM checkpoints WHERE name = ?1",
+            )?
+            .query_row([trimmed], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            })
             .optional()?;
         let row = match row {
             Some(found) => Some(found),
             None => {
                 let numeric = trimmed.strip_prefix('#').unwrap_or(trimmed);
                 if let Ok(id) = numeric.parse::<i64>() {
-                    self.0
-                        .query_row(
-                            "SELECT id, name, note, created, source, pinned FROM checkpoints WHERE id=?",
-                            [id],
-                            |r| {
-                                Ok((
-                                    r.get::<_, i64>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, String>(2)?,
-                                    r.get::<_, i64>(3)?,
-                                    r.get::<_, String>(4)?,
-                                    r.get::<_, bool>(5)?,
-                                ))
-                            },
-                        )
+                    self.conn
+                        .prepare_cached(
+                            "SELECT id, name, note, created, source, pinned FROM checkpoints WHERE id = ?1",
+                        )?
+                        .query_row([id], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, i64>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, bool>(5)?,
+                            ))
+                        })
                         .optional()?
                 } else {
                     None
@@ -329,18 +405,20 @@ impl History {
         let Some((id, name, note, created, source, pinned)) = row else {
             return Ok(None);
         };
-        let mut stmt = self.0.prepare(
-            "SELECT cf.path, cf.hash, c.size
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT p.path, c.hash, c.raw_size
              FROM checkpoint_files cf
-             JOIN contents c ON c.hash = cf.hash
-             WHERE cf.checkpoint=?
-             ORDER BY cf.path ASC",
+             JOIN paths p ON p.id = cf.path_id
+             JOIN contents c ON c.id = cf.content_id
+             WHERE cf.checkpoint = ?1
+             ORDER BY p.path ASC",
         )?;
         let files = stmt
             .query_map([id], |r| {
+                let hash_blob: Vec<u8> = r.get(1)?;
                 Ok(CheckpointFile {
                     path: r.get(0)?,
-                    hash: r.get(1)?,
+                    hash: hash32_to_hex(&hash_blob),
                     size: r.get::<_, u32>(2)? as usize,
                 })
             })?
@@ -371,24 +449,20 @@ impl History {
             "检查点备注不能超过 {MAX_CHECKPOINT_NOTE_CHARS} 个字符"
         );
         let tx = self
-            .0
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = tx
-            .query_row(
-                "SELECT created, source, pinned FROM checkpoints WHERE id=?",
-                [id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
-            )
+            .prepare_cached("SELECT created, source, pinned FROM checkpoints WHERE id = ?1")?
+            .query_row([id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+            })
             .optional()?;
         let Some((created, source, was_pinned)) = current else {
             bail!("未找到要编辑的检查点");
         };
         let duplicate = tx
-            .query_row(
-                "SELECT 1 FROM checkpoints WHERE name=?1 AND id!=?2",
-                params![name, id],
-                |_| Ok(()),
-            )
+            .prepare_cached("SELECT 1 FROM checkpoints WHERE name = ?1 AND id != ?2")?
+            .query_row(params![name, id], |_| Ok(()))
             .optional()?
             .is_some();
         if duplicate {
@@ -397,30 +471,30 @@ impl History {
         if pinned && !was_pinned {
             Self::ensure_pinned_quota(&tx, 1)?;
         }
-        tx.execute(
-            "UPDATE checkpoints SET name=?1, note=?2, pinned=?3 WHERE id=?4",
-            params![name, note, pinned, id],
-        )?;
+        tx.prepare_cached("UPDATE checkpoints SET name = ?1, note = ?2, pinned = ?3 WHERE id = ?4")?
+            .execute(params![name, note, pinned, id])?;
         if pinned && !was_pinned {
             Self::ensure_pinned_bytes_quota(&tx)?;
         }
-        let mut stmt = tx.prepare(
-            "SELECT cf.path, cf.hash, c.size
-             FROM checkpoint_files cf
-             JOIN contents c ON c.hash = cf.hash
-             WHERE cf.checkpoint=?
-             ORDER BY cf.path ASC",
-        )?;
-        let files = stmt
-            .query_map([id], |r| {
+        let files = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT p.path, c.hash, c.raw_size
+                 FROM checkpoint_files cf
+                 JOIN paths p ON p.id = cf.path_id
+                 JOIN contents c ON c.id = cf.content_id
+                 WHERE cf.checkpoint = ?1
+                 ORDER BY p.path ASC",
+            )?;
+            stmt.query_map([id], |r| {
+                let hash_blob: Vec<u8> = r.get(1)?;
                 Ok(CheckpointFile {
                     path: r.get(0)?,
-                    hash: r.get(1)?,
+                    hash: hash32_to_hex(&hash_blob),
                     size: r.get::<_, u32>(2)? as usize,
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
-        drop(stmt);
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         tx.commit()?;
         Ok(CheckpointDetail {
             id,
@@ -436,10 +510,11 @@ impl History {
     /// Toggle whether a checkpoint is protected from automatic time/size pruning.
     pub fn set_checkpoint_pinned(&mut self, id: i64, pinned: bool) -> Result<bool> {
         let tx = self
-            .0
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: Option<bool> = tx
-            .query_row("SELECT pinned FROM checkpoints WHERE id=?", [id], |r| r.get(0))
+            .prepare_cached("SELECT pinned FROM checkpoints WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
             .optional()?;
         let Some(current) = current else {
             return Ok(false);
@@ -450,10 +525,8 @@ impl History {
         if pinned {
             Self::ensure_pinned_quota(&tx, 1)?;
         }
-        tx.execute(
-            "UPDATE checkpoints SET pinned=? WHERE id=?",
-            params![pinned, id],
-        )?;
+        tx.prepare_cached("UPDATE checkpoints SET pinned = ?1 WHERE id = ?2")?
+            .execute(params![pinned, id])?;
         if pinned {
             Self::ensure_pinned_bytes_quota(&tx)?;
         }
@@ -464,9 +537,11 @@ impl History {
     /// Delete a checkpoint and release any content blobs no longer referenced elsewhere.
     pub fn delete_checkpoint(&mut self, id: i64) -> Result<bool> {
         let tx = self
-            .0
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let deleted = tx.execute("DELETE FROM checkpoints WHERE id=?", [id])?;
+        let deleted = tx
+            .prepare_cached("DELETE FROM checkpoints WHERE id = ?1")?
+            .execute([id])?;
         tx.commit()?;
         Ok(deleted > 0)
     }

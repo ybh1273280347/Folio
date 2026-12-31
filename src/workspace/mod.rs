@@ -400,6 +400,7 @@ impl Workspace {
         cx.on_app_quit(|_, _| {
             let _ = crate::storage::flush_pending_workspace_sessions();
             crate::storage::close_all_metadata_dbs();
+            folio_history::close_all();
             crate::rag::client::shutdown_managed_servers();
             async {}
         })
@@ -847,6 +848,7 @@ impl Workspace {
         self.cancel_rag_sync();
         let _ = crate::storage::flush_pending_workspace_sessions();
         crate::storage::close_all_metadata_dbs();
+        folio_history::close_all();
         crate::rag::client::shutdown_managed_servers();
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
@@ -905,6 +907,7 @@ impl Workspace {
                 crate::http::reap_idle_sessions();
                 crate::rag::client::reap_idle_servers();
                 crate::storage::reap_idle_metadata_connections();
+                folio_history::reap_idle();
             })
             .detach();
         }
