@@ -114,6 +114,9 @@ test('local history routes SDK writes with the persisted user entry', { timeout:
   await client.request({ ...project, sessionId, type: 'workspace_tool_response',
     channel: 'native_local', id: pending.id, result: { status: 'ok' } });
   assert.equal((await run).success, true);
+  const settled = await client.event(sessionId, 'agent_settled');
+  assert.equal(settled.projectKey, pending.projectKey);
+  assert.ok(settled.sequence > user.sequence);
 });
 
 test('partial batch edits keep only committed diffs across SDK and JSONL', { timeout: 45000 }, async t => {

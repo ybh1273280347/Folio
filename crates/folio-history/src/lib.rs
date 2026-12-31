@@ -1,4 +1,5 @@
 //! Durable per-space history of document writes (Schema v3: WAL, Zstd raw-prefix deltas, compact integer keys).
+mod activity;
 mod checkpoint;
 mod codec;
 mod pool;
@@ -7,6 +8,7 @@ mod query;
 mod tests;
 mod timeline;
 
+pub use activity::{Activity, Lease};
 pub use checkpoint::{
     CheckpointDetail, CheckpointFile, CheckpointFileInput, CheckpointInput, CheckpointSummary,
     FileCheckpoint,
@@ -260,6 +262,18 @@ impl History {
             db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
         }
         configure_connection(&db)?;
+        let database = path.to_owned();
+        db.create_scalar_function(
+            "turn_active",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DIRECTONLY,
+            move |args| {
+                Activity::turn(&database, args.get_raw(0).as_str()?, args.get_raw(1).as_str()?)
+                    .active()
+                    .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+            },
+        )?;
         if version < SCHEMA_VERSION {
             // Another opener may have initialized this space while we waited.
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -860,7 +874,9 @@ impl History {
         let expired_batches = db
             .prepare_cached(
                 "DELETE FROM batches WHERE started <= ?1 AND NOT EXISTS
-                 (SELECT 1 FROM entries WHERE batch = batches.id AND state = 0)",
+                 (SELECT 1 FROM entries WHERE batch = batches.id AND state = 0)
+                 AND NOT EXISTS (SELECT 1 FROM turns WHERE batch = batches.id
+                                 AND turn_active(session, turn))",
             )?
             .execute([now - MONTH])?;
         let expired_cps = db
@@ -878,6 +894,8 @@ impl History {
                     "DELETE FROM batches WHERE id = (
                         SELECT id FROM batches
                         WHERE NOT EXISTS (SELECT 1 FROM entries WHERE batch = batches.id AND state = 0)
+                          AND NOT EXISTS (SELECT 1 FROM turns WHERE batch = batches.id
+                                          AND turn_active(session, turn))
                         ORDER BY started, id LIMIT 1
                     )",
                 )?

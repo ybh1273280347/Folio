@@ -132,11 +132,16 @@ fn is_native_tool_channel(channel: &str) -> bool {
     matches!(channel, "native_local" | "native_web")
 }
 
+// Owned by the host reader, independent of UI routes and project switches.
+// In-flight tool workers retain their own reference until publication or rollback.
+type ActiveTurns = HashMap<(String, String, String), Arc<OnceLock<folio_history::Lease>>>;
+
 fn handle_native_tool_message(
     value: Value,
     project_roots: &Arc<Mutex<HashMap<String, PathBuf>>>,
     native_tools: &Arc<folio_ai_tools::NativeToolEngine>,
     native_cancels: &Arc<Mutex<HashMap<(String, String, String), Arc<AtomicBool>>>>,
+    active_turns: &mut ActiveTurns,
     stdin: &mpsc::Sender<Option<String>>,
     next: &Arc<AtomicU64>,
 ) {
@@ -203,12 +208,21 @@ fn handle_native_tool_message(
     let cancels = Arc::clone(native_cancels);
     let stdin_tx = stdin.clone();
     let seq = Arc::clone(next);
+    let mutation = request.channel == "native_local"
+        && (operation == "save_source" || (operation == "apply_edits" && params["dryRun"] != true));
+    let lease = mutation.then(|| {
+        let key = (
+            request.project_key.clone(),
+            request.session_id.clone(),
+            request.arguments["turnId"].as_str().unwrap_or_default().to_owned(),
+        );
+        active_turns.entry(key).or_default().clone()
+    });
 
     std::thread::spawn(move || {
         let result = match request.channel.as_str() {
-            "native_local" if operation == "save_source" || (operation == "apply_edits"
-                && params["dryRun"] != true) => {
-                record_mutation(&tools, &root, &request, &operation, &params, &cancel)
+            "native_local" if let Some(lease) = lease => {
+                record_mutation(&tools, &root, &request, &operation, &params, &cancel, &lease)
                     .unwrap_or_else(|error| folio_ai_tools::error_rpc_result("history_write",error.to_string(),false))
             }
             "native_local" => tools.dispatch_local(&root, &operation, params, &cancel),
@@ -248,6 +262,7 @@ fn record_mutation(
     operation: &str,
     params: &Value,
     cancel: &AtomicBool,
+    lease: &OnceLock<folio_history::Lease>,
 ) -> std::io::Result<Value> {
     use crate::{files, storage};
     use std::{fs, io::{Error, ErrorKind, Write}};
@@ -260,6 +275,11 @@ fn record_mutation(
         database: &database, session: &request.session_id, supports: files::supports_history,
         entry: request.arguments["turnId"].as_str().ok_or_else(|| Error::other("缺少用户轮次"))?,
     };
+    if lease.get().is_none() {
+        let holder = folio_history::Activity::turn(&database, turn.session, turn.entry).hold()?;
+        // Concurrent first writes may both acquire a handle. Keep one until settlement.
+        lease.get_or_init(|| holder);
+    }
     if operation == "apply_edits" {
         return Ok(match folio_ai_tools::edit::execute_with_history(tools,root,params,cancel,Some(&turn)) {
             Ok(output) => output.into_rpc_result(),
@@ -414,6 +434,7 @@ impl Host {
         let native_stdin = tx.clone();
         let native_next = Arc::clone(&next);
         std::thread::spawn(move || {
+            let mut active_turns = ActiveTurns::new();
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let mut value: Value = match serde_json::from_str(&line) {
@@ -426,6 +447,11 @@ impl Host {
                     }
                 };
                 let kind = value["type"].as_str().unwrap_or("");
+                if kind == "agent_settled" {
+                    active_turns.retain(|(project, session, _), _| {
+                        value["projectKey"] != *project || value["sessionId"] != *session
+                    });
+                }
                 if matches!(kind, "workspace_tool_request" | "workspace_tool_cancel")
                     && value["channel"].as_str().is_some_and(is_native_tool_channel)
                 {
@@ -434,6 +460,7 @@ impl Host {
                         &native_roots,
                         &native_engine,
                         &native_cancel_map,
+                        &mut active_turns,
                         &native_stdin,
                         &native_next,
                     );
@@ -561,13 +588,18 @@ mod tests {
             "projectKey":super::project_key(root),"sessionId":"s","turnId":"t"
         })).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
+        let lease = std::sync::OnceLock::new();
         super::record_mutation(&tools,root,&request,"save_source",
-            &json!({"path":"a.md","content":"second"}),&cancel).unwrap();
+            &json!({"path":"a.md","content":"second"}),&cancel,&lease).unwrap();
+        let database = storage::history_path(Some(&project.id)).unwrap();
+        let active = folio_history::Activity::turn(&database, "s", "t");
+        assert!(active.active().unwrap());
         let result = super::record_mutation(&tools,root,&request,"apply_edits",
             &json!({"edits":[{"path":"a.md","hunks":[{"target":"second","replacement":"third"}]},
-                {"path":"b.txt","create":"new"}]}),&cancel).unwrap();
+                {"path":"b.txt","create":"new"}]}),&cancel,&lease).unwrap();
         assert_eq!(result["isError"],false,"{result}");
-        let database = storage::history_path(Some(&project.id)).unwrap();
+        drop(lease);
+        assert!(!active.active().unwrap());
         let db = folio_history::History::open(&database).unwrap();
         let segments = db.segments("s","t").unwrap();
         assert_eq!(segments.len(),2);
@@ -698,6 +730,7 @@ mod tests {
             &project_roots,
             &native_tools,
             &native_cancels,
+            &mut super::ActiveTurns::new(),
             &tx,
             &next,
         );
@@ -726,6 +759,7 @@ mod tests {
             &project_roots,
             &native_tools,
             &native_cancels,
+            &mut super::ActiveTurns::new(),
             &tx,
             &next,
         );
@@ -751,6 +785,7 @@ mod tests {
             &project_roots,
             &native_tools,
             &native_cancels,
+            &mut super::ActiveTurns::new(),
             &tx,
             &next,
         );
