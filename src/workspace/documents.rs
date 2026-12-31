@@ -1617,11 +1617,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.documents.history.as_ref().is_some_and(|h| h.path == path && h.role == role) {
+            self.documents.history = None;
+        }
         match role {
             PaneRole::Tab => {
-                if self.documents.history.as_ref().is_some_and(|h| h.path == path) {
-                    self.documents.history = None;
-                }
                 self.documents.tabs.retain(|tab| tab != path);
                 self.documents.recent_tabs.retain(|tab| tab != path);
                 self.documents.tab_reorder.clear_for_path(path);

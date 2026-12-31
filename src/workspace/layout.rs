@@ -247,7 +247,7 @@ impl Render for Workspace {
                     panel = panel.size(px(width.min((area_width - 100.0).max(280.0))));
                 }
                 work_area =
-                    work_area.child(panel.child(self.render_reading_pane(path, cx)));
+                    work_area.child(panel.child(self.render_reading_pane(path, window, cx)));
             }
         }
         let label = if self.build.is_busy() {
