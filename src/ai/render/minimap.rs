@@ -208,6 +208,17 @@ impl ChatPane {
         let capacity = (rail_height / MIN_MARK_SPACING).floor() as usize + 1;
         let mark_count = count.min(capacity.max(2));
 
+        // A compressed strip can cover several turns. Keep the strongest hit.
+        let mut hits = vec![0u8; mark_count];
+        for message in self.find.matching_messages() {
+            let item = self.message_to_item[message];
+            if let Some(turn) = turns.partition_point(|t| t.item <= item).checked_sub(1) {
+                let mark = minimap_mark_index(turn, count, mark_count);
+                let strength = if self.find.current_message() == Some(message) { 2 } else { 1 };
+                hits[mark] = hits[mark].max(strength);
+            }
+        }
+
         let mut marks: Vec<Vec<usize>> = vec![Vec::new(); mark_count];
         for i in 0..count {
             let m = minimap_mark_index(i, count, mark_count);
@@ -249,8 +260,12 @@ impl ChatPane {
         let strips: Vec<_> = (0..mark_count)
             .map(|m| {
                 let active_distance = hover_mark.map(|h| m.abs_diff(h));
+                let matched = hits[m] > 0;
+                let current = hits[m] == 2;
                 let target_scale = match active_distance {
                     Some(0) => 1.0_f32,
+                    _ if current => 0.92,
+                    _ if matched => 0.667,
                     Some(1) => 0.667_f32,
                     Some(2) => 0.417_f32,
                     _ => 0.333_f32,
@@ -289,9 +304,13 @@ impl ChatPane {
                     .left_0()
                     .top(px(top_px))
                     .w(px(STRIP_W * scale))
-                    .h(px(STRIP_H))
+                    .h(px(if current { 3.0 } else { STRIP_H }))
                     .rounded_full()
-                    .bg(fg_alpha(palette.text, alpha))
+                    .bg(if matched {
+                        fg_alpha(palette.accent, if current { 1.0 } else { 0.72 + 0.22 * in_view_alpha })
+                    } else {
+                        fg_alpha(palette.text, alpha)
+                    })
             })
             .collect();
 

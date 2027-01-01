@@ -1462,6 +1462,7 @@ impl Render for AiPane {
             None
         };
         drop(active_session);
+        let active_view = active.and_then(|id| self.sessions.get(&(project, id)).map(|tab| tab.view.clone()));
 
         let header_bg = palette.surface;
         div()
@@ -1584,6 +1585,20 @@ impl Render for AiPane {
                                         })),
                                     )),
                             )
+                            .when_some(active_view.clone(), |row, view| {
+                                let label = crate::i18n::ai::FIND_TRANSCRIPT.get();
+                                row.child(with_folio_tooltip(
+                                    "ai-find-tip",
+                                    "right-panel-header",
+                                    format!("{label} ({})", self.settings.key_for("md_find")),
+                                    crate::ui::panel_toolbar_button("ai-find", palette, cx)
+                                        .icon(crate::ui::icon(IconName::Search).size(px(15.)))
+                                        .accessibility_label(label)
+                                        .on_click(move |_, window, cx| {
+                                            view.update(cx, |pane, cx| pane.open_find(window, cx));
+                                        }),
+                                ))
+                            })
                             .child(with_folio_tooltip(
                                 "ai-add-tab-tip",
                                 "right-panel-header",
@@ -1637,7 +1652,7 @@ impl Render for AiPane {
                 )
             })
             .when_some(
-                active.and_then(|id| self.sessions.get(&(project, id)).map(|tab| tab.view.clone())),
+                active_view,
                 |root, view| root.child(div().flex_1().min_h_0().child(view)),
             )
             .when_some(

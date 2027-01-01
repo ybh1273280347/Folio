@@ -4,6 +4,7 @@ mod chat_pane;
 mod composer;
 mod confirmation;
 mod diff;
+mod find;
 mod manager;
 mod media_tools;
 mod process_view;
@@ -107,6 +108,7 @@ struct MdStyleKey {
 }
 
 struct ChatPane {
+    find: find::TranscriptFind,
     session: Rc<RefCell<Session>>,
     project_name: Option<String>,
     settings: AppSettings,

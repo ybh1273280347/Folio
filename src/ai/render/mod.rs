@@ -37,7 +37,7 @@ const QUOTE_LINK: &str = "folio-inline-quote:";
 pub(super) struct UserMessageBody {
     pub(super) questions: Rc<[Question]>,
     pub(super) input: InputContent,
-    markdown: SharedString,
+    pub(super) markdown: SharedString,
     quote_tooltips: Arc<[String]>,
 }
 
@@ -51,9 +51,7 @@ impl UserMessageBody {
         Self { input, markdown, quote_tooltips, questions: questions.into() }
     }
 
-    pub(super) fn render(&self, message_index: usize) -> TextView {
-        let id = SharedString::from(format!("ai-user-md-{message_index}"));
-        let view = TextView::markdown(id, self.markdown.clone());
+    fn render(&self, view: TextView) -> TextView {
         if self.quote_tooltips.is_empty() {
             return view;
         }
@@ -182,6 +180,9 @@ impl Render for ChatPane {
         }
 
         let palette = active_palette();
+        if self.find.open {
+            self.refresh_find(cx);
+        }
         let typo = AiTypography::from_settings(&self.settings);
         let ui_font = crate::ui::sans_font(&self.settings.ai_font);
 
@@ -220,6 +221,12 @@ impl Render for ChatPane {
 
         div()
             .id("folio-ai-pane")
+            .key_context("FolioChat")
+            .track_focus(&self.find.pane_focus)
+            .on_action(cx.listener(|pane, _: &crate::markdown::FindInDocument, window, cx| {
+                pane.open_find(window, cx);
+                cx.stop_propagation();
+            }))
             .relative()
             .size_full()
             .flex()
@@ -231,9 +238,12 @@ impl Render for ChatPane {
             .on_mouse_move(cx.listener(|pane, event: &MouseMoveEvent, _, _| {
                 pane.link_velocity.record(event.position, std::time::Instant::now());
             }))
-            .capture_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && pane.links.is_open() {
                     pane.dismiss_link_hover(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && pane.find.open && !pane.overlay_open {
+                    pane.close_find(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -328,7 +338,10 @@ impl Render for ChatPane {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|pane, _, _, cx| {
+                cx.listener(|pane, _, window, cx| {
+                    if !pane.find.pane_focus.contains_focused(window, cx) {
+                        window.focus(&pane.find.pane_focus, cx);
+                    }
                     let mut changed = false;
                     if pane.model_popover_open {
                         pane.model_popover_open = false;
@@ -340,6 +353,7 @@ impl Render for ChatPane {
                 }),
             )
             .on_mouse_down_out(cx.listener(|pane, _, _, cx| pane.dismiss_quote(cx)))
+            .when(self.find.open, |root| root.child(self.find_bar(palette, cx)))
             .when(is_welcome, |root| {
                 root.child(self.render_welcome(palette, typo, &ui_font, window, cx))
             })
@@ -503,6 +517,9 @@ impl Render for ChatPane {
                     let overscan = (viewport_h * 1.5).max(900.0);
                     let visible = layout.visible_range(scroll_top, viewport_h, overscan);
                     let mut pinned: Vec<usize> = Vec::with_capacity(6);
+                    if let Some(message) = self.find.current_message() {
+                        pinned.push(self.message_to_item[message]);
+                    }
                     if total_entries > 0
                         && (self.stick_to_bottom
                             || self.session.borrow().is_streaming
@@ -780,7 +797,7 @@ impl Render for ChatPane {
                                                             |el, ratio| el.line_height(relative(ratio)),
                                                         )
                                                         .child(
-                                                            body.render(msg_idx)
+                                                            body.render(self.find.user_view(msg_idx, &body.markdown, cx))
                                                                 .selectable(true)
                                                                 .style(md_style.clone())
                                                                 .font_family(ui_font.clone())

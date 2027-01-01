@@ -397,6 +397,7 @@ pub fn tool_drawio(operation: &str, path: &str) -> String {
 // Session manager (src/ai/manager.rs)
 pub const NEW_SESSION: BiText = BiText::new("新会话", "New Session");
 pub const SEARCH_SESSIONS_PLACEHOLDER: BiText = BiText::new("搜索会话标题…", "Search session titles…");
+pub const FIND_TRANSCRIPT: BiText = BiText::new("在当前会话中查找", "Find in conversation");
 pub const SESSION_NAME_PLACEHOLDER: BiText = BiText::new("会话名称", "Session name");
 pub fn err_save_tags(error: &dyn std::fmt::Display) -> String {
     match locale() {

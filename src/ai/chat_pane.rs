@@ -11,6 +11,7 @@ impl ChatPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let mermaid = cx.new(|cx| MermaidRenderer::new(true, cx));
+        let find = find::TranscriptFind::new(window, cx);
         let md_extensions = crate::markdown::extensions::preview_markdown_extensions(
             &math, MathDisplaySize::Ai, cx,
         )
@@ -174,6 +175,7 @@ impl ChatPane {
         let pane = Self {
             questions: Rc::default(),
             answer_views: RefCell::default(),
+            find,
             submitted_questions: Vec::new(),
             question_input,
             question_bounds: Rc::default(),
@@ -280,6 +282,7 @@ impl ChatPane {
             self.turn_preview_cache.clear();
         }
         if changes.reset_transcript {
+            self.find.reset();
             self.links = LinkPopover::default();
             self.answer_views.get_mut().clear();
             self.transcript_layout.borrow_mut().clear();
@@ -301,7 +304,7 @@ impl ChatPane {
             self.last_stream_frame = None;
             self.action_bar_reveal.clear();
         }
-        if changes.follow_output {
+        if changes.follow_output && !self.find.open {
             self.scroll_to_bottom();
         }
         if let Some((text, is_error)) = changes.toast {

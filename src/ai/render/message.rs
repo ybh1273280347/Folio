@@ -218,7 +218,7 @@ impl ChatPane {
         let chat_for_table = chat.clone();
         let mut views = self.answer_views.borrow_mut();
         let view = views.entry((msg_idx, part_idx)).or_insert_with(|| questions::AnswerView {
-            state: cx.new(|cx| TextViewState::markdown(&normalized, cx).hit_testable(true)),
+            state: self.find.state((msg_idx, part_idx), &normalized, cx),
             text: normalized.clone(),
             ranges: Vec::new(),
         });
@@ -241,16 +241,11 @@ impl ChatPane {
             ranges.extend(pending.range.clone());
         }
         if ranges != view.ranges {
-            view.state.update(cx, |state, cx| {
-                let text = state.rendered_text();
-                let highlights = ranges.iter().filter_map(|range| text.range_for_source(range.clone()))
-                    .map(|range| RangeHighlight::new(range, gpui::hsla(0.58, 0.9, 0.55, 0.26)));
-                state.set_range_highlights(highlights, cx).expect("ranges were mapped from this rendered text");
-            });
             view.ranges = ranges;
+            self.find.paint((msg_idx, part_idx), &view.state, &view.ranges, cx);
         }
         let answer = view.state.downgrade();
-        let mut tv = TextView::new(&view.state)
+        let mut tv = self.find.view((msg_idx, part_idx), &view.state, cx)
             .selectable(true)
             .markdown_extensions(self.md_extensions.clone());
         if let Some(motion) = stream_motion {
@@ -580,7 +575,8 @@ impl ChatPane {
             self.settings.tool_execution_view == ToolExecutionView::Detailed && tool_step_count > 0;
         let collapse_eligible = !is_task_running && !run_has_error && has_process_area;
         // A manual toggle reverses the current mode's expansion default.
-        let task_expanded = !collapse_eligible
+        let task_expanded = self.find.in_process(run_start..run_end, final_text_pos.map(|i| (all_parts[i].0, all_parts[i].1)))
+            || !collapse_eligible
             || (show_tool_details != self.toggled_task_processes.contains(&run_start));
 
         let total_elapsed_ms = recorded_duration_ms.or_else(|| {
