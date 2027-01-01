@@ -545,7 +545,13 @@ fn collect_search_hits(
 
 fn default_compare_for_version(v: &Version, preferred: Option<CompareTarget>) -> CompareTarget {
     if v.is_current {
-        return CompareTarget::Previous;
+        if v.prev_hash.is_none() {
+            return CompareTarget::Clean;
+        }
+        return match preferred {
+            Some(CompareTarget::Clean) => CompareTarget::Clean,
+            _ => CompareTarget::Previous,
+        };
     }
     if v.prev_hash.is_none() {
         return match preferred {
@@ -555,6 +561,7 @@ fn default_compare_for_version(v: &Version, preferred: Option<CompareTarget>) ->
     }
     match preferred {
         Some(CompareTarget::Current) => CompareTarget::Current,
+        Some(CompareTarget::Clean) => CompareTarget::Clean,
         _ => CompareTarget::Previous,
     }
 }
@@ -2013,8 +2020,34 @@ mod tests {
             CompareTarget::Current
         );
         assert_eq!(
+            default_compare_for_version(&versions[3], Some(CompareTarget::Clean)),
+            CompareTarget::Clean
+        );
+        assert_eq!(
+            default_compare_for_version(&versions[1], None),
+            CompareTarget::Previous
+        );
+        assert_eq!(
+            default_compare_for_version(&versions[1], Some(CompareTarget::Current)),
+            CompareTarget::Current
+        );
+        assert_eq!(
+            default_compare_for_version(&versions[1], Some(CompareTarget::Clean)),
+            CompareTarget::Clean
+        );
+        assert_eq!(
             default_compare_for_version(&versions[0], Some(CompareTarget::Current)),
             CompareTarget::Previous
+        );
+        assert_eq!(
+            default_compare_for_version(&versions[0], Some(CompareTarget::Clean)),
+            CompareTarget::Clean
+        );
+        let mut solo_current = versions[3].clone();
+        solo_current.is_current = true;
+        assert_eq!(
+            default_compare_for_version(&solo_current, None),
+            CompareTarget::Clean
         );
     }
 

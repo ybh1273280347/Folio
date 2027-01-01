@@ -39,6 +39,28 @@ impl Drawer {
         let copy_text = p.selected_text.clone();
         let dot_color = v.author.dot_color(is_dark);
 
+        let compare_options: &[(CompareTarget, &'static str)] = if v.is_current {
+            if v.prev_hash.is_some() {
+                &[
+                    (CompareTarget::Previous, "本次修改"),
+                    (CompareTarget::Clean, "纯净正文"),
+                ]
+            } else {
+                &[]
+            }
+        } else if v.prev_hash.is_some() {
+            &[
+                (CompareTarget::Previous, "本次修改"),
+                (CompareTarget::Current, "对比当前"),
+                (CompareTarget::Clean, "纯净正文"),
+            ]
+        } else {
+            &[
+                (CompareTarget::Current, "对比当前"),
+                (CompareTarget::Clean, "纯净正文"),
+            ]
+        };
+
         // Explicit human-readable comparison basis so the user never has to guess
         // what green/red highlights are diffing against.
         let basis_info: Option<(String, &'static str)> = match p.compare {
@@ -52,24 +74,12 @@ impl Drawer {
                 "当前稿 → 此版本".to_owned(),
                 "绿底为恢复后将还原的内容，红底删除线为恢复后将移除的内容",
             )),
-            CompareTarget::Clean => Some((
-                "纯净预览".to_owned(),
-                "仅展示该版本的完整内容，不叠加差异高亮",
-            )),
-        };
-
-        let compare_options: Option<[(CompareTarget, &'static str); 2]> = if v.is_current {
-            None
-        } else if v.prev_hash.is_some() {
-            Some([
-                (CompareTarget::Previous, "本次修改"),
-                (CompareTarget::Current, "对比当前"),
-            ])
-        } else {
-            Some([
-                (CompareTarget::Current, "对比当前"),
-                (CompareTarget::Clean, "纯净原文"),
-            ])
+            CompareTarget::Clean => (!compare_options.is_empty()).then(|| {
+                (
+                    "纯净正文".to_owned(),
+                    "仅展示该版本的完整内容，不叠加差异高亮",
+                )
+            }),
         };
 
         let bar = div()
@@ -175,7 +185,7 @@ impl Drawer {
                         )
                     }),
             )
-            .when_some(compare_options, |row, options| {
+            .when(!compare_options.is_empty(), |row| {
                 let pill_bg = palette.elevated_surface();
                 let track_bg = if is_dark {
                     rgb(palette.hover).opacity(0.6)
@@ -199,7 +209,7 @@ impl Drawer {
                                 .radius(px(5.))
                                 .animated(!cx.reduce_motion()),
                         )
-                        .children(options.into_iter().map(|(target, label)| {
+                        .children(compare_options.iter().copied().map(|(target, label)| {
                             let active = p.compare == target;
                             div()
                                 .id(("history-compare", target as usize))
@@ -300,6 +310,8 @@ impl Drawer {
                 let source_active = p.show_source_diff;
                 let tip = if source_active {
                     "返回所见即所得"
+                } else if p.compare == CompareTarget::Clean {
+                    "查看源码"
                 } else {
                     "查看源码差异"
                 };
