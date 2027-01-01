@@ -84,6 +84,10 @@ impl TagPanel {
         self.snapshot.has_all(path, &self.filter)
     }
 
+    pub(super) fn sidebar_open(&self) -> bool {
+        self.open && matches!(self.mode, Mode::Browse | Mode::Recover(_))
+    }
+
     pub(super) fn is_editing(&self) -> bool {
         self.open && self.editor_open && matches!(self.mode, Mode::Edit { .. })
     }

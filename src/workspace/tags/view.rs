@@ -6,13 +6,13 @@ impl Workspace {
     pub(in crate::workspace) fn render_tag_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
         let palette = crate::theme::palette();
         tag_control("tags-toggle", IconName::Tag, crate::i18n::tags::TAGS_TITLE.get())
-            .when(self.tags.open && !self.tags.is_editing(), |control| {
+            .when(self.tags.sidebar_open(), |control| {
                 control
                     .bg(gpui_kit::rgb(palette.selection))
                     .text_color(gpui_kit::rgb(palette.text))
             })
             .on_click(cx.listener(|app, _, window, cx| {
-                if app.tags.open && !app.tags.is_editing() {
+                if app.tags.sidebar_open() {
                     app.close_tag_panel(window, cx);
                 } else {
                     app.show_tag_panel(Mode::Browse, "", window, cx);
@@ -254,7 +254,7 @@ impl Workspace {
         }
         let input = self.tags.input.read(cx).value().trim().to_owned();
         let query = tags::name_key(&input);
-        let editing = self.tags.is_editing();
+        let editing = matches!(self.tags.mode, Mode::Edit { .. });
         let header = match &self.tags.mode {
             Mode::Browse => crate::i18n::tags::TAGS_TITLE.get().to_owned(),
             Mode::Edit {

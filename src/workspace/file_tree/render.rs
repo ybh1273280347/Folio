@@ -2003,7 +2003,7 @@ impl Workspace {
                     .flex_shrink_0()
                 })
             .children(self.render_tag_filter(cx))
-            .when(!self.tags.is_editing(), |sidebar| sidebar.children(self.render_tag_panel(window, cx)))
+            .when(self.tags.sidebar_open(), |sidebar| sidebar.children(self.render_tag_panel(window, cx)))
             .child(
                 // Preserve the tree's content height for the outer scroll handle. A zero
                 // flex basis hides overflowing rows from its measured scroll extent.
