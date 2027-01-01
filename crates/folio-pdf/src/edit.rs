@@ -8,6 +8,7 @@ pub struct Paragraph {
     pub text: String,
     pub rect: NormRect,
     pub carets: Vec<(usize, NormRect)>,
+    rows: Vec<Vec<usize>>,
     page: usize,
     index: usize,
 }
@@ -132,6 +133,7 @@ impl EditDocument {
                     }
                     Arc::new(Paragraph {
                         carets,
+                        rows: block.rows,
                         original: self.original.clone(),
                         page,
                         index,
@@ -170,9 +172,38 @@ impl Paragraph {
     }
 
     pub fn rewrite(&self, text: &str) -> Result<Vec<u8>, String> {
+        if text == self.text {
+            return Ok(self.original.as_ref().clone());
+        }
         let mut doc = Cos::open(self.original.clone()).map_err(|e| e.to_string())?;
-        pdfcraft_edit::replace_block(&mut doc, self.page, self.index, text)
-            .map_err(|e| e.to_string())?;
+        // The paragraph's ink width shrinks after a deletion. Rewrapping to
+        // that width on the next edit can push the restored word onto a new row.
+        let mut changes = self
+            .text
+            .split('\n')
+            .zip(text.split('\n'))
+            .enumerate()
+            .filter(|(_, (before, after))| before != after);
+        let mut replaced = false;
+        if text.split('\n').count() == self.rows.len()
+            && let Some((row, (_, replacement))) = changes.next()
+            && changes.next().is_none()
+            && let [line] = self.rows[row].as_slice()
+        {
+            let edit = pdfcraft_edit::replace_line(&mut doc, self.page, *line, replacement)
+                .map_err(|e| e.to_string())?;
+            if edit.substituted.is_none() {
+                replaced = true;
+            } else {
+                // The line API substitutes the entire line. Use the styled
+                // writer instead so only missing glyphs need a fallback face.
+                doc = Cos::open(self.original.clone()).map_err(|e| e.to_string())?;
+            }
+        }
+        if !replaced {
+            pdfcraft_edit::replace_block(&mut doc, self.page, self.index, text)
+                .map_err(|e| e.to_string())?;
+        }
         let bytes = Arc::new(
             write_incremental(
                 &doc,
