@@ -34,22 +34,29 @@ pwsh -NoProfile -File .\scripts\fast-release.ps1
 
 构建参数、缓存与复测数据见[编译耗时](../../benchmarks/fast-release.md)。按改动范围选择[验证命令](verification.md)。
 
-## 正式发布
+## 本机更新与正式发布
 
-性能测量使用 `cargo build --release` 的产物。正式发行包和发行包验收使用 `scripts/package.ps1`。打包脚本不会运行测试。
+性能测量使用 `cargo build --release` 的产物。日常本机使用走 `scripts/update-local.ps1`（零拷贝链接仓库内的静态资源），正式对外分发走 `scripts/package.ps1`（独立完整复制，可直接打包发给其他机器）。两者都不会运行测试。
 
 ```powershell
 # 验证正式版行为或性能时以 Release 运行（产物 target\release\folio-gpui-prototype.exe）
 cargo run --release
 
-# 一键：编译 + 打包 + 建桌面快捷方式 + 注册文件关联 + 启动
-.\编译并更新桌面.cmd
+# 日常本机一键：编译 + 快速更新 dist\Folio\（通过目录联接复用 pi-host 与 drawio）+ 更新桌面快捷方式 + 注册文件关联 + 启动
+.\本机编译并更新桌面.cmd
 
-# 生成发行包并更新稳定目录（可加 -Launch 启动、-SkipBuild 跳过编译）
+# 直接调用本机更新脚本（可加 -Launch 启动、-SkipBuild 跳过编译、-KeepRunning 跳过关闭检查）
+pwsh -NoProfile -File .\scripts\update-local.ps1 -Launch
+
+# 对外发布一键：编译 + 生成独立完整的 dist\releases\Folio-<时间>\（全部资源实体拷贝，可直接压缩分发）
+.\编译并打包发布版.cmd
+
+# 直接调用对外发布脚本（可加 -Launch 启动、-SkipBuild 跳过编译、-KeepRunning 跳过关闭检查）
 pwsh -NoProfile -File .\scripts\package.ps1
 
 # 启动稳定目录中的 Folio（参数透传，如 --open <path>）
 .\启动 Folio.cmd
 ```
 
-`scripts/package.ps1` 会把可执行文件、`WebView2Loader.dll`、图标、字体与许可证打包到带时间戳的 `dist\releases\Folio-<时间>\`，同时更新稳定目录 `dist\Folio\`，并在桌面创建“Folio GPUI”快捷方式。它还会把 `pi-host/`（含 `node_modules`、`.venv` 与内置技能）和 `drawio/` 离线资源复制到发布与稳定目录，因此打包前必须先跑 `setup-ai.ps1` 并确保 `resources/drawio/` 存在（缺失则拒绝打包）；`-KeepRunning` 可在 Folio 仍运行时跳过关闭检查。文件关联只注册当前用户，可用 `scripts/register-file-associations.ps1 -Unregister` 撤销。
+- `scripts/update-local.ps1` 只更新本机稳定目录 `dist\Folio\`，并将 `pi-host`、`drawio` 以 NTFS 目录联接（Junction）指向仓库原目录（`ocr` 按需增量同步），同时更新桌面“Folio GPUI”快捷方式与当前用户级文件关联（可用 `scripts/register-file-associations.ps1 -Unregister` 撤销）。
+- `scripts/package.ps1` 把可执行文件、`WebView2Loader.dll`、图标、字体、许可证、OCR、`pi-host/`（含 `node_modules`、`.venv` 与内置技能）和 `drawio/` 全部实体复制到带时间戳的 `dist\releases\Folio-<时间>\`，不依赖仓库目录，也不修改本机 `dist\Folio\` 和桌面快捷方式。两个脚本在运行前都要求先跑过 `setup-ai.ps1` 且 `resources/drawio/` 存在（缺失则拒绝执行）。
