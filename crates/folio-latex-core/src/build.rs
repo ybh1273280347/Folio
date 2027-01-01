@@ -32,10 +32,37 @@ pub fn compile_diff(
     }
     let old_abs = std::path::absolute(old)?;
     let new_abs = std::path::absolute(&new)?;
+    // AAAI rejects ulem. Supply only the two text macros so latexdiff keeps
+    // its float handling and both changes inherit the surrounding typography.
+    let aaai = regex::Regex::new(concat!(
+        r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\]\s*)?",
+        r"\{(?:[^{}]*,)?\s*aaai[0-9]*\s*[,}]",
+    )).unwrap();
+    let preamble = fs::read_to_string(&new)?
+        .lines()
+        .map(crate::root::strip_tex_comment)
+        .take_while(|line| !line.contains(r"\begin{document}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut options = vec!["--encoding=utf8"];
+    if flatten {
+        options.push("--flatten");
+    }
+    let style_option;
+    if aaai.is_match(&preamble) {
+        fs::create_dir_all(&request.work_dir)?;
+        let style = std::path::absolute(request.work_dir.join("color-only.tex"))?;
+        fs::write(&style, r"\RequirePackage{color}
+\providecommand{\DIFadd}[1]{{\protect\color{blue}#1}}
+\providecommand{\DIFdel}[1]{{\protect\color{red}#1}}
+")?;
+        style_option = format!("--type={}", style.display().to_string().replace('\\', "/"));
+        options.push(&style_option);
+    }
     request.synctex = false;
     let started = Instant::now();
     let mut result = compile_diff_pass(
-        &request, &old_abs, &new_abs, flatten, false, cancelled.clone(), &mut on_log,
+        &request, &old_abs, &new_abs, &options, cancelled.clone(), &mut on_log,
     )?;
     if result.status == BuildStatus::Failed
         && !cancelled.load(Ordering::Relaxed)
@@ -49,19 +76,22 @@ pub fn compile_diff(
         // Treat tables as opaque only when markup broke a table. A separate
         // work directory keeps the failed pass's aux files out of the retry.
         request.work_dir.push("protected-tables");
+        options.push("--add-to-config=VERBATIMENV=table[*]?");
         let notice = "latexdiff: retrying with table markup disabled.\n";
         on_log(notice);
         let mut retry = compile_diff_pass(
-            &request, &old_abs, &new_abs, flatten, true, cancelled, &mut on_log,
+            &request, &old_abs, &new_abs, &options, cancelled, &mut on_log,
         )?;
-        result.log.push_str(notice);
-        result.log.push_str(&retry.log);
-        retry.log = result.log;
         if retry.status == BuildStatus::Success {
+            retry.log.insert_str(0, "latexdiff: succeeded on retry with table and caption markup disabled.\n");
             retry.diagnostics.insert(0, Diagnostic::advice(
                 DiagnosticLevel::Warning, crate::diagnostics::CODE_DIFF_TABLES, &[],
                 "Tables and their captions use the current version without change marks.",
             ));
+        } else {
+            result.log.push_str(notice);
+            result.log.push_str(&retry.log);
+            retry.log = result.log;
         }
         result = retry;
     }
@@ -93,8 +123,7 @@ fn compile_diff_pass(
     request: &BuildRequest,
     old: &Path,
     new: &Path,
-    flatten: bool,
-    protect_tables: bool,
+    options: &[&str],
     cancelled: Arc<AtomicBool>,
     on_log: &mut impl FnMut(&str),
 ) -> io::Result<BuildOutcome> {
@@ -106,9 +135,7 @@ fn compile_diff_pass(
     let mut log = format!("latexdiff: {} → {}\n", old.display(), new.display());
     on_log(&log);
     let mut child = tex_env::command("latexdiff")
-        .args(flatten.then_some("--flatten"))
-        .arg("--encoding=utf8")
-        .args(protect_tables.then_some("--add-to-config=VERBATIMENV=table[*]?"))
+        .args(options)
         .arg(old)
         .arg(new)
         .current_dir(compile_dir)

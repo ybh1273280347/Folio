@@ -6,14 +6,20 @@ use std::{
 
 #[test]
 #[ignore = "requires TeX Live with latexdiff and latexmk"]
-fn table_assignment_failure_keeps_prose_marks_and_reports_unmarked_tables() -> std::io::Result<()> {
+fn aaai_table_retry_keeps_prose_marks_without_loading_ulem() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let paper = root.join("venue/submission/LaTeX");
     fs::create_dir_all(&paper)?;
+    fs::write(paper.join("aaai2027.sty"), r"\ProvidesPackage{aaai2027}
+\DeclareOption{preprint}{}
+\ProcessOptions\relax
+\AtBeginDocument{\@ifpackageloaded{ulem}{\PackageError{aaai}{Package ulem is forbidden}{}}{}}
+")?;
     let old = root.join("old.tex");
     fs::write(&old, "\\documentclass{article}\n\\begin{document}\nEarlier results.\n\\end{document}\n")?;
     fs::write(paper.join("main.tex"), r"\documentclass{article}
+\usepackage[preprint]{aaai2027}
 \begin{document}
 Current results.
 \begin{table*}
@@ -41,9 +47,11 @@ Results \\
         |_| {},
     )?;
     assert_eq!(result.status, BuildStatus::Success, "{}", result.log);
+    assert!(!result.log.contains("Fatal error"));
     assert_eq!(result.diagnostics[0].code.as_deref(), Some(folio_latex_core::diagnostics::CODE_DIFF_TABLES));
     let marked = fs::read_to_string(root.join("work/protected-tables/revision.tex"))?;
     assert!(marked.contains(r"\DIFadd{Current"));
+    assert!(marked.contains(r"\DIFdel{Earlier"));
     assert!(marked.contains(r"\medmuskip=2mu"));
     Ok(())
 }
