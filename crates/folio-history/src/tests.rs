@@ -99,6 +99,53 @@ fn turns_preserve_interleaving_creation_and_partial_rollback() -> Result<()> {
 }
 
 #[test]
+fn session_segments_groups_turns_skips_net_zero_and_matches_single_turn_query() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("history.db");
+    let mut db = History::open(&database)?;
+
+    // Turn t1: consecutive edits on a.md + newly created b.md
+    let t1 = Turn { database: &database, session: "s1", entry: "t1", supports: |_| true };
+    let id = db.prepare_agent(&t1, "notes/a.md", Some(b"v1\n"), b"v2\n")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&t1, "notes/a.md", Some(b"v2\n"), b"v3\n")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&t1, "notes/b.md", None, b"hello\n")?;
+    db.finish(id)?;
+
+    // Turn t2: net-zero edit (x -> y -> x) must be omitted
+    let t2 = Turn { database: &database, session: "s1", entry: "t2", supports: |_| true };
+    let id = db.prepare_agent(&t2, "notes/c.md", Some(b"same\n"), b"temp\n")?;
+    db.finish(id)?;
+    let id = db.prepare_agent(&t2, "notes/c.md", Some(b"temp\n"), b"same\n")?;
+    db.finish(id)?;
+
+    // Turn t3: interleaved manual write creates conflict segments
+    let t3 = Turn { database: &database, session: "s1", entry: "t3", supports: |_| true };
+    let id = db.prepare_agent(&t3, "notes/d.md", Some(b"d1\n"), b"d2\n")?;
+    db.finish(id)?;
+    db.observe("notes/d.md", b"d2\n", b"manual\n")?;
+    let id = db.prepare_agent(&t3, "notes/d.md", Some(b"manual\n"), b"d3\n")?;
+    db.finish(id)?;
+
+    // Different session must stay isolated
+    let other = Turn { database: &database, session: "s2", entry: "t1", supports: |_| true };
+    let id = db.prepare_agent(&other, "notes/other.md", None, b"other\n")?;
+    db.finish(id)?;
+
+    let grouped = db.session_segments("s1")?;
+    assert_eq!(grouped.len(), 2);
+    assert!(!grouped.contains_key("t2"));
+    assert_eq!(grouped["t1"], db.segments("s1", "t1")?);
+    assert_eq!(grouped["t3"], db.segments("s1", "t3")?);
+    assert_eq!(grouped["t1"].len(), 2);
+    assert_eq!(grouped["t3"].len(), 2);
+    assert!(grouped["t3"].iter().all(|s| s.conflict));
+    assert!(db.session_segments("missing")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn restart_reconciles_only_observed_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.db");

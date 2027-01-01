@@ -14,6 +14,7 @@ pub(super) enum Dialog {
     TrashClear,
     TrashConflict,
     DeleteTag,
+    UndoTurn,
 }
 
 pub(super) enum DialogButtons {

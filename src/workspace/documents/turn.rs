@@ -51,6 +51,7 @@ impl Workspace {
         root: &Path,
         session: &str,
         turn: &str,
+        focus_path: Option<&str>,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let project = self
@@ -118,21 +119,199 @@ impl Workspace {
                 });
             }
         }
-        let Some(first) = items.first() else {
+        if items.is_empty() {
             self.report("本轮没有记录到生效的文本修改", cx);
             return Ok(());
-        };
-        let diff =
-            cx.new(|cx| DiffState::new(first.patch.clone(), cx).with_mode(DiffMode::Unified));
+        }
+        let selected = focus_path
+            .and_then(|target| items.iter().position(|item| item.segment.path == target))
+            .unwrap_or(0);
+        let diff = cx.new(|cx| {
+            DiffState::new(items[selected].patch.clone(), cx).with_mode(DiffMode::Unified)
+        });
         self.documents.history = None;
         self.documents.review = Some(Review {
             session: session.to_owned(),
             turn: turn.to_owned(),
             database,
             items,
-            selected: 0,
+            selected,
             diff,
         });
+        cx.notify();
+        Ok(())
+    }
+
+    pub(in crate::workspace) fn request_undo_turn(
+        &mut self,
+        root: &Path,
+        session: &str,
+        turn: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let project = self
+            .projects
+            .directory()
+            .ok_or_else(|| io::Error::other("请先打开所属项目"))?;
+        if dunce::canonicalize(project.root_path())? != dunce::canonicalize(root)? {
+            return Err(io::Error::other("请切回对话所属项目"));
+        }
+        let database = storage::history_path(Some(&project.id))?;
+        if !database.try_exists()? {
+            self.report("本轮没有可撤销的文本修改", cx);
+            self.ai
+                .update(cx, |ai, cx| ai.refresh_turn_changes(session, turn, cx));
+            return Ok(());
+        }
+        let segments = {
+            let _guard = folio_history::lock_writer(&database)?;
+            folio_history::with_history_if_exists(&database, |db| {
+                db.reconcile_turn(session, turn, root)?;
+                db.segments(session, turn)
+            })
+            .map_err(io::Error::other)?
+            .unwrap_or_default()
+        };
+        if segments.is_empty() {
+            self.report("本轮没有可撤销的文本修改", cx);
+            self.ai
+                .update(cx, |ai, cx| ai.refresh_turn_changes(session, turn, cx));
+            return Ok(());
+        }
+        let statuses: Vec<Status> = segments
+            .iter()
+            .map(|segment| self.turn_status(&database, segment))
+            .collect();
+        if statuses.iter().any(|status| matches!(status, Status::Blocked(_))) {
+            return self.review_turn(root, session, turn, None, cx);
+        }
+        let safe_segments: Vec<&Segment> = segments
+            .iter()
+            .zip(&statuses)
+            .filter_map(|(segment, status)| (*status == Status::Safe).then_some(segment))
+            .collect();
+        if safe_segments.is_empty() {
+            self.report("本轮修改已经撤销", cx);
+            self.ai
+                .update(cx, |ai, cx| ai.refresh_turn_changes(session, turn, cx));
+            return Ok(());
+        }
+        let mut preview_lines: Vec<String> = safe_segments
+            .iter()
+            .take(5)
+            .map(|seg| {
+                if seg.before.is_none() {
+                    format!("• {}（新建，将移入回收站）", seg.path)
+                } else {
+                    format!("• {}", seg.path)
+                }
+            })
+            .collect();
+        if safe_segments.len() > 5 {
+            preview_lines.push(format!("… 等共 {} 个文件", safe_segments.len()));
+        }
+        let description = format!(
+            "将把 {} 个文件恢复到本轮修改前的状态（撤销操作本身也会保留在本地历史中）：\n{}",
+            safe_segments.len(),
+            preview_lines.join("\n")
+        );
+        let root_owned = root.to_path_buf();
+        let session_owned = session.to_owned();
+        let turn_owned = turn.to_owned();
+        self.ask(
+            Dialog::UndoTurn,
+            "撤销本轮修改？".into(),
+            description,
+            DialogButtons::Confirm("确认撤销".into()),
+            cx,
+            move |app, window, cx| {
+                if let Err(error) =
+                    app.confirm_undo_turn(&root_owned, &session_owned, &turn_owned, window, cx)
+                {
+                    app.report(error, cx);
+                }
+            },
+        );
+        Ok(())
+    }
+
+    fn confirm_undo_turn(
+        &mut self,
+        root: &Path,
+        session: &str,
+        turn: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let Some(answer) = self.ask(
+            Dialog::UndoTurn,
+            String::new(),
+            String::new(),
+            DialogButtons::Confirm(String::new()),
+            cx,
+            |_, _, _| {},
+        ) else {
+            return Ok(());
+        };
+        if answer != rfd::MessageDialogResult::Ok {
+            return Ok(());
+        }
+        let project = self
+            .projects
+            .directory()
+            .ok_or_else(|| io::Error::other("请先打开所属项目"))?;
+        if dunce::canonicalize(project.root_path())? != dunce::canonicalize(root)? {
+            return Err(io::Error::other("请切回对话所属项目"));
+        }
+        let database = storage::history_path(Some(&project.id))?;
+        let segments = {
+            let _guard = folio_history::lock_writer(&database)?;
+            folio_history::with_history_if_exists(&database, |db| {
+                db.reconcile_turn(session, turn, root)?;
+                db.segments(session, turn)
+            })
+            .map_err(io::Error::other)?
+            .unwrap_or_default()
+        };
+        let statuses: Vec<Status> = segments
+            .iter()
+            .map(|segment| self.turn_status(&database, segment))
+            .collect();
+        if statuses.iter().any(|status| matches!(status, Status::Blocked(_))) {
+            self.report("部分文件状态已变化，请在审阅抽屉中确认后撤销", cx);
+            return self.review_turn(root, session, turn, None, cx);
+        }
+        let mut undone = 0usize;
+        let mut failed = false;
+        for (segment, status) in segments.iter().zip(statuses) {
+            if status != Status::Safe {
+                continue;
+            }
+            match self.undo_segment(&database, segment, window, cx) {
+                Ok(()) => undone += 1,
+                Err(_) => failed = true,
+            }
+        }
+        self.ai
+            .update(cx, |ai, cx| ai.refresh_turn_changes(session, turn, cx));
+        if failed {
+            self.report("部分文件未能撤销，请在审阅抽屉中查看详情", cx);
+            return self.review_turn(root, session, turn, None, cx);
+        }
+        if self
+            .documents
+            .review
+            .as_ref()
+            .is_some_and(|r| r.session == session && r.turn == turn)
+        {
+            self.documents.review = None;
+        }
+        if undone > 0 {
+            self.report(format!("已撤销本轮 {undone} 个文件的修改"), cx);
+        } else {
+            self.report("本轮修改已经撤销", cx);
+        }
         cx.notify();
         Ok(())
     }
@@ -174,7 +353,11 @@ impl Workspace {
                 Err(e) => Status::Blocked(e.to_string()),
             };
         }
+        let (review_session, review_turn) = (review.session.clone(), review.turn.clone());
         self.documents.review = Some(review);
+        self.ai.update(cx, |ai, cx| {
+            ai.refresh_turn_changes(&review_session, &review_turn, cx)
+        });
         cx.notify();
     }
 

@@ -17,6 +17,7 @@ mod session;
 mod stream;
 mod thinking;
 mod transcript_layout;
+mod turn_changes;
 mod types;
 mod waiting;
 
@@ -171,6 +172,12 @@ struct ChatPane {
     expanded_approval_groups: HashSet<String>,
     toggled_task_processes: HashSet<usize>,
     viewed_diff_files: HashSet<String>,
+    turn_changes: HashMap<String, turn_changes::TurnChangeSummary>,
+    turn_diff_cache: turn_changes::DiffCountsCache,
+    expanded_turn_cards: HashSet<String>,
+    turn_changes_loaded: bool,
+    turn_changes_gen: u64,
+    turn_changes_task: Task<()>,
     input: Entity<TextareaState>,
     _math: Entity<MathRenderer>,
     _mermaid: Entity<MermaidRenderer>,
