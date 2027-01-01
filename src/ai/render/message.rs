@@ -907,7 +907,7 @@ impl ChatPane {
         let btn_hover = fg_alpha(palette.text, if palette.is_dark() { 0.08 } else { 0.05 });
         let border = subtle_border(palette.border);
         let add_fg = theme_color(if palette.is_dark() { 0x4ade80 } else { 0x16a34a });
-        let add_tint = mix_color(palette.surface, 0x22c55e, 0.14);
+        let safe_dot = theme_color(if palette.is_dark() { 0x4ade80 } else { 0x22c55e });
         let del_fg = gpui_kit::rgb(palette.danger);
 
         let session_header = session_id.to_owned();
@@ -936,7 +936,7 @@ impl ChatPane {
             .flex()
             .flex_col()
             .child(
-                // Card header band
+                // Compact header band with icon-only actions
                 div()
                     .w_full()
                     .px(SPACING.inset)
@@ -955,7 +955,7 @@ impl ChatPane {
                             .flex_1()
                             .flex()
                             .items_center()
-                            .gap(SPACING.inset_compact)
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(AiPaneEvent::ReviewTurn {
@@ -967,8 +967,8 @@ impl ChatPane {
                             }))
                             .child(
                                 div()
-                                    .w(px(34.))
-                                    .h(px(34.))
+                                    .w(px(28.))
+                                    .h(px(28.))
                                     .flex_shrink_0()
                                     .rounded(RADIUS.control)
                                     .bg(icon_bg)
@@ -977,84 +977,62 @@ impl ChatPane {
                                     .justify_center()
                                     .child(
                                         crate::ui::icon(IconName::FileDiff)
-                                            .w(px(16.))
-                                            .h(px(16.))
+                                            .w(px(14.))
+                                            .h(px(14.))
                                             .text_color(fg_alpha(palette.text, 0.72)),
                                     ),
                             )
                             .child(
                                 div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
-                                    .child(
-                                        div()
-                                            .text_size(typo.sm)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(gpui_kit::rgb(palette.text))
-                                            .child(crate::i18n::ai::edited_files_count(total)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .text_size(typo.xs)
-                                            .text_color(gpui_kit::rgb(palette.muted))
-                                            .child(crate::i18n::ai::VIEW_CHANGES.get())
-                                            .child(
-                                                crate::ui::icon(IconName::ExternalLink)
-                                                    .w(px(11.))
-                                                    .h(px(11.)),
-                                            ),
-                                    ),
+                                    .text_size(typo.sm)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .child(crate::i18n::ai::edited_files_count(total)),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(SPACING.inline)
+                            .gap(SPACING.inline_tight)
                             .flex_shrink_0()
                             .when(summary.all_restored, |row| {
                                 row.child(
                                     div()
+                                        .id(SharedString::from(format!("turn-card-done-{turn_id}")))
+                                        .w(px(26.))
+                                        .h(px(26.))
+                                        .rounded(RADIUS.control)
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.))
-                                        .px(SPACING.inline)
-                                        .py(px(4.))
-                                        .text_size(typo.xs)
+                                        .justify_center()
                                         .text_color(gpui_kit::rgb(palette.muted))
+                                        .folio_tooltip("ai-turn-card", crate::i18n::ai::TURN_UNDONE.get())
                                         .child(
                                             crate::ui::icon(IconName::Check)
-                                                .w(px(12.))
-                                                .h(px(12.)),
-                                        )
-                                        .child(crate::i18n::ai::TURN_UNDONE.get()),
+                                                .w(px(14.))
+                                                .h(px(14.)),
+                                        ),
                                 )
                             })
                             .when(!summary.all_restored, |row| {
                                 row.child(
                                     div()
                                         .id(SharedString::from(format!("turn-card-undo-{turn_id}")))
-                                        .px(SPACING.inline)
-                                        .py(px(5.))
+                                        .w(px(26.))
+                                        .h(px(26.))
                                         .rounded(RADIUS.control)
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.))
+                                        .justify_center()
                                         .cursor_pointer()
-                                        .text_size(typo.sm)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(gpui_kit::rgb(palette.text))
-                                        .hover(move |s| s.bg(btn_hover))
-                                        .child(crate::i18n::ai::UNDO_TURN.get())
+                                        .text_color(fg_alpha(palette.text, 0.72))
+                                        .hover(move |s| s.bg(btn_hover).text_color(gpui_kit::rgb(palette.text)))
+                                        .folio_tooltip("ai-turn-card", crate::i18n::ai::UNDO_TURN.get())
                                         .child(
                                             crate::ui::icon(IconName::RotateCcw)
-                                                .w(px(13.))
-                                                .h(px(13.)),
+                                                .w(px(14.))
+                                                .h(px(14.)),
                                         )
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(AiPaneEvent::UndoTurn {
@@ -1068,18 +1046,21 @@ impl ChatPane {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("turn-card-review-{turn_id}")))
-                                    .px(SPACING.inset_compact)
-                                    .py(px(5.))
+                                    .w(px(26.))
+                                    .h(px(26.))
                                     .rounded(RADIUS.control)
-                                    .bg(gpui_kit::rgb(palette.surface))
-                                    .border_1()
-                                    .border_color(border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
-                                    .text_size(typo.sm)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(gpui_kit::rgb(palette.text))
-                                    .hover(move |s| s.bg(btn_hover))
-                                    .child(crate::i18n::ai::VIEW_CHANGES.get())
+                                    .text_color(fg_alpha(palette.text, 0.72))
+                                    .hover(move |s| s.bg(btn_hover).text_color(gpui_kit::rgb(palette.text)))
+                                    .folio_tooltip("ai-turn-card", crate::i18n::ai::VIEW_CHANGES.get())
+                                    .child(
+                                        crate::ui::icon(IconName::ExternalLink)
+                                            .w(px(14.))
+                                            .h(px(14.)),
+                                    )
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(AiPaneEvent::ReviewTurn {
                                             session: session_view.clone(),
@@ -1103,6 +1084,28 @@ impl ChatPane {
                         let turn = turn_id.to_owned();
                         let root = root_dir.to_path_buf();
                         let focus_path = file.path.clone();
+                        let status_indicator = match file.status {
+                            turn_changes::TurnFileStatus::Safe => div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(safe_dot)
+                                .into_any_element(),
+                            turn_changes::TurnFileStatus::Conflict => div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(del_fg)
+                                .into_any_element(),
+                            turn_changes::TurnFileStatus::Restored => crate::ui::icon(IconName::Check)
+                                .w(px(11.))
+                                .h(px(11.))
+                                .flex_shrink_0()
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .into_any_element(),
+                        };
                         div()
                             .id(SharedString::from(format!("turn-card-file-{turn_id}-{idx}")))
                             .w_full()
@@ -1128,8 +1131,9 @@ impl ChatPane {
                                     .flex_1()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(px(8.))
                                     .overflow_hidden()
+                                    .child(status_indicator)
                                     .child(
                                         div()
                                             .min_w_0()
@@ -1155,38 +1159,7 @@ impl ChatPane {
                                                     .text_color(gpui_kit::rgb(palette.text))
                                                     .child(file.file_name.clone()),
                                             ),
-                                    )
-                                    .when(file.created, |row| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(5.))
-                                                .py(px(1.))
-                                                .rounded(RADIUS.chip)
-                                                .bg(add_tint)
-                                                .text_size(typo.xs)
-                                                .text_color(add_fg)
-                                                .child(crate::i18n::ai::FILE_CREATED_BADGE.get()),
-                                        )
-                                    })
-                                    .when(file.conflict, |row| {
-                                        row.child(
-                                            crate::ui::icon(IconName::ShieldAlert)
-                                                .w(px(12.))
-                                                .h(px(12.))
-                                                .flex_shrink_0()
-                                                .text_color(del_fg),
-                                        )
-                                    })
-                                    .when(file.restored && !summary.all_restored, |row| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(typo.xs)
-                                                .text_color(gpui_kit::rgb(palette.muted))
-                                                .child(crate::i18n::ai::TURN_UNDONE.get()),
-                                        )
-                                    }),
+                                    ),
                             )
                             .child(
                                 div()

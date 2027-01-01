@@ -14,16 +14,21 @@ pub(super) const MAX_DIFF_CACHE_ENTRIES: usize = 512;
 pub(super) type DiffCountsKey = (Option<String>, String);
 pub(super) type DiffCountsCache = HashMap<DiffCountsKey, (usize, usize)>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnFileStatus {
+    Safe,
+    Restored,
+    Conflict,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TurnFileStat {
     pub(super) path: String,
     pub(super) dir_prefix: String,
     pub(super) file_name: String,
-    pub(super) created: bool,
-    pub(super) conflict: bool,
+    pub(super) status: TurnFileStatus,
     pub(super) added: usize,
     pub(super) removed: usize,
-    pub(super) restored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,25 +49,44 @@ pub(super) fn split_dir_and_name(path: &str) -> (String, String) {
     }
 }
 
-fn segment_is_restored_on_disk(cwd: &Path, segment: &Segment) -> bool {
+fn segment_status_on_disk(cwd: &Path, segment: &Segment) -> TurnFileStatus {
     if segment.conflict {
-        return false;
+        return TurnFileStatus::Conflict;
     }
     let full = cwd.join(&segment.path);
-    match &segment.before {
-        None => matches!(full.try_exists(), Ok(false)),
-        Some(before_hash) => {
-            let Ok(meta) = fs::metadata(&full) else {
-                return false;
-            };
+    match fs::metadata(&full) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if segment.before.is_none() {
+                TurnFileStatus::Restored
+            } else {
+                TurnFileStatus::Conflict
+            }
+        }
+        Err(_) => TurnFileStatus::Conflict,
+        Ok(meta) => {
             if !meta.is_file() || meta.len() > MAX_STAT_DISK_BYTES {
-                return false;
+                return TurnFileStatus::Conflict;
             }
             let Ok(bytes) = fs::read(&full) else {
-                return false;
+                return TurnFileStatus::Conflict;
             };
-            folio_history::sha256_hex(&bytes) == *before_hash
+            let disk_hash = folio_history::sha256_hex(&bytes);
+            if segment.before.as_deref() == Some(disk_hash.as_str()) {
+                TurnFileStatus::Restored
+            } else if disk_hash == segment.after {
+                TurnFileStatus::Safe
+            } else {
+                TurnFileStatus::Conflict
+            }
         }
+    }
+}
+
+fn merge_status(a: TurnFileStatus, b: TurnFileStatus) -> TurnFileStatus {
+    match (a, b) {
+        (TurnFileStatus::Conflict, _) | (_, TurnFileStatus::Conflict) => TurnFileStatus::Conflict,
+        (TurnFileStatus::Safe, _) | (_, TurnFileStatus::Safe) => TurnFileStatus::Safe,
+        (TurnFileStatus::Restored, TurnFileStatus::Restored) => TurnFileStatus::Restored,
     }
 }
 
@@ -106,13 +130,12 @@ pub(super) fn summarize_segments(
     let mut files: Vec<TurnFileStat> = Vec::with_capacity(segments.len());
     for segment in segments {
         let (added, removed) = compute_diff_counts(db, segment, cache);
-        let restored = segment_is_restored_on_disk(cwd, segment);
+        let status = segment_status_on_disk(cwd, segment);
         if let Some(last) = files.last_mut().filter(|item| item.path == segment.path) {
             // Multiple segments for the same path indicate interleaved writes; keep one file row.
             last.added = last.added.saturating_add(added);
             last.removed = last.removed.saturating_add(removed);
-            last.conflict |= segment.conflict;
-            last.restored &= restored;
+            last.status = merge_status(last.status, status);
             continue;
         }
         let (dir_prefix, file_name) = split_dir_and_name(&segment.path);
@@ -120,15 +143,13 @@ pub(super) fn summarize_segments(
             path: segment.path.clone(),
             dir_prefix,
             file_name,
-            created: segment.before.is_none(),
-            conflict: segment.conflict,
+            status,
             added,
             removed,
-            restored,
         });
     }
-    let has_conflict = files.iter().any(|f| f.conflict);
-    let all_restored = !files.is_empty() && !has_conflict && files.iter().all(|f| f.restored);
+    let has_conflict = files.iter().any(|f| f.status == TurnFileStatus::Conflict);
+    let all_restored = !files.is_empty() && files.iter().all(|f| f.status == TurnFileStatus::Restored);
     Some(TurnChangeSummary {
         files,
         all_restored,
@@ -226,11 +247,18 @@ mod tests {
         assert_eq!(summary.files[0].dir_prefix, "notes/");
         assert_eq!(summary.files[0].file_name, "a.md");
         assert_eq!((summary.files[0].added, summary.files[0].removed), (2, 1));
-        assert!(!summary.files[0].created);
+        assert_eq!(summary.files[0].status, TurnFileStatus::Safe);
         assert_eq!(summary.files[1].file_name, "b.md");
         assert_eq!((summary.files[1].added, summary.files[1].removed), (2, 0));
-        assert!(summary.files[1].created);
+        assert_eq!(summary.files[1].status, TurnFileStatus::Safe);
         assert_eq!(cache.len(), 2);
+
+        // Simulate post-edit manual modification on a.md -> Conflict.
+        fs::write(root.join("notes/a.md"), b"manually changed\n").unwrap();
+        let conflicted = summarize_segments(&root, &db, &segments, &mut cache).unwrap();
+        assert!(conflicted.has_conflict);
+        assert_eq!(conflicted.files[0].status, TurnFileStatus::Conflict);
+        assert_eq!(conflicted.files[1].status, TurnFileStatus::Safe);
 
         // Simulate undo on disk: a.md back to old_a, created b.md removed -> all_restored becomes true.
         fs::write(root.join("notes/a.md"), old_a).unwrap();

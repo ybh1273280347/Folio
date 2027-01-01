@@ -2000,7 +2000,7 @@ impl Workspace {
             .min_w_0()
             .overflow_hidden()
             .child(history.unwrap_or_else(|| content.into_any_element()))
-            .children(self.documents.review.as_ref().map(|review| review.render(cx)));
+            .children(self.documents.review.as_ref().map(|review| review.render(window, cx)));
         area = if content_active.is_empty() || cx.reduce_motion() {
             area.child(content_wrapper)
         } else {

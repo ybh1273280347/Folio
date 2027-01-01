@@ -625,7 +625,6 @@ pub fn edited_files_count(count: usize) -> String {
 pub const VIEW_CHANGES: BiText = BiText::new("查看变更", "View changes");
 pub const UNDO_TURN: BiText = BiText::new("撤销", "Undo");
 pub const TURN_UNDONE: BiText = BiText::new("已撤销", "Undone");
-pub const FILE_CREATED_BADGE: BiText = BiText::new("新建", "New");
 pub fn show_more_files(remaining: usize) -> String {
     match locale() {
         Locale::ZhCn => format!("再显示 {remaining} 个文件"),
