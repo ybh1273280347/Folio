@@ -62,6 +62,10 @@ pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderI
     to_image(rasterize_page_bgra(doc, idx, scale)?)
 }
 
+pub(super) fn bgra_to_image(pixels: (u32, u32, Vec<u8>)) -> RenderResult {
+    to_image(pixels)
+}
+
 fn to_image((w, h, bgra): (u32, u32, Vec<u8>)) -> RenderResult {
     let buf = RgbaImage::from_raw(w, h, bgra).ok_or_else(|| "bad pixel buffer".to_string())?;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(buf)])))

@@ -1,5 +1,8 @@
 //! Typed signatures and bounded glyph outlines from approved fonts (bundled, or craft-fonts).
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -145,17 +148,36 @@ pub fn japanese_glyph(ch: char) -> Result<GlyphOutline, GlyphError> {
 /// The bounded outline and advance from the explicitly selected craft-fonts face.
 /// Uses the same complexity and missing-glyph checks as [`japanese_glyph`].
 pub fn japanese_glyph_from(face: &crate::CraftFont, ch: char) -> Result<GlyphOutline, GlyphError> {
-    let Ok(font) = FontRef::new(face.bytes) else { return Err(GlyphError::Missing) };
-    let loc = LocationRef::default();
-    let metrics = font.metrics(Size::unscaled(), loc);
-    let scale = 1.0 / metrics.units_per_em.max(1) as f64;
-    let Some(gid) = font.charmap().map(ch) else { return Err(GlyphError::Missing) };
-    let advances = font.glyph_metrics(Size::unscaled(), loc);
-    let width = advances.advance_width(gid).unwrap_or(0.0) as f64 * scale;
-    if !width.is_finite() || width <= 0.0 || width > 2.0 {
-        return Err(GlyphError::Missing);
+    type CacheKey = (usize, usize, char);
+    const MAX_CACHE_ENTRIES: usize = 4096;
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Result<GlyphOutline, GlyphError>>>> = OnceLock::new();
+
+    let key = (face.bytes.as_ptr() as usize, face.bytes.len(), ch);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        return hit;
     }
-    bounded_outline(&font, gid, width)
+
+    let computed = (|| {
+        let Ok(font) = FontRef::new(face.bytes) else { return Err(GlyphError::Missing) };
+        let loc = LocationRef::default();
+        let metrics = font.metrics(Size::unscaled(), loc);
+        let scale = 1.0 / metrics.units_per_em.max(1) as f64;
+        let Some(gid) = font.charmap().map(ch) else { return Err(GlyphError::Missing) };
+        let advances = font.glyph_metrics(Size::unscaled(), loc);
+        let width = advances.advance_width(gid).unwrap_or(0.0) as f64 * scale;
+        if !width.is_finite() || width <= 0.0 || width > 2.0 {
+            return Err(GlyphError::Missing);
+        }
+        bounded_outline(&font, gid, width)
+    })();
+
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(key, computed.clone());
+    computed
 }
 
 /// Glyph `gid` of `font` in em units with advance `width`, bounded like [`japanese_glyph`].

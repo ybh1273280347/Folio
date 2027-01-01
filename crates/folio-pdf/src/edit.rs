@@ -7,10 +7,20 @@ pub struct Paragraph {
     pub original: Arc<Vec<u8>>,
     pub text: String,
     pub rect: NormRect,
+    /// Dominant font size normalized to page display height.
+    pub font_size: f32,
+    /// Dominant line height normalized to page display height.
+    pub line_height: f32,
+    /// Dominant RGB text fill color in `0.0..=1.0`.
+    pub color: [f32; 3],
+    pub bold: bool,
+    pub italic: bool,
+    pub is_single_line: bool,
     pub carets: Vec<(usize, NormRect)>,
     rows: Vec<Vec<usize>>,
     page: usize,
     index: usize,
+    page_dims: (f32, f32),
 }
 
 pub struct EditDocument {
@@ -131,12 +141,37 @@ impl EditDocument {
                             i = j;
                         }
                     }
+                    let dominant = block
+                        .lines
+                        .iter()
+                        .filter_map(|&id| lines.get(id))
+                        .max_by_key(|l| l.text.chars().count());
+                    let size_pt = dominant.map_or(block.size, |l| l.size).max(1.0);
+                    let leading_pt = dominant
+                        .map_or(size_pt * 1.25, |l| l.wrap_leading())
+                        .clamp(size_pt * 1.15, size_pt * 1.85);
+                    let color = dominant.map_or(block.color, |l| l.color);
+                    let bold = dominant.map_or(block.bold, |l| l.bold);
+                    let italic = dominant.map_or(block.italic, |l| l.italic);
+                    let is_single_line = block.rows.len() <= 1;
+                    let page_h = h.max(1.0);
                     Arc::new(Paragraph {
                         carets,
                         rows: block.rows,
                         original: self.original.clone(),
                         page,
                         index,
+                        page_dims: (w.max(1.0) as f32, page_h as f32),
+                        font_size: (size_pt / page_h) as f32,
+                        line_height: (leading_pt / page_h) as f32,
+                        color: [
+                            color[0].clamp(0.0, 1.0) as f32,
+                            color[1].clamp(0.0, 1.0) as f32,
+                            color[2].clamp(0.0, 1.0) as f32,
+                        ],
+                        bold,
+                        italic,
+                        is_single_line,
                         text: block.editor_text,
                         rect: NormRect {
                             x: (r.x0 / w) as f32,
@@ -169,6 +204,37 @@ impl Paragraph {
     pub fn caret(&self, byte: usize) -> NormRect {
         let i = self.carets.partition_point(|(offset, _)| *offset <= byte);
         self.carets[i.saturating_sub(1)].1
+    }
+
+    /// Render a clean cropped background patch covering this paragraph with only
+    /// its own glyphs erased, preserving page background, rules, borders, and graphics.
+    pub fn backdrop(&self, scale: f32) -> Result<(NormRect, (u32, u32, Vec<u8>)), String> {
+        let mut doc = Cos::open(self.original.clone()).map_err(|e| e.to_string())?;
+        pdfcraft_edit::clear_block(&mut doc, self.page, self.index).map_err(|e| e.to_string())?;
+        let bytes = Arc::new(
+            write_incremental(
+                &doc,
+                &SaveOptions {
+                    drop_unlinked: false,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        let pdf = crate::parse(bytes).map_err(|_| "无法生成段落底图")?;
+        let pad_x = (4.0 / self.page_dims.0).min(0.05);
+        let pad_y = (4.0 / self.page_dims.1).min(0.05);
+        let x0 = (self.rect.x - pad_x).max(0.0);
+        let y0 = (self.rect.y - pad_y).max(0.0);
+        let x1 = (self.rect.right() + pad_x).min(1.0);
+        let y1 = (self.rect.bottom() + pad_y).min(1.0);
+        let region = NormRect {
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(1e-4),
+            h: (y1 - y0).max(1e-4),
+        };
+        crate::rasterize_region_bgra(&pdf, self.page, region, scale)
     }
 
     pub fn rewrite(&self, text: &str) -> Result<Vec<u8>, String> {

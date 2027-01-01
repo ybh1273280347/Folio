@@ -10,7 +10,8 @@ mod text;
 
 pub use outline::{LinkTarget, OutlineItem, PdfLink};
 pub use raster::{
-    Document, LoadError, Prepared, Rasterizer, page_dims, parse, parse_with_password, prepare, rasterize_page_bgra,
+    Document, LoadError, Prepared, Rasterizer, page_dims, parse, parse_with_password, prepare,
+    rasterize_page_bgra, rasterize_region_bgra,
 };
 pub use silhouette::{RoundedCorner, SilhouetteContour, build_highlight_silhouette};
 pub use text::{DragCaret, NormPoint, NormRect, PageText, Selection, TextExtractor, extract_page_text};

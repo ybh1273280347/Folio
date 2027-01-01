@@ -111,7 +111,7 @@ impl Render for PdfView {
                 .border_color(page_hairline)
                 .shadow(style.page_shadow())
                 .overflow_hidden();
-            let slot = match self.draft_image(i).or_else(|| self.pages.get(i).and_then(|s| s.image.as_ref())) {
+            let slot = match self.pages.get(i).and_then(|s| s.image.as_ref()) {
                 Some(image) => slot.child(img(image.clone()).w(px(page_width)).h(px(disp_h))),
                 // No bitmap yet: a sized placeholder so layout is stable; it fills in
                 // once rasterized.
