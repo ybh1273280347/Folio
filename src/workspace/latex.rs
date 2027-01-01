@@ -315,6 +315,7 @@ impl Workspace {
         if let Some(root) = project_root.as_deref()
             && let Some((local_range, abs_path, rel_label)) = resolve_hovered_image_cached(
                 root,
+                path,
                 &line_text,
                 local_line_offset,
                 &index,
@@ -946,22 +947,23 @@ impl Workspace {
 
 fn resolve_hovered_image_cached(
     project_root: &Path,
+    current_rel: &str,
     line_text: &str,
     local_offset: usize,
     index: &folio_latex_core::index::ProjectIndex,
     index_version: u64,
-    cache: &mut std::collections::HashMap<(String, u64), Option<(PathBuf, String)>>,
+    cache: &mut std::collections::HashMap<(String, String, u64), Option<(PathBuf, String)>>,
 ) -> Option<(std::ops::Range<usize>, PathBuf, String)> {
-    let (target, range) = match folio_latex_core::navigation::symbol_at_offset(line_text, local_offset)? {
-        SymbolAtCursor::GraphicsFile { target, range } => (target, range),
+    let (source, target, range) = match folio_latex_core::navigation::symbol_at_offset(line_text, local_offset)? {
+        SymbolAtCursor::GraphicsFile { target, range } => (current_rel, target, range),
         SymbolAtCursor::LabelRef { label, range } | SymbolAtCursor::LabelDef { label, range } => {
             let def = index.labels.iter().find(|l| l.label == label)?;
             let img = def.image_path.as_deref()?;
-            (img.to_owned(), range)
+            (def.path.as_str(), img.to_owned(), range)
         }
         _ => return None,
     };
-    let key = (target.clone(), index_version);
+    let key = (source.to_owned(), target.clone(), index_version);
     if let Some(cached) = cache.get(&key) {
         return cached
             .as_ref()
@@ -969,6 +971,7 @@ fn resolve_hovered_image_cached(
     }
     let resolved = folio_latex_core::navigation::resolve_graphics_target(
         project_root,
+        source,
         &target,
         &index.graphics_paths,
     )

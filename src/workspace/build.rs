@@ -83,6 +83,7 @@ pub(super) struct Build {
     compile_target_cache: std::cell::RefCell<Option<(CompileTargetKey, Option<String>)>>,
     // A failed or cancelled job leaves the last successful artifact visible.
     preview: Option<Entity<PdfPane>>,
+    preview_tables_unmarked: bool,
     revision_menu: Option<revision::Menu>,
     revision_scan: Option<gpui_kit::Task<()>>,
     panels: BuildPanelVisibility,
@@ -110,6 +111,7 @@ impl Default for Build {
             source_version: 0,
             compile_target_cache: std::cell::RefCell::new(None),
             preview: None,
+            preview_tables_unmarked: false,
             revision_menu: None,
             revision_scan: None,
             panels: BuildPanelVisibility::default(),
@@ -249,6 +251,9 @@ impl Build {
                 self.logs = result.log;
                 self.diagnostics = result.diagnostics;
                 if result.preview.is_some() {
+                    self.preview_tables_unmarked = self.diagnostics.iter().any(|diag| {
+                        diag.code.as_deref() == Some(folio_latex_core::diagnostics::CODE_DIFF_TABLES)
+                    });
                     self.synctex = result.synctex;
                 }
                 if result.pages_written.is_some() {
@@ -501,7 +506,9 @@ impl Workspace {
                         .gap(SPACING.inline_tight)
                         .border_b_1()
                         .border_color(gpui_kit::rgb(palette.divider))
-                        .child(preview_tab(if path.to_string_lossy().ends_with("-diff.pdf") {
+                        .child(preview_tab(if self.build.preview_tables_unmarked {
+                            crate::i18n::workspace::TEX_DIFF_UNMARKED_TABLES.get()
+                        } else if path.to_string_lossy().ends_with("-diff.pdf") {
                             crate::i18n::workspace::TEX_DIFF_PREVIEW.get()
                         } else {
                             crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()

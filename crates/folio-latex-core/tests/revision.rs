@@ -6,6 +6,67 @@ use std::{
 
 #[test]
 #[ignore = "requires TeX Live with latexdiff and latexmk"]
+fn table_assignment_failure_keeps_prose_marks_and_reports_unmarked_tables() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let paper = root.join("venue/submission/LaTeX");
+    fs::create_dir_all(&paper)?;
+    let old = root.join("old.tex");
+    fs::write(&old, "\\documentclass{article}\n\\begin{document}\nEarlier results.\n\\end{document}\n")?;
+    fs::write(paper.join("main.tex"), r"\documentclass{article}
+\begin{document}
+Current results.
+\begin{table*}
+\medmuskip=2mu
+\begin{tabular}{c}
+Results \\
+\end{tabular}
+\end{table*}
+\end{document}
+")?;
+    let result = build::compile_diff(
+        BuildRequest {
+            project_root: root.to_owned(),
+            main_file: "venue/submission/LaTeX/main.tex".into(),
+            engine: LatexEngine::Pdflatex,
+            work_dir: root.join("work"),
+            preview_pdf: root.join("diff.pdf"),
+            output_pdf: None,
+            shell_escape: false,
+            synctex: false,
+        },
+        &old,
+        true,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )?;
+    assert_eq!(result.status, BuildStatus::Success, "{}", result.log);
+    assert_eq!(result.diagnostics[0].code.as_deref(), Some(folio_latex_core::diagnostics::CODE_DIFF_TABLES));
+    let marked = fs::read_to_string(root.join("work/protected-tables/revision.tex"))?;
+    assert!(marked.contains(r"\DIFadd{Current"));
+    assert!(marked.contains(r"\medmuskip=2mu"));
+    Ok(())
+}
+
+#[test]
+fn graphics_lookup_prefers_local_then_submission_without_searching_siblings() -> std::io::Result<()> {
+    use folio_latex_core::navigation::resolve_graphics_target;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let main = "venue/submission/LaTeX/main.tex";
+    let local = "venue/submission/LaTeX/figure.pdf";
+    fs::create_dir_all(root.join("venue/submission/LaTeX"))?;
+    fs::write(root.join(local), b"local")?;
+    fs::write(root.join("figure.pdf"), b"root")?;
+    let resolve = |target| resolve_graphics_target(root, main, target, &[]);
+    assert_eq!(resolve("figure.pdf").as_deref(), Some(local));
+    assert_eq!(resolve("submission/LaTeX/figure.pdf").as_deref(), Some(local));
+    assert_eq!(resolve("missing/figure.pdf"), None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires TeX Live with latexdiff and latexmk"]
 fn compares_included_sections_without_replacing_the_paper() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let old = dir.path().join("old paper");

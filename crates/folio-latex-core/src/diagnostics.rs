@@ -64,7 +64,7 @@ const PDFTEX_ONLY: &str = "\
 
 const LOCATED_CAP: usize = 40;
 const BIB_LIMIT: usize = 40;
-const LOG_FILE: &str = r"([^\n:]+\.[A-Za-z0-9]+)";
+const LOG_FILE: &str = r"((?:[A-Za-z]:[/\\])?[^\n:]+\.[A-Za-z0-9]+)";
 
 pub const CODE_TOOL_MISSING: &str = "latex-tool-missing";
 pub const CODE_DEPENDENCY_MISSING: &str = "tex-dependency-missing";
@@ -76,6 +76,7 @@ pub const CODE_SHELL_ESCAPE_REQUIRED: &str = "shell-escape-required";
 pub const CODE_RC_FAILED: &str = "latexmkrc-failed";
 pub const CODE_STALE_BUILD: &str = "stale-build";
 pub const CODE_BUILD_STALLED: &str = "build-stalled";
+pub const CODE_DIFF_TABLES: &str = "latexdiff-protected-tables";
 pub const CODE_DIAGNOSTICS_CAPPED: &str = "diagnostics-capped";
 
 static ENGINE_BANNER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -922,6 +923,7 @@ pub fn localize_diagnostic_message(diag: &Diagnostic, lang: UiLang) -> String {
     if let Some(code) = diag.code.as_deref() {
         let param = |k: &str| diag.params.get(k).map(String::as_str).unwrap_or("");
         match code {
+            CODE_DIFF_TABLES => return "表格及表题沿用当前稿，未标注其中的增删。".into(),
             CODE_TOOL_MISSING => {
                 let tool = param("tool");
                 if !tool.is_empty() {

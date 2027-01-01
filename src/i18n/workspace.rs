@@ -412,6 +412,7 @@ pub const TEX_DIFF_FILE: BiText = BiText::new("与旧版 TeX 主文件对比，�
 pub const TEX_DIFF_PICK: BiText = BiText::new("选择旧版论文的主文件", "Select the earlier main TeX file");
 pub const TEX_DIFF_HISTORY: BiText = BiText::new("此版本 → 当前稿 · 生成修订 PDF", "This version → current draft · Generate revision PDF");
 pub const TEX_DIFF_PREVIEW: BiText = BiText::new("修订 PDF", "Revision PDF");
+pub const TEX_DIFF_UNMARKED_TABLES: BiText = BiText::new("修订 PDF · 表格未标差异", "Revision PDF · Tables unmarked");
 pub const TEX_DIFF_SAME: BiText = BiText::new("请选择另一份旧版主文件", "Select a different main file");
 pub const TEX_DIFF_RECENT: BiText = BiText::new("最近对比", "Recently compared");
 pub const TEX_DIFF_PROJECT: BiText = BiText::new("当前项目", "Current project");

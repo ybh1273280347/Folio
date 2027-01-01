@@ -10,6 +10,7 @@
 | [markdown.md](markdown.md) | 可视化编辑改写无关段落、转义与公式定界符冲突、脚注污染代码 |
 | [windows-gpui.md](windows-gpui.md) | Windows 平台窗口过程、GUI 子系统崩溃可观测性、DirectWrite / D3D11 与 GPUI Fork 边界 |
 | [documents.md](documents.md) | 文档替换写入、共享正文与磁盘版本同步 |
+| [latex.md](latex.md) | 子目录资源定位、修订稿表格标记与 Windows 日志 |
 | [canvas.md](canvas.md) | 画布分屏同步、重命名与撤销快照 |
 
 > 后续遇到新模块（如 `markdown.md`、`math.md`、`canvas.md`、`rag.md`、`pdf.md`）的典型隐蔽故障时，按 `src/` 与 [ARCHITECTURE.md](../../ARCHITECTURE.md) 的模块名新增文件并登记到上表。

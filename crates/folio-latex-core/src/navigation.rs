@@ -220,7 +220,7 @@ pub fn resolve_definition(
             })
         }
         SymbolAtCursor::GraphicsFile { target, range } => {
-            let resolved = resolve_graphics_target(project_root, &target, &index.graphics_paths)?;
+            let resolved = resolve_graphics_target(project_root, current_rel, &target, &index.graphics_paths)?;
             Some(DefinitionTarget {
                 path: resolved,
                 line: 1,
@@ -245,12 +245,13 @@ pub fn hover_info(
     offset: usize,
     index: &ProjectIndex,
 ) -> Option<HoverInfo> {
-    hover_info_localized(project_root, text, offset, index, UiLang::En)
+    hover_info_localized(project_root, "", text, offset, index, UiLang::En)
 }
 
 /// Localized Markdown hover card info without italic styling.
 pub fn hover_info_localized(
     project_root: &Path,
+    current_rel: &str,
     text: &str,
     offset: usize,
     index: &ProjectIndex,
@@ -318,7 +319,7 @@ pub fn hover_info_localized(
             Some(HoverInfo { range, markdown: md })
         }
         SymbolAtCursor::GraphicsFile { target, range } => {
-            let resolved = resolve_graphics_target(project_root, &target, &index.graphics_paths);
+            let resolved = resolve_graphics_target(project_root, current_rel, &target, &index.graphics_paths);
             let md = match resolved {
                 Some(path) => match lang {
                     UiLang::Zh => format!("插图文件：`{path}`\n\n按 F12 或 Ctrl+点击打开"),
@@ -534,6 +535,7 @@ fn scan_occurrences_in_file(
 
 pub fn resolve_graphics_target(
     project_root: &Path,
+    current_rel: &str,
     target: &str,
     graphics_paths: &[String],
 ) -> Option<String> {
@@ -546,9 +548,11 @@ pub fn resolve_graphics_target(
             } else {
                 format!("{prefix}/{target}{ext}")
             };
-            let norm = crate::root::normalize_path(Path::new(&candidate));
-            if !norm.as_os_str().is_empty() && project_root.join(&norm).is_file() {
-                return Some(norm.to_string_lossy().replace('\\', "/"));
+            for base in crate::root::input_dirs(current_rel) {
+                let norm = crate::root::normalize_path(&base.join(&candidate));
+                if !norm.as_os_str().is_empty() && project_root.join(&norm).is_file() {
+                    return Some(norm.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
     }

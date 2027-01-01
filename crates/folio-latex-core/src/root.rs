@@ -149,6 +149,13 @@ fn resolve_relative_tex(project_root: &Path, from_rel: &str, target: &str) -> Op
     None
 }
 
+/// Project-relative search order, starting at the paper and stopping at the
+/// workspace boundary. Standalone documents already use their folder as root.
+pub(crate) fn input_dirs(source: &str) -> std::path::Ancestors<'_> {
+    Path::new(source).parent().filter(|dir| dir.is_relative())
+        .unwrap_or(Path::new("")).ancestors()
+}
+
 pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {

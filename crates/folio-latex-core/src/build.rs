@@ -30,9 +30,75 @@ pub fn compile_diff(
     if old.canonicalize()? == new.canonicalize()? {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "latexdiff: identical input paths"));
     }
-    let compile_dir = new.parent().unwrap_or(&request.project_root).to_path_buf();
     let old_abs = std::path::absolute(old)?;
     let new_abs = std::path::absolute(&new)?;
+    request.synctex = false;
+    let started = Instant::now();
+    let mut result = compile_diff_pass(
+        &request, &old_abs, &new_abs, flatten, false, cancelled.clone(), &mut on_log,
+    )?;
+    if result.status == BuildStatus::Failed
+        && !cancelled.load(Ordering::Relaxed)
+        && let Some(line) = result.diagnostics.iter().find_map(|d| {
+            (d.level == DiagnosticLevel::Error
+                && d.file.as_deref().is_some_and(|name| name.ends_with("revision.tex")))
+                .then_some(d.line).flatten()
+        })
+        && marked_table_at(&fs::read_to_string(request.work_dir.join("revision.tex"))?, line)
+    {
+        // Treat tables as opaque only when markup broke a table. A separate
+        // work directory keeps the failed pass's aux files out of the retry.
+        request.work_dir.push("protected-tables");
+        let notice = "latexdiff: retrying with table markup disabled.\n";
+        on_log(notice);
+        let mut retry = compile_diff_pass(
+            &request, &old_abs, &new_abs, flatten, true, cancelled, &mut on_log,
+        )?;
+        result.log.push_str(notice);
+        result.log.push_str(&retry.log);
+        retry.log = result.log;
+        if retry.status == BuildStatus::Success {
+            retry.diagnostics.insert(0, Diagnostic::advice(
+                DiagnosticLevel::Warning, crate::diagnostics::CODE_DIFF_TABLES, &[],
+                "Tables and their captions use the current version without change marks.",
+            ));
+        }
+        result = retry;
+    }
+    result.elapsed = started.elapsed();
+    Ok(result)
+}
+
+fn marked_table_at(tex: &str, line: u32) -> bool {
+    let mut in_table = false;
+    let mut marked = false;
+    for (index, raw) in tex.lines().enumerate() {
+        let code = crate::root::strip_tex_comment(raw);
+        if code.contains(r"\begin{table}") || code.contains(r"\begin{table*}") {
+            in_table = true;
+            marked = false;
+        }
+        marked |= code.contains(r"\DIFadd") || code.contains(r"\DIFdel");
+        if index + 1 == line as usize {
+            return in_table && marked;
+        }
+        if code.contains(r"\end{table}") || code.contains(r"\end{table*}") {
+            in_table = false;
+        }
+    }
+    false
+}
+
+fn compile_diff_pass(
+    request: &BuildRequest,
+    old: &Path,
+    new: &Path,
+    flatten: bool,
+    protect_tables: bool,
+    cancelled: Arc<AtomicBool>,
+    on_log: &mut impl FnMut(&str),
+) -> io::Result<BuildOutcome> {
+    let compile_dir = new.parent().unwrap();
     fs::create_dir_all(&request.work_dir)?;
     let source = std::path::absolute(request.work_dir.join("revision.tex"))?;
     let errors = request.work_dir.join("latexdiff.stderr");
@@ -42,9 +108,10 @@ pub fn compile_diff(
     let mut child = tex_env::command("latexdiff")
         .args(flatten.then_some("--flatten"))
         .arg("--encoding=utf8")
-        .arg(&old_abs)
-        .arg(&new_abs)
-        .current_dir(&compile_dir)
+        .args(protect_tables.then_some("--add-to-config=VERBATIMENV=table[*]?"))
+        .arg(old)
+        .arg(new)
+        .current_dir(compile_dir)
         .stdout(fs::File::create(&source)?)
         .stderr(fs::File::create(&errors)?)
         .spawn()
@@ -53,7 +120,7 @@ pub fn compile_diff(
     let status = loop {
         if cancelled.load(Ordering::Relaxed) {
             terminate_process_tree(&mut child, pid);
-            return Ok(empty_outcome(&request, BuildStatus::Cancelled, started.elapsed()));
+            return Ok(empty_outcome(request, BuildStatus::Cancelled, started.elapsed()));
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -67,8 +134,7 @@ pub fn compile_diff(
     }
     on_log(&message);
     log.push_str(&message);
-    request.synctex = false;
-    let mut result = compile_in_dir(&request, &source, &compile_dir, cancelled, on_log)?;
+    let mut result = compile_in_dir(request, &source, compile_dir, cancelled, on_log)?;
     result.log.insert_str(0, &log);
     result.elapsed = started.elapsed();
     Ok(result)
@@ -131,6 +197,21 @@ fn compile_in_dir(
     };
 
     let mut cmd = tex_env::command("latexmk");
+    // Keep the paper directory as cwd (local styles, figures and BibTeX).
+    // Relative TEXINPUTS also accepts paths rooted at an enclosing submission
+    // directory. Preserve the distribution's defaults via the empty final entry.
+    let mut dirs = vec![PathBuf::from(".")];
+    for _ in crate::root::input_dirs(&request.main_file).skip(1) {
+        dirs.push(dirs.last().unwrap().join(".."));
+    }
+    if dirs.len() > 1 {
+        let mut inputs = std::env::join_paths(&dirs).map_err(io::Error::other)?;
+        inputs.push(if cfg!(windows) { ";" } else { ":" });
+        inputs.push(std::env::var_os("TEXINPUTS").unwrap_or_default());
+        cmd.env("TEXINPUTS", inputs);
+    }
+    // TeX's default 79-column breaks split file:line diagnostics mid-path.
+    cmd.env("max_print_line", "10000");
     cmd.args([
         request.engine.latexmk_flag(),
         "-interaction=nonstopmode",

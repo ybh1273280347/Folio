@@ -391,8 +391,7 @@ fn classify_label(
 }
 
 pub(crate) fn resolve_included_tex(project_root: &Path, current_rel: &str, target: &str) -> Option<String> {
-    let parent = Path::new(current_rel).parent().filter(|p| !p.as_os_str().is_empty());
-    for base in std::iter::once(Path::new("")).chain(parent) {
+    for base in crate::root::input_dirs(current_rel) {
         let candidate = normalize_path(&base.join(target));
         if candidate.as_os_str().is_empty() {
             continue;

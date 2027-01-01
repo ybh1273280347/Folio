@@ -286,7 +286,7 @@ impl HoverProvider for LatexLspProvider {
                 .map(|g| Arc::clone(&g))
                 .unwrap_or_else(|_| Arc::new(ProjectIndex::default()));
             if let Some(info) =
-                navigation::hover_info_localized(&root, &line_text, local_offset, &idx, lang)
+                navigation::hover_info_localized(&root, &rel_path, &line_text, local_offset, &idx, lang)
             {
                 let start = rope_copy.offset_to_position(line_start + info.range.start);
                 let end = rope_copy.offset_to_position(line_start + info.range.end);

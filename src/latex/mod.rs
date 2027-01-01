@@ -102,7 +102,7 @@ pub(crate) struct LatexSession {
     pub(crate) last_editor_mouse: Option<(String, Point<Pixels>)>,
     /// Cached graphics target resolution `(target, index_version) -> Option<(abs_path, rel_label)>`
     /// so Ctrl+hover never probes disk with `is_file()` on every mouse pixel.
-    pub(crate) graphics_probe_cache: HashMap<(String, u64), Option<(PathBuf, String)>>,
+    pub(crate) graphics_probe_cache: HashMap<(String, String, u64), Option<(PathBuf, String)>>,
     /// Cached decoded image/PDF thumbnails for Ctrl+hover preview.
     pub(crate) image_thumbs: HashMap<PathBuf, ImageThumbSlot>,
     /// Last-good `MathLayout` cache for flicker-free hover math preview.
