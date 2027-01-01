@@ -3,7 +3,7 @@
 
 use crate::diagnostics::{
     CODE_BUILD_STALLED, annotate_distribution, log_conference_template, pages_written,
-    parse_tex_diagnostics, read_bibliography_diagnostics, trim_log,
+    parse_tex_diagnostics, read_bibliography_diagnostics, rebase_diagnostic_paths, trim_log,
 };
 use crate::stall::{self, Progress, STALL_LIMITS};
 use crate::tex_env;
@@ -30,8 +30,11 @@ pub fn compile_diff(
     if old.canonicalize()? == new.canonicalize()? {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "latexdiff: identical input paths"));
     }
+    let compile_dir = new.parent().unwrap_or(&request.project_root).to_path_buf();
+    let old_abs = std::path::absolute(old)?;
+    let new_abs = std::path::absolute(&new)?;
     fs::create_dir_all(&request.work_dir)?;
-    let source = request.work_dir.join("revision.tex");
+    let source = std::path::absolute(request.work_dir.join("revision.tex"))?;
     let errors = request.work_dir.join("latexdiff.stderr");
     let started = Instant::now();
     let mut log = format!("latexdiff: {} → {}\n", old.display(), new.display());
@@ -39,9 +42,9 @@ pub fn compile_diff(
     let mut child = tex_env::command("latexdiff")
         .args(flatten.then_some("--flatten"))
         .arg("--encoding=utf8")
-        .arg(old)
-        .arg(&new)
-        .current_dir(&request.project_root)
+        .arg(&old_abs)
+        .arg(&new_abs)
+        .current_dir(&compile_dir)
         .stdout(fs::File::create(&source)?)
         .stderr(fs::File::create(&errors)?)
         .spawn()
@@ -64,9 +67,8 @@ pub fn compile_diff(
     }
     on_log(&message);
     log.push_str(&message);
-    request.main_file = source.to_string_lossy().into_owned();
     request.synctex = false;
-    let mut result = compile(&request, cancelled, on_log)?;
+    let mut result = compile_in_dir(&request, &source, &compile_dir, cancelled, on_log)?;
     result.log.insert_str(0, &log);
     result.elapsed = started.elapsed();
     Ok(result)
@@ -89,9 +91,20 @@ pub fn find_synctex_map(work_dir: &Path, source_dir: &Path, stem: &str) -> Optio
 pub fn compile(
     request: &BuildRequest,
     cancelled: Arc<AtomicBool>,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> io::Result<BuildOutcome> {
     let source = request.project_root.join(&request.main_file);
+    let compile_dir = source.parent().unwrap_or(&request.project_root).to_path_buf();
+    compile_in_dir(request, &source, &compile_dir, cancelled, on_log)
+}
+
+fn compile_in_dir(
+    request: &BuildRequest,
+    source: &Path,
+    compile_dir: &Path,
+    cancelled: Arc<AtomicBool>,
+    mut on_log: impl FnMut(&str),
+) -> io::Result<BuildOutcome> {
     if !source.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -99,17 +112,23 @@ pub fn compile(
         ));
     }
     fs::create_dir_all(&request.work_dir)?;
+    let work_dir_abs = std::path::absolute(&request.work_dir)?;
     let stem = source
         .file_stem()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "TeX source has no file stem"))?
         .to_string_lossy()
         .into_owned();
-    let built_pdf = request.work_dir.join(format!("{stem}.pdf"));
+    let built_pdf = work_dir_abs.join(format!("{stem}.pdf"));
     let started = Instant::now();
 
     if cancelled.load(Ordering::Relaxed) {
         return Ok(empty_outcome(request, BuildStatus::Cancelled, Duration::ZERO));
     }
+
+    let source_arg = match (source.parent(), source.file_name()) {
+        (Some(parent), Some(name)) if parent == compile_dir => PathBuf::from(name),
+        _ => std::path::absolute(source)?,
+    };
 
     let mut cmd = tex_env::command("latexmk");
     cmd.args([
@@ -127,9 +146,9 @@ pub fn compile(
     if request.synctex {
         cmd.arg("-synctex=1");
     }
-    cmd.arg(format!("-outdir={}", request.work_dir.display()))
-        .arg(&source)
-        .current_dir(&request.project_root)
+    cmd.arg(format!("-outdir={}", work_dir_abs.display()))
+        .arg(&source_arg)
+        .current_dir(compile_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -238,7 +257,7 @@ pub fn compile(
     };
 
     let mut diagnostics = parse_tex_diagnostics(&log);
-    for bib_diag in read_bibliography_diagnostics(&request.work_dir, &stem) {
+    for bib_diag in read_bibliography_diagnostics(&work_dir_abs, &stem) {
         let exists = diagnostics.iter().any(|d| {
             d.file == bib_diag.file && d.line == bib_diag.line && d.message == bib_diag.message
         });
@@ -246,6 +265,7 @@ pub fn compile(
             diagnostics.push(bib_diag);
         }
     }
+    rebase_diagnostic_paths(&mut diagnostics, &request.project_root, compile_dir);
     annotate_distribution(&mut diagnostics, tex_env::detect_distribution);
 
     let pages = pages_written(&log);
@@ -290,9 +310,8 @@ pub fn compile(
         fs::copy(&built_pdf, output_pdf)?;
     }
 
-    let source_dir = source.parent().unwrap_or(&request.project_root);
     let synctex_map = request.synctex
-        .then(|| find_synctex_map(&request.work_dir, source_dir, &stem))
+        .then(|| find_synctex_map(&work_dir_abs, compile_dir, &stem))
         .flatten();
 
     Ok(BuildOutcome {

@@ -4,6 +4,8 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use sha2::{Digest, Sha256};
+
 use super::{BuildResult, BuildStatus};
 use crate::{
     files,
@@ -14,12 +16,28 @@ use folio_latex_core::{
     synctex::SyncTexContext,
 };
 
-pub fn work_dir_for(build_root: &Path, project_id: &str) -> PathBuf {
-    build_root.join(project_id).join("work")
+pub fn work_dir_for(build_root: &Path, project_id: &str, main_file: &str) -> PathBuf {
+    let base = build_root.join(project_id).join("work");
+    let norm = main_file.trim().replace('\\', "/");
+    let Some((dir, _)) = norm.rsplit_once('/') else {
+        return base;
+    };
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() {
+        return base;
+    }
+    let digest = Sha256::digest(dir.to_ascii_lowercase().as_bytes());
+    let mut tag = String::with_capacity(20);
+    tag.push_str("dir-");
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(tag, "{byte:02x}");
+    }
+    base.join(tag)
 }
 
 pub fn clean_tex_work_dir(build_root: &Path, project_id: &str) -> io::Result<()> {
-    core_build::clean_work_dir(&work_dir_for(build_root, project_id))
+    core_build::clean_work_dir(&build_root.join(project_id).join("work"))
 }
 
 pub(crate) enum Revision {
@@ -43,12 +61,12 @@ pub fn compile_tex(
     let root = project.root_path();
     let source = files::project_path(&root, &project.main_file)?;
     let destination = source.with_extension("pdf");
-    let work_dir = work_dir_for(build_root, &project.id);
+    let rel_main = project.main_file.trim().replace('\\', "/");
+    let work_dir = work_dir_for(build_root, &project.id, &rel_main);
     let preview = build_root.join(&project.id).join("preview.pdf");
 
     // Respect `% !TEX program = ...` magic comment only when the user hasn't explicitly pinned a
     // per-document engine yet; otherwise honor the project's effective engine.
-    let rel_main = project.main_file.trim().replace('\\', "/");
     let engine = if project.document_engines.contains_key(&rel_main) {
         project.effective_engine(&rel_main)
     } else {
@@ -129,9 +147,11 @@ pub fn compile_tex(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let compile_dir = source.parent().unwrap_or(&root).to_path_buf();
         let pdf_for_synctex = work_dir.join(format!("{stem}.pdf"));
         SyncTexContext {
             project_root: root,
+            compile_dir,
             pdf_path: if pdf_for_synctex.is_file() {
                 pdf_for_synctex
             } else {
@@ -159,6 +179,22 @@ pub fn compile_tex(
 mod tests {
     use super::*;
     use crate::model::Engine;
+
+    #[test]
+    fn work_dir_isolates_subdirectories_without_breaking_root_builds() {
+        let build_root = Path::new("builds");
+        let root = work_dir_for(build_root, "proj", "main.tex");
+        let acl = work_dir_for(build_root, "proj", "ACL_Trace2Tower/main.tex");
+        let acl_other = work_dir_for(build_root, "proj", "ACL_Trace2Tower/rebuttal.tex");
+        let aaai = work_dir_for(build_root, "proj", "AAAI__Trace2Tower_/main.tex");
+
+        assert_eq!(root, build_root.join("proj").join("work"));
+        assert_ne!(acl, root);
+        assert_ne!(acl, aaai);
+        assert_eq!(acl, acl_other);
+        assert!(acl.starts_with(&root));
+        assert!(aaai.starts_with(&root));
+    }
 
     #[test]
     #[ignore = "requires installed TeX Live"]

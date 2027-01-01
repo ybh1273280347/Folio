@@ -599,6 +599,7 @@ fn run_stage_c() {
     write_gzip_stored(&gz_path, synctex_text.as_bytes());
     let ctx = SyncTexContext {
         project_root: root.to_path_buf(),
+        compile_dir: root.to_path_buf(),
         pdf_path: root.join("main.pdf"),
         synctex_map: gz_path.clone(),
     };
@@ -614,6 +615,7 @@ fn run_stage_c() {
         std::fs::copy(&gz_path, &cold_gz).expect("copy gz");
         let cold_ctx = SyncTexContext {
             project_root: root.to_path_buf(),
+            compile_dir: root.to_path_buf(),
             pdf_path: root.join("main.pdf"),
             synctex_map: cold_gz,
         };

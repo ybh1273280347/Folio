@@ -172,6 +172,85 @@ pub fn normalize_log_path(path: &str) -> String {
     }
 }
 
+/// Rebase diagnostic file paths reported relative to `compile_dir` (or absolute inside
+/// `project_root`) so every project-local path is relative to `project_root` with `/` separators.
+pub fn rebase_diagnostic_paths(
+    diagnostics: &mut [Diagnostic],
+    project_root: &Path,
+    compile_dir: &Path,
+) {
+    let canonical_root =
+        fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let rel_compile_dir = fs::canonicalize(compile_dir)
+        .ok()
+        .and_then(|c| c.strip_prefix(&canonical_root).ok().map(Path::to_path_buf))
+        .or_else(|| {
+            compile_dir
+                .strip_prefix(project_root)
+                .ok()
+                .map(Path::to_path_buf)
+        });
+
+    for diag in diagnostics.iter_mut() {
+        let Some(raw) = diag.file.as_deref() else {
+            continue;
+        };
+        if let Some(rebased) = rebase_one_path(
+            raw,
+            project_root,
+            &canonical_root,
+            compile_dir,
+            rel_compile_dir.as_deref(),
+        ) {
+            diag.file = Some(rebased);
+        }
+    }
+}
+
+fn rebase_one_path(
+    raw: &str,
+    project_root: &Path,
+    canonical_root: &Path,
+    compile_dir: &Path,
+    rel_compile_dir: Option<&Path>,
+) -> Option<String> {
+    let cleaned = normalize_log_path(raw);
+    let path = Path::new(&cleaned);
+    let to_slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+
+    if path.is_absolute() {
+        if let Ok(canonical) = fs::canonicalize(path) {
+            if let Ok(rel) = canonical.strip_prefix(canonical_root) {
+                return Some(to_slash(rel));
+            }
+        }
+        if let Ok(rel) = path.strip_prefix(project_root) {
+            return Some(to_slash(rel));
+        }
+        return None;
+    }
+
+    if let Ok(canonical) = fs::canonicalize(compile_dir.join(path)) {
+        if let Ok(rel) = canonical.strip_prefix(canonical_root) {
+            return Some(to_slash(rel));
+        }
+    }
+    if compile_dir != project_root {
+        if let Ok(canonical) = fs::canonicalize(project_root.join(path)) {
+            if let Ok(rel) = canonical.strip_prefix(canonical_root) {
+                return Some(to_slash(rel));
+            }
+        }
+        if let Some(prefix) = rel_compile_dir.filter(|p| !p.as_os_str().is_empty()) {
+            let joined = crate::root::normalize_path(&prefix.join(path));
+            if !joined.as_os_str().is_empty() {
+                return Some(to_slash(&joined));
+            }
+        }
+    }
+    Some(cleaned)
+}
+
 pub fn trim_log(log: &str) -> String {
     const LIMIT: usize = 30_000;
     let trimmed = strip_latexmk_preamble(log);
@@ -1010,5 +1089,35 @@ mod tests {
         );
         assert!(ctx.contains("refs.bib:4"));
         assert!(ctx.contains(">    4 |   year={2025}"));
+    }
+
+    #[test]
+    fn rebases_subdirectory_diagnostic_paths_to_project_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let paper = root.join("ACL_Paper");
+        fs::create_dir_all(paper.join("sections")).unwrap();
+        fs::create_dir_all(root.join("shared")).unwrap();
+        fs::write(paper.join("main.tex"), "main\n").unwrap();
+        fs::write(paper.join("sections/intro.tex"), "intro\n").unwrap();
+        fs::write(root.join("shared/macros.tex"), "macros\n").unwrap();
+        fs::write(root.join("main.tex"), "root main\n").unwrap();
+
+        let abs_paper_main = paper.join("main.tex").to_string_lossy().into_owned();
+        let mut diags = vec![
+            Diagnostic::new(Some("./main.tex".into()), Some(12), DiagnosticLevel::Error, "e1"),
+            Diagnostic::new(Some("sections/intro.tex".into()), Some(5), DiagnosticLevel::Error, "e2"),
+            Diagnostic::new(Some("../shared/macros.tex".into()), Some(2), DiagnosticLevel::Warning, "w1"),
+            Diagnostic::new(Some(abs_paper_main), Some(8), DiagnosticLevel::Error, "e3"),
+            Diagnostic::new(Some("sections/missing.tex".into()), Some(1), DiagnosticLevel::Error, "e4"),
+        ];
+
+        rebase_diagnostic_paths(&mut diags, root, &paper);
+
+        assert_eq!(diags[0].file.as_deref(), Some("ACL_Paper/main.tex"));
+        assert_eq!(diags[1].file.as_deref(), Some("ACL_Paper/sections/intro.tex"));
+        assert_eq!(diags[2].file.as_deref(), Some("shared/macros.tex"));
+        assert_eq!(diags[3].file.as_deref(), Some("ACL_Paper/main.tex"));
+        assert_eq!(diags[4].file.as_deref(), Some("ACL_Paper/sections/missing.tex"));
     }
 }

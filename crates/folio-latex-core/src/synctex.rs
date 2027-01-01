@@ -24,6 +24,8 @@ const POINT_MARKER_HEIGHT: f64 = 12.0;
 pub struct SyncTexContext {
     /// Project root directory (or standalone `.tex` parent directory).
     pub project_root: PathBuf,
+    /// Working directory where TeX ran (the main `.tex` file's parent directory).
+    pub compile_dir: PathBuf,
     /// Path to the compiled PDF that corresponds to the `.synctex(.gz)` map.
     pub pdf_path: PathBuf,
     /// Path to the `.synctex.gz` or `.synctex` file.
@@ -81,7 +83,7 @@ fn forward_lookup(
     // instead of spawning up to dozens of `synctex.exe` child processes.
     if lines.start() != lines.end() {
         let parsed = parsed.ok_or("Could not read the SyncTeX map for this selection.")?;
-        let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
+        let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.compile_dir, &ctx.pdf_path);
         let raw = records::forward_all_at_cached(parsed, lines, |name| {
             canonicalize_soft(&inputs.path(name)) == source_full
         });
@@ -114,11 +116,13 @@ fn forward_lookup(
         (source_full, line, column.saturating_sub(1))
     };
 
+    let canonical_base = canonicalize_soft(&ctx.compile_dir);
     let lookup_name = parsed
-        .and_then(|p| recorded_name_in_parsed(p, &ctx.project_root, &lookup_full))
+        .and_then(|p| recorded_name_in_parsed(p, &ctx.compile_dir, &ctx.pdf_path, &lookup_full))
         .unwrap_or_else(|| {
             lookup_full
-                .strip_prefix(&canonical_root)
+                .strip_prefix(&canonical_base)
+                .or_else(|_| lookup_full.strip_prefix(&canonical_root))
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| lookup_full.to_string_lossy().into_owned())
         });
@@ -149,7 +153,7 @@ fn forward_lookup(
     let Some(parsed) = parsed else {
         return Err("SyncTeX CLI unavailable and `.synctex` map could not be read.".to_string());
     };
-    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
+    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.compile_dir, &ctx.pdf_path);
     let raw = records::forward_all_at_cached(parsed, lookup_line..=lookup_line, |name| {
         canonicalize_soft(&inputs.path(name)) == lookup_full
     });
@@ -250,7 +254,8 @@ pub fn inverse_search(
         .ok_or_else(|| "No LaTeX source location found for this PDF position.".to_string())?;
 
     let canonical_root = canonicalize_soft(&ctx.project_root);
-    let inputs = Inputs::from_parsed(parsed.as_deref(), &ctx.project_root, &ctx.pdf_path);
+    let canonical_base = canonicalize_soft(&ctx.compile_dir);
+    let inputs = Inputs::from_parsed(parsed.as_deref(), &ctx.compile_dir, &ctx.pdf_path);
     let mut resolved = canonicalize_soft(&inputs.path(&raw_input));
 
     // Redirect package cache files (e.g. `_minted/` or `svg-inkscape/`) back to the nearest
@@ -272,7 +277,7 @@ pub fn inverse_search(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("bbl"))
     {
-        if let Some(bib_target) = bib_target_for_bbl(&canonical_root, &resolved, line) {
+        if let Some(bib_target) = bib_target_for_bbl(&canonical_root, &canonical_base, &resolved, line) {
             return Ok(bib_target);
         }
     }
@@ -298,7 +303,7 @@ pub fn resolve_heading_pages(
     let Some(parsed) = records::load_synctex_cached(&ctx.synctex_map) else {
         return vec![None; headings.len()];
     };
-    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.project_root, &ctx.pdf_path);
+    let inputs = Inputs::from_parsed(Some(parsed.as_ref()), &ctx.compile_dir, &ctx.pdf_path);
     let targets: Vec<(PathBuf, usize, u32)> = headings
         .iter()
         .enumerate()
@@ -334,7 +339,7 @@ pub fn paragraph_line(source: &str, line: u32) -> u32 {
 
 fn run_synctex_cli(ctx: &SyncTexContext, args: &[String]) -> Result<String, String> {
     let mut cmd = tex_env::command("synctex");
-    cmd.current_dir(&ctx.project_root).args(args);
+    cmd.current_dir(&ctx.compile_dir).args(args);
     let pdf_dir = ctx.pdf_path.parent();
     if let Some(map_dir) = ctx.synctex_map.parent() {
         if Some(map_dir) != pdf_dir {
@@ -506,14 +511,14 @@ fn view_result(record: &str) -> Result<ViewResult, String> {
 }
 
 struct Inputs {
-    project_root: PathBuf,
+    base_dir: PathBuf,
     recorded_root: Option<PathBuf>,
 }
 
 impl Inputs {
     fn from_parsed(
         parsed: Option<&records::ParsedSyncTex>,
-        project_root: &Path,
+        base_dir: &Path,
         pdf: &Path,
     ) -> Self {
         let recorded_root = parsed.and_then(|p| {
@@ -526,22 +531,22 @@ impl Inputs {
                 .and_then(|path| path.parent().map(Path::to_path_buf))
         });
         Self {
-            project_root: project_root.to_path_buf(),
+            base_dir: base_dir.to_path_buf(),
             recorded_root,
         }
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        let path = Path::new(name);
+        let normalized: PathBuf = Path::new(name).components().collect();
         if let Some(recorded) = self.recorded_root.as_deref() {
-            if let Ok(inside) = path.strip_prefix(recorded) {
-                return self.project_root.join(inside);
+            if let Ok(inside) = normalized.strip_prefix(recorded) {
+                return self.base_dir.join(inside);
             }
         }
-        if path.is_absolute() {
-            path.to_path_buf()
+        if normalized.is_absolute() {
+            normalized
         } else {
-            self.project_root.join(path)
+            self.base_dir.join(normalized)
         }
     }
 }
@@ -556,10 +561,11 @@ fn input_names(synctex: &str) -> impl Iterator<Item = &str> {
 
 fn recorded_name_in_parsed(
     parsed: &records::ParsedSyncTex,
-    project_root: &Path,
+    compile_dir: &Path,
+    pdf: &Path,
     source_canonical: &Path,
 ) -> Option<String> {
-    let inputs = Inputs::from_parsed(Some(parsed), project_root, source_canonical);
+    let inputs = Inputs::from_parsed(Some(parsed), compile_dir, pdf);
     parsed
         .all_input_paths()
         .filter(|name| Path::new(name).file_name() == source_canonical.file_name())
@@ -609,6 +615,7 @@ fn find_key_in_bbl(bbl_path: &Path, key: &str) -> Option<u32> {
 
 fn bib_target_for_bbl(
     canonical_root: &Path,
+    canonical_base: &Path,
     bbl_path: &Path,
     bbl_line: u32,
 ) -> Option<SyncTexTarget> {
@@ -621,7 +628,13 @@ fn bib_target_for_bbl(
         .filter_map(|line| BIBITEM_RE.captures(line))
         .last()?;
 
-    // Search `.bib` files inside the project for `@type{<key>,`.
+    // Prefer `.bib` files inside the active document's compile directory before falling back
+    // to the rest of the project (important for multi-paper repositories).
+    if canonical_base != canonical_root {
+        if let Some(found) = find_key_in_project_bibs(canonical_root, canonical_base, key[1].trim()) {
+            return Some(found);
+        }
+    }
     find_key_in_project_bibs(canonical_root, canonical_root, key[1].trim())
 }
 
@@ -696,6 +709,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = SyncTexContext {
             project_root: tmp.path().into(),
+            compile_dir: tmp.path().into(),
             pdf_path: tmp.path().join("main.pdf"),
             synctex_map: tmp.path().join("main.synctex"),
         };
@@ -712,7 +726,7 @@ mod tests {
         let path = tmp.path().join("empty.bbl");
         fs::write(&path, "").unwrap();
         assert!(bib_key_at_line(&path, 1).is_none());
-        assert!(bib_target_for_bbl(tmp.path(), &path, 1).is_none());
+        assert!(bib_target_for_bbl(tmp.path(), tmp.path(), &path, 1).is_none());
     }
 
     #[test]
@@ -785,7 +799,7 @@ mod tests {
             "\\begin{thebibliography}{1}\n\\bibitem{vaswani2017}\nA. Vaswani et al.\n\\end{thebibliography}\n",
         )
         .unwrap();
-        let hit = bib_target_for_bbl(&root, &bbl, 3).unwrap();
+        let hit = bib_target_for_bbl(&root, &root, &bbl, 3).unwrap();
         assert_eq!(hit.path, "refs.bib");
         assert_eq!(hit.line, 1);
     }
@@ -798,6 +812,7 @@ mod tests {
         fs::write(tmp.path().join("chapters/ch2.tex"), "a\nb\nc\nd\n").unwrap();
         let ctx = SyncTexContext {
             project_root: tmp.path().into(),
+            compile_dir: tmp.path().into(),
             pdf_path: tmp.path().join("main.pdf"),
             synctex_map: tmp.path().join("main.synctex"),
         };
@@ -815,6 +830,89 @@ mod tests {
         // Header-only input_names stops at Content:.
         let raw = records::read_synctex_file(&ctx.synctex_map).unwrap();
         assert_eq!(input_names(&raw).collect::<Vec<_>>(), vec!["main.tex"]);
+        clear_synctex_cache();
+    }
+
+    #[test]
+    fn subdirectory_paper_synctex_resolves_forward_inverse_and_headings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonicalize_soft(tmp.path());
+        let paper = root.join("ACL_Trace2Tower");
+        fs::create_dir_all(paper.join("sections")).unwrap();
+        fs::create_dir_all(root.join("AAAI_Other")).unwrap();
+        fs::write(paper.join("main.tex"), "line1\nline2\nline3\n").unwrap();
+        fs::write(paper.join("sections/method.tex"), "m1\nm2\nm3\n").unwrap();
+        fs::write(
+            root.join("AAAI_Other/references.bib"),
+            "@article{shared2026,\n  title={Other}\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            paper.join("references.bib"),
+            "@article{shared2026,\n  title={ACL}\n}\n",
+        )
+        .unwrap();
+        let bbl = tmp.path().join("work-main.bbl");
+        fs::write(
+            &bbl,
+            "\\begin{thebibliography}{1}\n\\bibitem{shared2026}\nEntry\n\\end{thebibliography}\n",
+        )
+        .unwrap();
+
+        let synctex_map = tmp.path().join("main.synctex");
+        let main_recorded = format!("{}/./main.tex", paper.to_string_lossy().replace('\\', "/"));
+        let sec_recorded = format!(
+            "{}/./sections/method.tex",
+            paper.to_string_lossy().replace('\\', "/")
+        );
+        fs::write(
+            &synctex_map,
+            format!(
+                "SyncTeX Version:1\n\
+                 Input:1:{main_recorded}\n\
+                 Input:2:{sec_recorded}\n\
+                 Content:\n\
+                 {{1\n\
+                 (1,2:1000000,2000000:2000000,786432,0\n\
+                 )\n\
+                 (1,3:1000000,3000000:2000000,786432,0\n\
+                 )\n\
+                 }}1\n\
+                 {{2\n\
+                 (2,2:1000000,4000000:2000000,786432,0\n\
+                 )\n\
+                 }}2\n"
+            ),
+        )
+        .unwrap();
+
+        let ctx = SyncTexContext {
+            project_root: root.clone(),
+            compile_dir: paper.clone(),
+            pdf_path: tmp.path().join("main.pdf"),
+            synctex_map,
+        };
+
+        let hits = forward_search_lines(&ctx, "ACL_Trace2Tower/main.tex", 2, 3, 1).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].page, 1);
+
+        let inv = inverse_search(&ctx, 2, 20.0, 55.0).unwrap();
+        assert_eq!(inv.path, "ACL_Trace2Tower/sections/method.tex");
+        assert_eq!(inv.line, 2);
+
+        let pages = resolve_heading_pages(
+            &ctx,
+            &[
+                ("ACL_Trace2Tower/main.tex".into(), 2),
+                ("ACL_Trace2Tower/sections/method.tex".into(), 2),
+            ],
+        );
+        assert_eq!(pages, vec![Some(1), Some(2)]);
+
+        let bib_hit = bib_target_for_bbl(&root, &paper, &bbl, 2).unwrap();
+        assert_eq!(bib_hit.path, "ACL_Trace2Tower/references.bib");
+        assert_eq!(bib_hit.line, 1);
         clear_synctex_cache();
     }
 }

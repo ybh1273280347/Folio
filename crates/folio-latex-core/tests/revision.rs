@@ -44,3 +44,68 @@ fn compares_included_sections_without_replacing_the_paper() -> std::io::Result<(
     assert_eq!(fs::read(new.join("main.pdf"))?, b"original");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires TeX Live with latexdiff and latexmk"]
+fn compiles_subdirectory_paper_with_local_style_and_diff() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("workspace");
+    let paper = root.join("ACL_Paper");
+    let old_dir = dir.path().join("old");
+    fs::create_dir_all(&paper)?;
+    fs::create_dir_all(&old_dir)?;
+
+    fs::write(
+        paper.join("acl_local.sty"),
+        "\\ProvidesPackage{acl_local}\n\\newcommand{\\venuebadge}{ACL Local Style}\n",
+    )?;
+    let tex = |body: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{acl_local}}\n\\begin{{document}}\n\\venuebadge: {body}\n\\end{{document}}\n"
+        )
+    };
+    fs::write(paper.join("main.tex"), tex("Revised method."))?;
+    fs::write(old_dir.join("main.tex"), tex("Initial method."))?;
+
+    let work = dir.path().join("work");
+    let preview = dir.path().join("preview.pdf");
+    let out_pdf = paper.join("main.pdf");
+    let compiled = build::compile(
+        &BuildRequest {
+            project_root: root.clone(),
+            main_file: "ACL_Paper/main.tex".into(),
+            engine: LatexEngine::Pdflatex,
+            work_dir: work.clone(),
+            preview_pdf: preview.clone(),
+            output_pdf: Some(out_pdf.clone()),
+            shell_escape: false,
+            synctex: true,
+        },
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )?;
+    assert_eq!(compiled.status, BuildStatus::Success, "{}", compiled.log);
+    assert!(fs::read(&out_pdf)?.starts_with(b"%PDF"));
+    assert!(compiled.synctex_map.is_some());
+
+    let diff_preview = dir.path().join("diff.pdf");
+    let diffed = build::compile_diff(
+        BuildRequest {
+            project_root: root,
+            main_file: "ACL_Paper/main.tex".into(),
+            engine: LatexEngine::Pdflatex,
+            work_dir: dir.path().join("diff-work"),
+            preview_pdf: diff_preview.clone(),
+            output_pdf: None,
+            shell_escape: false,
+            synctex: false,
+        },
+        &old_dir.join("main.tex"),
+        true,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )?;
+    assert_eq!(diffed.status, BuildStatus::Success, "{}", diffed.log);
+    assert!(fs::read(diff_preview)?.starts_with(b"%PDF"));
+    Ok(())
+}

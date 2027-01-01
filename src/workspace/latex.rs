@@ -54,9 +54,13 @@ impl Workspace {
             .compile_target()
             .filter(|t| files::is_tex(Path::new(t)))
             .or_else(|| (!project.main_file.is_empty()).then(|| project.main_file.clone()));
-        let work_dir = storage::data_directory()
-            .ok()
-            .map(|d| crate::build::compiler::work_dir_for(&d.join("builds"), &project.id));
+        let work_dir = storage::data_directory().ok().map(|d| {
+            crate::build::compiler::work_dir_for(
+                &d.join("builds"),
+                &project.id,
+                main_file.as_deref().unwrap_or(""),
+            )
+        });
         let synctex = self.build.synctex().cloned();
         let requested_version = self.latex.index_version;
 
