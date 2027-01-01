@@ -355,6 +355,7 @@ pub const MENU_OPEN_IN_SPLIT: BiText = BiText::new("在分屏中打开", "Open i
 pub const MENU_SET_MAIN_FILE: BiText = BiText::new("设为编译主文件", "Set as Main File");
 pub const MENU_DELETE: BiText = BiText::new("删除…", "Delete…");
 pub const MENU_ASK_AI: BiText = BiText::new("问 AI", "Ask AI");
+pub const MENU_SHOW_IN_PDF: BiText = BiText::new("在 PDF 中显示", "Show in PDF");
 pub const MENU_CUT: BiText = BiText::new("剪切", "Cut");
 pub const MENU_PASTE: BiText = BiText::new("粘贴", "Paste");
 pub const MENU_SELECT_ALL: BiText = BiText::new("全选", "Select All");

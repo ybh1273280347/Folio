@@ -2204,6 +2204,13 @@ impl Workspace {
             .unwrap_or_else(|| crate::i18n::workspace::SOURCE_LABEL.get().to_owned());
         let ask_shortcut: SharedString =
             AppSettings::format_key_badge(&self.settings.key_for("ask_ai")).into();
+        let is_tex_source = files::is_tex(&document.path)
+            || document
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("bib"));
+        let synctex_shortcut: SharedString =
+            AppSettings::format_key_badge(&self.settings.key_for("synctex_forward")).into();
         let workspace = cx.entity().downgrade();
         let question_badges: Vec<AnyElement> = {
             let questions = self.active_questions(cx);
@@ -2347,6 +2354,28 @@ impl Workspace {
                 let ask_path = ask_path.clone();
                 let ask_source = ask_source.clone();
                 let workspace = workspace.clone();
+                let mut extra_top_items = Vec::new();
+                let has_synctex = is_tex_source
+                    && workspace
+                        .read_with(cx, |app, _| app.build.synctex().is_some())
+                        .unwrap_or(false);
+                if has_synctex {
+                    let sync_workspace = workspace.clone();
+                    let sync_path = ask_path.clone();
+                    let sync_editor = menu_editor.clone();
+                    let mut show_in_pdf =
+                        FolioMenuItem::new(crate::i18n::workspace::MENU_SHOW_IN_PDF.get())
+                            .icon(IconName::CircleDot)
+                            .on_click(move |_, _, cx| {
+                                let _ = sync_workspace.update(cx, |app, cx| {
+                                    app.synctex_forward_for_editor(&sync_path, &sync_editor, cx);
+                                });
+                            });
+                    if !synctex_shortcut.is_empty() {
+                        show_in_pdf = show_in_pdf.shortcut(synctex_shortcut.clone());
+                    }
+                    extra_top_items.push(show_in_pdf);
+                }
                 crate::ui::populate_editor_context_menu(
                     menu,
                     &menu_editor,
@@ -2369,6 +2398,7 @@ impl Workspace {
                             }
                         });
                     },
+                    extra_top_items,
                     cx,
                 )
             })

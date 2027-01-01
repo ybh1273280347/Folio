@@ -1973,6 +1973,7 @@ pub fn populate_editor_context_menu(
     editor: &Entity<gpui_kit::component::input::EditorState>,
     ask_ai_shortcut: Option<SharedString>,
     on_ask_ai: impl Fn(&mut Window, &mut App) + 'static,
+    extra_top_items: Vec<FolioMenuItem>,
     cx: &mut Context<FolioMenu>,
 ) -> FolioMenu {
     let has_selection = !editor.read(cx).selected_range().is_empty();
@@ -1998,9 +1999,11 @@ pub fn populate_editor_context_menu(
         ask_item = ask_item.shortcut(shortcut);
     }
 
-    menu.min_w(px(180.))
-        .item(ask_item)
-        .separator()
+    let mut menu = menu.min_w(px(180.)).item(ask_item);
+    for item in extra_top_items {
+        menu = menu.item(item);
+    }
+    menu.separator()
         .item(
             FolioMenuItem::new(crate::i18n::workspace::MENU_CUT.get())
                 .icon(IconName::Scissors)

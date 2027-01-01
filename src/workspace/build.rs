@@ -718,10 +718,6 @@ impl Workspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ctx) = self.build.synctex().cloned() else {
-            self.report(crate::i18n::workspace::ERR_SYNCTEX_NOT_READY.get(), cx);
-            return;
-        };
         let Some((active_path, start_line, end_line, col)) = self.active_text_line_range(cx) else {
             return;
         };
@@ -733,9 +729,61 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or(active_path)
         };
+        self.run_synctex_forward(&rel_path, start_line, end_line, col, cx);
+    }
+
+    pub(super) fn synctex_forward_for_editor(
+        &mut self,
+        path: &Path,
+        editor: &Entity<gpui_kit::component::input::EditorState>,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::input::RopeExt as _;
+        let (start_line, end_line, col) = {
+            let ed = editor.read(cx);
+            let range = ed.selected_range();
+            let start_pt = ed.text().offset_to_point(range.start);
+            let end_offset = if range.end > range.start {
+                range.end.saturating_sub(1)
+            } else {
+                range.end
+            };
+            let end_pt = ed.text().offset_to_point(end_offset);
+            (
+                start_pt.row as u32 + 1,
+                end_pt.row as u32 + 1,
+                start_pt.column as u32 + 1,
+            )
+        };
+        let rel_path = if let Some(root) = self.canonical_project_root() {
+            let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            resolved
+                .strip_prefix(&root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"))
+        } else {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned())
+        };
+        self.run_synctex_forward(&rel_path, start_line, end_line, col, cx);
+    }
+
+    fn run_synctex_forward(
+        &mut self,
+        rel_path: &str,
+        start_line: u32,
+        end_line: u32,
+        col: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.build.synctex().cloned() else {
+            self.report(crate::i18n::workspace::ERR_SYNCTEX_NOT_READY.get(), cx);
+            return;
+        };
         match folio_latex_core::synctex::forward_search_lines(
             &ctx,
-            &rel_path,
+            rel_path,
             start_line,
             end_line,
             col,

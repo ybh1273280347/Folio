@@ -140,6 +140,7 @@ impl Render for MarkdownPane {
                                     }
                                 });
                             },
+                            Vec::new(),
                             cx,
                         )
                     }),
