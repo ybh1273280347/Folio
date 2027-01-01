@@ -1,0 +1,2 @@
+[env]
+CRAFT_FONTS_DIR = { value = "resources", relative = true }

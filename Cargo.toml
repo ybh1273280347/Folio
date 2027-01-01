@@ -145,7 +145,12 @@ opt-level = 2
 [profile.dev.package.moxcms]
 opt-level = 2
 
+[patch."https://github.com/Jamailar/Weave-Office"]
+pdfcraft-fonts = { path = "vendor/pdfcraft/crates/fonts" }
+
 [patch.crates-io]
+# PdfCraft's content parser uses the fork's committed operator offsets (0.7).
+hayro-syntax = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4" }
 gpui = { git = "https://github.com/ybh1273280347/gpui.git", rev = "bad850e4" }
 gpui-macros = { git = "https://github.com/ybh1273280347/gpui.git", rev = "bad850e4" }
 gpui_platform = { git = "https://github.com/ybh1273280347/gpui.git", rev = "bad850e4" }

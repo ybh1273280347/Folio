@@ -10,4 +10,7 @@ kurbo = "0.13"
 log = "0.4"
 pdfc-core = "0.1"
 pdfc-ops = "0.1"
+pdfcraft-cos = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4" }
+pdfcraft-edit = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4" }
+pdfcraft-model = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4" }
 sha2 = "0.11"

@@ -1,0 +1,15 @@
+[package]
+name = "pdfcraft-fonts"
+version = "0.16.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+pdfcraft-cos = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4" }
+skrifa = "0.44"
+harfrust = "0.12"
+unicode-bidi = "0.3"
+weave-font-assets = { git = "https://github.com/Jamailar/Weave-Office", rev = "f6fc3fbf090c726e6f255c654db6725d16f689d4", optional = true }
+
+[features]
+shared-font-assets = ["dep:weave-font-assets"]

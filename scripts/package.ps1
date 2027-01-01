@@ -52,6 +52,8 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\NOTICE') 
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-KIT-MARKDOWN-EDITOR-LICENSE-APACHE.txt') -Destination (Join-Path $destination 'Markdown-Editor-LICENSE-APACHE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-XTERM-LICENSE-MIT.txt') -Destination (Join-Path $destination 'GPUI-Xterm-LICENSE-MIT.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-PDF-LICENSE-MIT.txt') -Destination (Join-Path $destination 'GPUI-PDF-LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\pdfcraft') -Destination $destination -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\lxgw-wenkai-lite\OFL.txt') -Destination (Join-Path $destination 'LXGW-WenKai-Lite-OFL.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\BOUNDLESS-LICENSE-AGPL-3.0.txt') -Destination (Join-Path $destination 'Boundless-LICENSE-AGPL-3.0.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'crates\folio-inference\resources\Qwen3-Embedding-LICENSE') -Destination (Join-Path $destination 'Qwen3-Embedding-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'README.md') -Destination $destination

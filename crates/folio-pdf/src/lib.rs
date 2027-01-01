@@ -1,5 +1,6 @@
 //! PDF loading, page rasterization, text layout and selection without a window system.
 
+pub mod edit;
 mod layout;
 pub mod ops;
 mod outline;
