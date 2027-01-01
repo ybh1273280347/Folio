@@ -1,6 +1,7 @@
 //! Foreground build jobs, batch sequencing, logs and the published PDF preview.
 
 mod log;
+mod revision;
 
 use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, model::Engine, pdf::PdfPane};
 use crate::ui::{RADIUS, SPACING, SharedSelectionIndicator, with_folio_tooltip};
@@ -82,6 +83,8 @@ pub(super) struct Build {
     compile_target_cache: std::cell::RefCell<Option<(CompileTargetKey, Option<String>)>>,
     // A failed or cancelled job leaves the last successful artifact visible.
     preview: Option<Entity<PdfPane>>,
+    revision_menu: Option<revision::Menu>,
+    revision_scan: Option<gpui_kit::Task<()>>,
     panels: BuildPanelVisibility,
 }
 
@@ -107,6 +110,8 @@ impl Default for Build {
             source_version: 0,
             compile_target_cache: std::cell::RefCell::new(None),
             preview: None,
+            revision_menu: None,
+            revision_scan: None,
             panels: BuildPanelVisibility::default(),
         }
     }
@@ -370,6 +375,8 @@ impl Build {
     }
 
     pub(super) fn reset_workspace(&mut self, window: &mut Window, cx: &mut App) {
+        self.revision_menu = None;
+        self.revision_scan = None;
         self.clear_result();
         self.synctex = None;
         self.pages_written = None;
@@ -945,11 +952,7 @@ impl Workspace {
         self.start_build(target, None, cx);
     }
 
-    pub(super) fn pick_tex_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.compile_target().filter(|t| files::is_tex(Path::new(t))) else {
-            self.report(crate::i18n::workspace::ERR_SELECT_MAIN_TEX.get(), cx);
-            return;
-        };
+    fn pick_tex_revision(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.document_path(&target);
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(window)
@@ -1072,7 +1075,17 @@ impl Workspace {
                 let on_log = move |line: &str| {
                     let _ = log_sender.send(BuildEvent::Log(line.to_owned()));
                 };
-                let result = compiler::compile_tex(&project, &build_root, cancelled, on_log, revision);
+                let old = match &revision {
+                    Some(compiler::Revision::File(path)) => Some(path.clone()),
+                    _ => None,
+                };
+                let mut result = compiler::compile_tex(&project, &build_root, cancelled, on_log, revision);
+                if let (Ok(outcome), Some(old)) = (&mut result, old)
+                    && outcome.status == BuildStatus::Success
+                    && let Err(error) = revision::remember(project.root_path().join(&project.main_file), old)
+                {
+                    outcome.log.push_str(&format!("\n{} {error}\n", crate::i18n::workspace::TEX_DIFF_RECENT.get()));
+                }
                 let _ = sender.send(BuildEvent::Finished(result));
             });
         }
