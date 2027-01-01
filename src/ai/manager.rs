@@ -697,6 +697,17 @@ impl AiPane {
             }
         }
     }
+
+    pub fn refresh_turn_changes(&mut self, session_id: &str, turn_id: &str, cx: &mut Context<Self>) {
+        for ((_, id), tab) in &self.sessions {
+            if id == session_id {
+                let turn = turn_id.to_owned();
+                tab.view.update(cx, |view, cx| {
+                    view.refresh_turn_changes(Some(turn), cx);
+                });
+            }
+        }
+    }
     pub(crate) fn questions(&self, cx: &App) -> Option<Rc<Vec<Question>>> {
         let project = self.project();
         let id = self.store.projects.get(&project)?.active.clone()?;
@@ -793,8 +804,25 @@ impl AiPane {
             });
         }
         let subscription = cx.subscribe(&view, |_, _, event: &AiPaneEvent, cx| match event {
-            AiPaneEvent::ReviewTurn {session, turn, root} => cx.emit(AiPaneEvent::ReviewTurn {
-                session: session.clone(), turn: turn.clone(), root: root.clone(),
+            AiPaneEvent::ReviewTurn {
+                session,
+                turn,
+                root,
+                focus_path,
+            } => cx.emit(AiPaneEvent::ReviewTurn {
+                session: session.clone(),
+                turn: turn.clone(),
+                root: root.clone(),
+                focus_path: focus_path.clone(),
+            }),
+            AiPaneEvent::UndoTurn {
+                session,
+                turn,
+                root,
+            } => cx.emit(AiPaneEvent::UndoTurn {
+                session: session.clone(),
+                turn: turn.clone(),
+                root: root.clone(),
             }),
             AiPaneEvent::QuestionsChanged => cx.emit(AiPaneEvent::QuestionsChanged),
             AiPaneEvent::LocateQuestion(question) => cx.emit(AiPaneEvent::LocateQuestion(question.clone())),

@@ -372,7 +372,11 @@ impl Render for ChatPane {
 
                 enum TranscriptEntry {
                     User(usize),
-                    AssistantRun(usize, usize),
+                    AssistantRun {
+                        start: usize,
+                        end: usize,
+                        turn_id: Option<String>,
+                    },
                     Notice(usize),
                 }
 
@@ -381,6 +385,7 @@ impl Render for ChatPane {
                     let session = self.session.borrow();
                     let mut entries: Vec<TranscriptEntry> = Vec::new();
                     let mut estimates: Vec<f32> = Vec::new();
+                    let mut current_turn_id: Option<String> = None;
                     self.message_to_item.clear();
                     self.message_to_item.resize(total_msgs, 0);
 
@@ -389,12 +394,14 @@ impl Render for ChatPane {
                         let entry_idx = entries.len();
                         match &session.messages[msg_idx] {
                             ChatMessage::User {
+                                entry_id,
                                 body,
                                 attached_file,
                                 quotes,
                                 images,
                                 ..
                             } => {
+                                current_turn_id = entry_id.clone();
                                 self.message_to_item[msg_idx] = entry_idx;
                                 let display_text = body.input.text();
                                 let text = if !display_text.is_empty() {
@@ -484,8 +491,27 @@ impl Render for ChatPane {
                                     }
                                 }
                                 let lines_est = (approx_bytes / 72).max(1) + part_count;
-                                let est = (64.0 + lines_est as f32 * 22.0).clamp(72.0, 1400.0);
-                                entries.push(TranscriptEntry::AssistantRun(run_start, run_end));
+                                let card_est = current_turn_id
+                                    .as_deref()
+                                    .and_then(|id| self.turn_changes.get(id))
+                                    .map_or(0.0, |s| {
+                                        let visible = if self.expanded_turn_cards.contains(
+                                            current_turn_id.as_deref().unwrap_or_default(),
+                                        ) {
+                                            s.files.len()
+                                        } else {
+                                            s.files.len().min(3)
+                                        };
+                                        76.0 + visible as f32 * 34.0
+                                            + if s.files.len() > 3 { 36.0 } else { 0.0 }
+                                    });
+                                let est = (64.0 + lines_est as f32 * 22.0 + card_est)
+                                    .clamp(72.0, 1600.0);
+                                entries.push(TranscriptEntry::AssistantRun {
+                                    start: run_start,
+                                    end: run_end,
+                                    turn_id: current_turn_id.clone(),
+                                });
                                 estimates.push(est);
                                 msg_idx = run_end;
                             }
@@ -589,8 +615,8 @@ impl Render for ChatPane {
 
                     for entry_idx in span.clone() {
                         self.mounted_item_slots.insert(entry_idx, child_slot);
-                        let content_el: AnyElement = match entries[entry_idx] {
-                            TranscriptEntry::User(msg_idx) => {
+                        let content_el: AnyElement = match &entries[entry_idx] {
+                            &TranscriptEntry::User(msg_idx) => {
                                 let session = self.session.borrow();
                                 let ChatMessage::User {
                                     entry_id,
@@ -819,17 +845,6 @@ impl Render for ChatPane {
                                                     .justify_end()
                                                     .pt(SPACING.inline_tight)
                                                     .gap(SPACING.inline_tight)
-                                                    .when_some(entry_id.as_ref().filter(|_| !editing), |row, id| {
-                                                        let turn = id.clone();
-                                                        let root = session.cwd.clone();
-                                                        let session = session.runtime_id.clone();
-                                                        row.child(crate::ui::button(("review-turn", msg_idx), "本轮修改")
-                                                            .on_click(cx.listener(move |_,_,_,cx| {
-                                                                cx.emit(AiPaneEvent::ReviewTurn {
-                                                                    session: session.clone(), turn: turn.clone(), root: root.clone(),
-                                                                });
-                                                            })))
-                                                    })
                                                     .when(!editing && !display_text.is_empty(), |row| {
                                                         row.child(ai_copy_button(
                                                             SharedString::from(format!(
@@ -914,19 +929,23 @@ impl Render for ChatPane {
                                     )
                                     .into_any_element()
                             }
-                            TranscriptEntry::AssistantRun(run_start, run_end) => self
-                                .render_assistant_run(
-                                    run_start,
-                                    run_end,
-                                    total_msgs,
-                                    &md_style,
-                                    &ui_font,
-                                    palette,
-                                    typo,
-                                    window,
-                                    cx,
-                                ),
-                            TranscriptEntry::Notice(msg_idx) => {
+                            TranscriptEntry::AssistantRun {
+                                start: run_start,
+                                end: run_end,
+                                turn_id,
+                            } => self.render_assistant_run(
+                                *run_start,
+                                *run_end,
+                                total_msgs,
+                                turn_id.as_deref(),
+                                &md_style,
+                                &ui_font,
+                                palette,
+                                typo,
+                                window,
+                                cx,
+                            ),
+                            &TranscriptEntry::Notice(msg_idx) => {
                                 let session = self.session.borrow();
                                 let ChatMessage::Notice { text, is_error } = &session.messages[msg_idx] else {
                                     unreachable!("notice transcript entry")

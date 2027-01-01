@@ -411,11 +411,13 @@ impl ChatPane {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_assistant_run(
         &self,
         run_start: usize,
         run_end: usize,
         total_msgs: usize,
+        turn_id: Option<&str>,
         md_style: &TextViewStyle,
         ui_font: &SharedString,
         palette: Palette,
@@ -702,6 +704,25 @@ impl ChatPane {
             && all_parts.iter().any(|(_, _, p)| {
                 matches!(p, AssistantPart::Text(t) if !t.as_str().trim().is_empty())
             });
+        let turn_changes_card = (!is_task_running)
+            .then_some(turn_id)
+            .flatten()
+            .and_then(|id| {
+                let summary = self.turn_changes.get(id)?;
+                (!summary.files.is_empty()).then(|| {
+                    self.render_turn_changes_card(
+                        id,
+                        summary,
+                        &session.runtime_id,
+                        &session.cwd,
+                        ui_font,
+                        &code_font,
+                        palette,
+                        typo,
+                        cx,
+                    )
+                })
+            });
         let pane_for_copy = cx.entity().downgrade();
 
         div()
@@ -753,6 +774,9 @@ impl ChatPane {
                         .when(has_timeline, |el| el.mt(ps.section_gap))
                         .child(answer),
                 )
+            })
+            .when_some(turn_changes_card, |root, card| {
+                root.child(div().mt(SPACING.stack_tight).child(card))
             })
             .when(has_answer, |root| {
                 let actions = div()
@@ -848,6 +872,363 @@ impl ChatPane {
                     .text_color(ps.error_fg)
                     .child(err)
             }))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_changes_card(
+        &self,
+        turn_id: &str,
+        summary: &turn_changes::TurnChangeSummary,
+        session_id: &str,
+        root_dir: &Path,
+        ui_font: &SharedString,
+        code_font: &SharedString,
+        palette: Palette,
+        typo: AiTypography,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const COLLAPSED_LIMIT: usize = 3;
+        let expanded = self.expanded_turn_cards.contains(turn_id);
+        let total = summary.files.len();
+        let visible_files = if expanded || total <= COLLAPSED_LIMIT {
+            &summary.files[..]
+        } else {
+            &summary.files[..COLLAPSED_LIMIT]
+        };
+
+        let header_bg = mix_color(
+            palette.surface,
+            palette.text,
+            if palette.is_dark() { 0.04 } else { 0.02 },
+        );
+        let icon_bg = fg_alpha(palette.text, if palette.is_dark() { 0.08 } else { 0.05 });
+        let row_hover = fg_alpha(palette.text, if palette.is_dark() { 0.05 } else { 0.03 });
+        let btn_hover = fg_alpha(palette.text, if palette.is_dark() { 0.08 } else { 0.05 });
+        let border = subtle_border(palette.border);
+        let add_fg = theme_color(if palette.is_dark() { 0x4ade80 } else { 0x16a34a });
+        let safe_dot = theme_color(if palette.is_dark() { 0x4ade80 } else { 0x22c55e });
+        let del_fg = gpui_kit::rgb(palette.danger);
+
+        let session_header = session_id.to_owned();
+        let turn_header = turn_id.to_owned();
+        let root_header = root_dir.to_path_buf();
+
+        let session_view = session_id.to_owned();
+        let turn_view = turn_id.to_owned();
+        let root_view = root_dir.to_path_buf();
+
+        let session_undo = session_id.to_owned();
+        let turn_undo = turn_id.to_owned();
+        let root_undo = root_dir.to_path_buf();
+
+        let turn_toggle = turn_id.to_owned();
+
+        div()
+            .w_full()
+            .min_w_0()
+            .rounded(RADIUS.card)
+            .border_1()
+            .border_color(border)
+            .bg(gpui_kit::rgb(palette.surface))
+            .overflow_hidden()
+            .font_family(ui_font.clone())
+            .flex()
+            .flex_col()
+            .child(
+                // Compact header band with icon-only actions
+                div()
+                    .w_full()
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
+                    .bg(header_bg)
+                    .border_b_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("turn-card-head-{turn_id}")))
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AiPaneEvent::ReviewTurn {
+                                    session: session_header.clone(),
+                                    turn: turn_header.clone(),
+                                    root: root_header.clone(),
+                                    focus_path: None,
+                                });
+                            }))
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .flex_shrink_0()
+                                    .rounded(RADIUS.control)
+                                    .bg(icon_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        crate::ui::icon(IconName::FileDiff)
+                                            .w(px(14.))
+                                            .h(px(14.))
+                                            .text_color(fg_alpha(palette.text, 0.72)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(typo.sm)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .child(crate::i18n::ai::edited_files_count(total)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .flex_shrink_0()
+                            .when(summary.all_restored, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("turn-card-done-{turn_id}")))
+                                        .w(px(26.))
+                                        .h(px(26.))
+                                        .rounded(RADIUS.control)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                        .folio_tooltip("ai-turn-card", crate::i18n::ai::TURN_UNDONE.get())
+                                        .child(
+                                            crate::ui::icon(IconName::Check)
+                                                .w(px(14.))
+                                                .h(px(14.)),
+                                        ),
+                                )
+                            })
+                            .when(!summary.all_restored, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("turn-card-undo-{turn_id}")))
+                                        .w(px(26.))
+                                        .h(px(26.))
+                                        .rounded(RADIUS.control)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(fg_alpha(palette.text, 0.72))
+                                        .hover(move |s| s.bg(btn_hover).text_color(gpui_kit::rgb(palette.text)))
+                                        .folio_tooltip("ai-turn-card", crate::i18n::ai::UNDO_TURN.get())
+                                        .child(
+                                            crate::ui::icon(IconName::RotateCcw)
+                                                .w(px(14.))
+                                                .h(px(14.)),
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(AiPaneEvent::UndoTurn {
+                                                session: session_undo.clone(),
+                                                turn: turn_undo.clone(),
+                                                root: root_undo.clone(),
+                                            });
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("turn-card-review-{turn_id}")))
+                                    .w(px(26.))
+                                    .h(px(26.))
+                                    .rounded(RADIUS.control)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(fg_alpha(palette.text, 0.72))
+                                    .hover(move |s| s.bg(btn_hover).text_color(gpui_kit::rgb(palette.text)))
+                                    .folio_tooltip("ai-turn-card", crate::i18n::ai::VIEW_CHANGES.get())
+                                    .child(
+                                        crate::ui::icon(IconName::ExternalLink)
+                                            .w(px(14.))
+                                            .h(px(14.)),
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(AiPaneEvent::ReviewTurn {
+                                            session: session_view.clone(),
+                                            turn: turn_view.clone(),
+                                            root: root_view.clone(),
+                                            focus_path: None,
+                                        });
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                // Edited file rows
+                div()
+                    .w_full()
+                    .py(SPACING.inline_tight)
+                    .flex()
+                    .flex_col()
+                    .children(visible_files.iter().enumerate().map(|(idx, file)| {
+                        let session = session_id.to_owned();
+                        let turn = turn_id.to_owned();
+                        let root = root_dir.to_path_buf();
+                        let focus_path = file.path.clone();
+                        let status_indicator = match file.status {
+                            turn_changes::TurnFileStatus::Safe => div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(safe_dot)
+                                .into_any_element(),
+                            turn_changes::TurnFileStatus::Conflict => div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(del_fg)
+                                .into_any_element(),
+                            turn_changes::TurnFileStatus::Restored => crate::ui::icon(IconName::Check)
+                                .w(px(11.))
+                                .h(px(11.))
+                                .flex_shrink_0()
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .into_any_element(),
+                        };
+                        div()
+                            .id(SharedString::from(format!("turn-card-file-{turn_id}-{idx}")))
+                            .w_full()
+                            .px(SPACING.inset)
+                            .py(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(SPACING.inline)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(row_hover))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AiPaneEvent::ReviewTurn {
+                                    session: session.clone(),
+                                    turn: turn.clone(),
+                                    root: root.clone(),
+                                    focus_path: Some(focus_path.clone()),
+                                });
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .overflow_hidden()
+                                    .child(status_indicator)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_baseline()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(typo.sm)
+                                            .when(!file.dir_prefix.is_empty(), |row| {
+                                                row.child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .text_color(gpui_kit::rgb(palette.muted))
+                                                        .child(file.dir_prefix.clone()),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(gpui_kit::rgb(palette.text))
+                                                    .child(file.file_name.clone()),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .flex_shrink_0()
+                                    .font_family(code_font.clone())
+                                    .text_size(typo.sm)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(file.added > 0 || file.removed == 0, |row| {
+                                        row.child(
+                                            div()
+                                                .text_color(add_fg)
+                                                .child(format!("+{}", file.added)),
+                                        )
+                                    })
+                                    .when(file.removed > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .text_color(del_fg)
+                                                .child(format!("-{}", file.removed)),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+            .when(total > COLLAPSED_LIMIT, |card| {
+                let label = if expanded {
+                    crate::i18n::ai::COLLAPSE_FILES.get().to_owned()
+                } else {
+                    crate::i18n::ai::show_more_files(total - COLLAPSED_LIMIT)
+                };
+                let chevron = if expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronRight
+                };
+                card.child(
+                    div()
+                        .id(SharedString::from(format!("turn-card-more-{turn_id}")))
+                        .w_full()
+                        .px(SPACING.inset)
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .text_size(typo.sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .hover(move |s| s.bg(row_hover))
+                        .child(label)
+                        .child(
+                            crate::ui::icon(chevron)
+                                .w(px(13.))
+                                .h(px(13.))
+                                .text_color(gpui_kit::rgb(palette.muted)),
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if !pane.expanded_turn_cards.remove(&turn_toggle) {
+                                pane.expanded_turn_cards.insert(turn_toggle.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
             .into_any_element()
     }
 

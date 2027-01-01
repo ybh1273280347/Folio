@@ -220,8 +220,24 @@ impl Workspace {
             }
         }).detach();
         cx.subscribe_in(&ai, window, |app, _, event: &AiPaneEvent, window, cx| match event {
-            AiPaneEvent::ReviewTurn { session, turn, root } => {
-                if let Err(error) = app.review_turn(&root, &session, &turn, cx) {
+            AiPaneEvent::ReviewTurn {
+                session,
+                turn,
+                root,
+                focus_path,
+            } => {
+                if let Err(error) =
+                    app.review_turn(&root, &session, &turn, focus_path.as_deref(), cx)
+                {
+                    app.report(error, cx);
+                }
+            }
+            AiPaneEvent::UndoTurn {
+                session,
+                turn,
+                root,
+            } => {
+                if let Err(error) = app.request_undo_turn(&root, &session, &turn, window, cx) {
                     app.report(error, cx);
                 }
             }

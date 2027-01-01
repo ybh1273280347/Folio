@@ -29,6 +29,7 @@ use codec::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fs,
     path::Path,
     sync::Arc,
@@ -205,11 +206,24 @@ pub struct AgentWriteItem<'a> {
     pub after: &'a [u8],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub path: String,
+    /// Keep the trash identity in path. The original name is for display only.
+    trashed_from: Option<String>,
     pub before: Option<String>,
     pub after: String,
     pub conflict: bool,
+}
+
+impl Segment {
+    pub fn display_path(&self) -> &str {
+        self.trashed_from.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn creation_trashed(&self) -> bool {
+        self.trashed_from.is_some() && self.before.is_none()
+    }
 }
 
 #[derive(Debug)]
@@ -974,11 +988,20 @@ impl History {
         Ok(())
     }
 
+    /// Keep segment metadata and subsequent content lookups on one WAL snapshot.
+    pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = read(self)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn segments(&self, session: &str, turn: &str) -> Result<Vec<Segment>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT p.path, cb.hash, ca.hash, f.created,
                     p.path != f.original_path OR e.state != 1, e.id,
-                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id)
+                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id),
+                    CASE WHEN p.path GLOB ':trash/*' AND e.state = 1 THEN f.original_path END
              FROM turns t
              JOIN entries e ON t.batch = e.batch
              JOIN paths p ON p.id = e.path_id
@@ -992,37 +1015,77 @@ impl History {
         let mut result: Vec<Segment> = Vec::new();
         let mut previous = None;
         while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            let before_blob: Vec<u8> = row.get(1)?;
-            let after_blob: Vec<u8> = row.get(2)?;
-            let created: bool = row.get(3)?;
-            let before = if created {
-                None
-            } else {
-                Some(hash32_to_hex(&before_blob))
-            };
-            let after = hash32_to_hex(&after_blob);
-            let mut conflict: bool = row.get(4)?;
-            let adjacent = previous == row.get::<_, Option<i64>>(6)?;
-            previous = Some(row.get::<_, i64>(5)?);
-            if let Some(last) = result.last_mut().filter(|last| last.path == path) {
-                if adjacent && before.as_ref() == Some(&last.after) {
-                    last.after = after;
-                    last.conflict |= conflict;
-                    continue;
-                }
-                last.conflict = true;
-                conflict = true;
-            }
-            result.push(Segment {
-                path,
-                before,
-                after,
-                conflict,
-            });
+            push_segment_row(
+                &mut result,
+                &mut previous,
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            );
         }
         result.retain(|s| s.conflict || s.before.as_ref() != Some(&s.after));
         Ok(result)
+    }
+
+    /// Return net-effective segments grouped by turn ID for an entire AI session in one query.
+    /// Turns whose net edits cancel out (without conflict) are omitted.
+    pub fn session_segments(&self, session: &str) -> Result<HashMap<String, Vec<Segment>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT t.turn, p.path, cb.hash, ca.hash, f.created,
+                    p.path != f.original_path OR e.state != 1, e.id,
+                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id),
+                    CASE WHEN p.path GLOB ':trash/*' AND e.state = 1 THEN f.original_path END
+             FROM turns t
+             JOIN entries e ON t.batch = e.batch
+             JOIN paths p ON p.id = e.path_id
+             JOIN contents cb ON cb.id = e.before_id
+             JOIN contents ca ON ca.id = e.after_id
+             JOIN agent_files f ON f.entry = e.id
+             WHERE t.session = ?1
+             ORDER BY t.turn, p.path, e.id",
+        )?;
+        let mut rows = stmt.query([session])?;
+        let mut by_turn: HashMap<String, Vec<Segment>> = HashMap::new();
+        let mut current_turn: Option<String> = None;
+        let mut current_segments: Vec<Segment> = Vec::new();
+        let mut previous: Option<i64> = None;
+
+        while let Some(row) = rows.next()? {
+            let turn: String = row.get(0)?;
+            if current_turn.as_deref() != Some(turn.as_str()) {
+                if let Some(finished_turn) = current_turn.replace(turn) {
+                    current_segments.retain(|s| s.conflict || s.before.as_ref() != Some(&s.after));
+                    if !current_segments.is_empty() {
+                        by_turn.insert(finished_turn, std::mem::take(&mut current_segments));
+                    }
+                }
+                previous = None;
+            }
+            push_segment_row(
+                &mut current_segments,
+                &mut previous,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            );
+        }
+        if let Some(finished_turn) = current_turn {
+            current_segments.retain(|s| s.conflict || s.before.as_ref() != Some(&s.after));
+            if !current_segments.is_empty() {
+                by_turn.insert(finished_turn, current_segments);
+            }
+        }
+        Ok(by_turn)
     }
 
     pub fn entries(&self, path: &str) -> Result<Vec<Entry>> {
@@ -1063,6 +1126,50 @@ impl History {
         let arc = self.reconstruct_by_id(id, true)?;
         Ok(arc.to_vec())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_segment_row(
+    result: &mut Vec<Segment>,
+    previous: &mut Option<i64>,
+    path: String,
+    before_blob: Vec<u8>,
+    after_blob: Vec<u8>,
+    created: bool,
+    mut conflict: bool,
+    entry_id: i64,
+    prev_entry_id: Option<i64>,
+    mut trashed_from: Option<String>,
+) {
+    let before = if created {
+        None
+    } else {
+        Some(hash32_to_hex(&before_blob))
+    };
+    let after = hash32_to_hex(&after_blob);
+    let adjacent = *previous == prev_entry_id;
+    *previous = Some(entry_id);
+    if let Some(last) = result.last_mut().filter(|last| last.path == path) {
+        if adjacent && before.as_ref() == Some(&last.after) {
+            last.after = after;
+            last.conflict |= conflict;
+            if last.trashed_from != trashed_from {
+                last.trashed_from = None;
+            }
+            return;
+        }
+        last.conflict = true;
+        last.trashed_from = None;
+        trashed_from = None;
+        conflict = true;
+    }
+    result.push(Segment {
+        path,
+        trashed_from,
+        before,
+        after,
+        conflict,
+    });
 }
 
 fn rename_or_merge_path_in_tx(tx: &Connection, old_id: i64, new_path: &str) -> Result<()> {

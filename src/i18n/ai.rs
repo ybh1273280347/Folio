@@ -608,3 +608,33 @@ pub const ERR_RPC_HOST_EXITED: BiText = BiText::new(
     "SDK host exited; reopen the session to restore history",
 );
 pub const ERR_RPC_STDIN_CLOSED: BiText = BiText::new("SDK 宿主输入通道已关闭", "SDK host input channel closed");
+
+// Per-turn edited files summary card (src/ai/render/message.rs)
+pub fn edited_files_count(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已编辑 {count} 个文件"),
+        Locale::En => {
+            if count == 1 {
+                "Edited 1 file".to_owned()
+            } else {
+                format!("Edited {count} files")
+            }
+        }
+    }
+}
+pub const VIEW_CHANGES: BiText = BiText::new("查看变更", "View changes");
+pub const UNDO_TURN: BiText = BiText::new("撤销", "Undo");
+pub const TURN_UNDONE: BiText = BiText::new("已撤销", "Undone");
+pub fn show_more_files(remaining: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("再显示 {remaining} 个文件"),
+        Locale::En => {
+            if remaining == 1 {
+                "Show 1 more file".to_owned()
+            } else {
+                format!("Show {remaining} more files")
+            }
+        }
+    }
+}
+pub const COLLAPSE_FILES: BiText = BiText::new("收起文件列表", "Show fewer files");

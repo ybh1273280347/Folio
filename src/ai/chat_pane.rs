@@ -172,7 +172,7 @@ impl ChatPane {
                 _ => {}
             }
         });
-        let pane = Self {
+        let mut pane = Self {
             questions: Rc::default(),
             answer_views: RefCell::default(),
             find,
@@ -236,6 +236,12 @@ impl ChatPane {
             expanded_approval_groups: HashSet::new(),
             toggled_task_processes: HashSet::new(),
             viewed_diff_files: HashSet::new(),
+            turn_changes: HashMap::new(),
+            turn_diff_cache: HashMap::new(),
+            expanded_turn_cards: HashSet::new(),
+            turn_changes_loaded: false,
+            turn_changes_gen: 0,
+            turn_changes_task: Task::ready(()),
             input,
             _math: math,
             _mermaid: mermaid,
@@ -269,12 +275,83 @@ impl ChatPane {
                 sub_pane_keys,
             ],
         };
+        if pane.session.borrow().messages.iter().any(|m| {
+            matches!(m, ChatMessage::User { entry_id: Some(_), .. })
+        }) {
+            pane.refresh_turn_changes(None, cx);
+        }
         pane
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn refresh_turn_changes(&mut self, only_turn: Option<String>, cx: &mut Context<Self>) {
+        let (cwd, session_id) = {
+            let session = self.session.borrow();
+            (session.cwd.clone(), session.runtime_id.clone())
+        };
+        self.turn_changes_gen = self.turn_changes_gen.wrapping_add(1);
+        if session_id.is_empty() {
+            return;
+        }
+        let target_turn = if self.turn_changes_loaded {
+            only_turn
+        } else {
+            None
+        };
+        // A superseding refresh must include the turn whose task it cancels.
+        self.turn_changes_loaded = false;
+        let generation = self.turn_changes_gen;
+        let mut cache = self.turn_diff_cache.clone();
+        self.turn_changes_task = cx.spawn(async move |this, cx| {
+            let target_for_bg = target_turn.clone();
+            let (loaded, updated_cache) = cx
+                .background_executor()
+                .spawn(async move {
+                    let map = turn_changes::load_turn_changes(
+                        &cwd,
+                        &session_id,
+                        target_for_bg.as_deref(),
+                        &mut cache,
+                    );
+                    (map, cache)
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.turn_changes_gen != generation {
+                    return;
+                }
+                let loaded = match loaded {
+                    Ok(map) => map,
+                    Err(error) => {
+                        log::warn!("读取本轮修改失败：{error:#}");
+                        return;
+                    }
+                };
+                pane.turn_changes_loaded = true;
+                if updated_cache.len() <= turn_changes::MAX_DIFF_CACHE_ENTRIES {
+                    pane.turn_diff_cache = updated_cache;
+                } else {
+                    pane.turn_diff_cache.clear();
+                }
+                if let Some(turn_id) = target_turn {
+                    match loaded.into_iter().next() {
+                        Some((_, summary)) => {
+                            pane.turn_changes.insert(turn_id, summary);
+                        }
+                        None => {
+                            pane.turn_changes.remove(&turn_id);
+                        }
+                    }
+                } else {
+                    pane.turn_changes = loaded;
+                }
+                cx.notify();
+            });
+        });
     }
 
     pub(super) fn apply_session_changes(&mut self, changes: SessionChanges, cx: &mut Context<Self>) {
@@ -296,6 +373,9 @@ impl ChatPane {
             self.expanded_approval_groups.clear();
             self.toggled_task_processes.clear();
             self.viewed_diff_files.clear();
+            self.turn_changes.clear();
+            self.expanded_turn_cards.clear();
+            self.turn_changes_loaded = false;
             self.quote_popover = None;
             self.quote_drag = None;
             self.stream_pacers.clear();
@@ -303,6 +383,18 @@ impl ChatPane {
             self.waiting_visual = None;
             self.last_stream_frame = None;
             self.action_bar_reveal.clear();
+            self.refresh_turn_changes(None, cx);
+        }
+        if changes.agent_settled && !changes.reset_transcript {
+            let latest_turn = self.session.borrow().messages.iter().rev().find_map(|msg| {
+                match msg {
+                    ChatMessage::User { entry_id: Some(id), .. } => Some(id.clone()),
+                    _ => None,
+                }
+            });
+            if let Some(turn_id) = latest_turn {
+                self.refresh_turn_changes(Some(turn_id), cx);
+            }
         }
         if changes.follow_output && !self.find.open {
             self.scroll_to_bottom();

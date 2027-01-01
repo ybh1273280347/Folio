@@ -63,6 +63,7 @@ pub(super) struct SessionChanges {
     pub(super) composer_text: Option<String>,
     pub(super) prompt_accepted: Option<bool>,
     pub(super) edit_applied: bool,
+    pub(super) agent_settled: bool,
 }
 
 pub(super) struct Session {
@@ -678,6 +679,7 @@ impl Session {
             }
             "agent_settled" => {
                 self.is_streaming = false;
+                self.changes.agent_settled = true;
                 let elapsed = self
                     .active_run_start
                     .take()
