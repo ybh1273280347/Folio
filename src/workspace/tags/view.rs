@@ -804,7 +804,7 @@ impl Workspace {
             .child(
                 div()
                     .relative()
-                    .on_scroll_wheel({
+                    .on_scroll({
                         let scroll = tags_scroll.clone();
                         move |_, _, cx| {
                             if scroll.max_offset().y > px(0.) {
