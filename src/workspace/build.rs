@@ -810,33 +810,25 @@ impl Workspace {
 
     pub(super) fn synctex_inverse(
         &mut self,
-        pdf_path: &Path,
+        pane: &Entity<PdfPane>,
         page: usize,
         x_pt: f64,
         y_pt: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ctx) = self.build.synctex().cloned() else {
-            return;
-        };
-        // Only trigger inverse SyncTeX when double-clicking the compiled preview PDF or the
-        // project's compiled main PDF (never hijack unrelated PDFs opened for reading).
+        // Only trigger inverse SyncTeX inside the compiled build preview pane;
+        // never hijack double-clicks in standalone PDF reading tabs.
         let is_build_preview = self
             .build
             .preview()
-            .is_some_and(|p| p.read(cx).path() == pdf_path);
-        let is_main_pdf = self
-            .build
-            .last_main_file
-            .as_deref()
-            .map(|main| ctx.project_root.join(main).with_extension("pdf"))
-            .is_some_and(|expected| {
-                dunce::canonicalize(&expected).ok() == dunce::canonicalize(pdf_path).ok()
-            });
-        if !is_build_preview && !is_main_pdf {
+            .is_some_and(|preview| preview.entity_id() == pane.entity_id());
+        if !is_build_preview {
             return;
         }
+        let Some(ctx) = self.build.synctex().cloned() else {
+            return;
+        };
         match folio_latex_core::synctex::inverse_search(&ctx, page as u32, x_pt, y_pt) {
             Ok(target) => {
                 self.open_source_at_line(&target.path, target.line, window, cx);

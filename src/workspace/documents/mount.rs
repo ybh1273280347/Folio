@@ -299,7 +299,7 @@ impl Workspace {
         if let Some(questions) = self.ai.read(cx).questions(cx) {
             pane.update(cx, |pane, cx| pane.set_questions(questions, cx));
         }
-        cx.subscribe_in(&pane, window, |app, _, event: &PdfPaneEvent, window, cx| match event {
+        cx.subscribe_in(&pane, window, |app, pane, event: &PdfPaneEvent, window, cx| match event {
             PdfPaneEvent::AskAi(question, anchor) => {
                 app.ask_question(question.clone(), *anchor, window, cx);
             }
@@ -328,13 +328,8 @@ impl Workspace {
                 app.schedule_rag_sync();
             }
             PdfPaneEvent::SaveFailed(error) => app.report(error, cx),
-            PdfPaneEvent::DoubleClicked {
-                path,
-                page,
-                x_pt,
-                y_pt,
-            } => {
-                app.synctex_inverse(path, *page, *x_pt, *y_pt, window, cx);
+            PdfPaneEvent::DoubleClicked { page, x_pt, y_pt } => {
+                app.synctex_inverse(&pane, *page, *x_pt, *y_pt, window, cx);
             }
         })
         .detach();

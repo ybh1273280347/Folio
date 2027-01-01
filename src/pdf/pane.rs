@@ -30,7 +30,6 @@ pub enum PdfPaneEvent {
     },
     OpenCanvasBacklink(crate::canvas::CanvasBacklink),
     DoubleClicked {
-        path: PathBuf,
         page: usize,
         x_pt: f64,
         y_pt: f64,
@@ -705,7 +704,6 @@ impl PdfPane {
             }
             PdfEvent::DoubleClicked { page, x_pt, y_pt } => {
                 cx.emit(PdfPaneEvent::DoubleClicked {
-                    path: self.path.clone(),
                     page: *page,
                     x_pt: *x_pt,
                     y_pt: *y_pt,
