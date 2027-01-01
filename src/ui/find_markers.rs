@@ -2,6 +2,11 @@
 use gpui_kit::{component::input::EditorState, prelude::FluentBuilder, *};
 use markdown_editor::{BlockEditorState, BlockPosition, SearchOptions};
 use std::{cell::Cell, ops::Range, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation;
+
+const CONTEXT: usize = 64;
+// Allow four UTF-8 bytes per character and look beyond the display limit.
+const WINDOW: usize = (CONTEXT + 2) * 4;
 
 type Matches = Rc<Vec<Range<usize>>>;
 
@@ -68,13 +73,14 @@ pub(crate) fn source(
         current,
         move |i, cx| {
             let text = preview.read(cx).text();
-            let start = ranges[i].start;
-            // Bound the rope read even for a single very long line or match.
-            let from = text.floor_char_boundary(start.saturating_sub(64));
-            let to = text.ceil_char_boundary((start + 128).min(text.len()));
+            let range = &ranges[i];
+            let from = text.floor_char_boundary(range.start.saturating_sub(WINDOW));
+            let to = text.ceil_char_boundary((range.end + WINDOW).min(text.len()));
+            let end = text.ceil_char_boundary(range.end.min(range.start + 68));
             snippet(
-                &text.slice(from..to).to_string(),
-                start - from..ranges[i].end.min(to) - from,
+                &text.slice(from..range.start).to_string(),
+                &text.slice(range.start..end).to_string(),
+                &text.slice(range.end..to).to_string(),
             )
         },
         move |i, cx| {
@@ -146,7 +152,14 @@ pub(crate) fn visual(
         current,
         move |i, cx| {
             let (_, pos, end) = matches[i];
-            snippet(editor.read(cx).search_leaf_text(pos.block), pos.offset..end)
+            let text = editor.read(cx).search_leaf_text(pos.block);
+            let from = text.floor_char_boundary(pos.offset.saturating_sub(WINDOW));
+            let to = text.ceil_char_boundary((end + WINDOW).min(text.len()));
+            snippet(
+                &text[from..pos.offset],
+                &text[pos.offset..end],
+                &text[end..to],
+            )
         },
         jump,
         window,
@@ -154,20 +167,57 @@ pub(crate) fn visual(
     )
 }
 
-fn snippet(text: &str, range: Range<usize>) -> (String, String, String) {
-    let before = &text[..range.start];
-    let from = before.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
-    let hit = &text[range.clone()];
-    let after = &text[range.end..];
-    let to = after.char_indices().nth(8).map_or(after.len(), |(i, _)| i);
+fn snippet(before: &str, hit: &str, after: &str) -> (String, String, String) {
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
     let label = match hit.char_indices().nth(16) {
         Some((end, _)) => format!("{}…", clean(&hit[..end])),
         None => clean(hit),
     };
-    let left = before[from..].rsplit(['\r', '\n']).next().unwrap();
-    let right = after[..to].split(['\r', '\n']).next().unwrap();
-    (clean(left.trim_start()), label, clean(right.trim_end()))
+    let left = before
+        .split_sentence_bounds()
+        .filter(|s| !s.trim().is_empty())
+        .last()
+        .unwrap_or("")
+        .trim_start();
+    let right = after
+        .split_sentence_bounds()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("")
+        .trim_end();
+    let (l, r) = (left.chars().count(), right.chars().count());
+    if l + r <= CONTEXT {
+        return (clean(left), label, clean(right));
+    }
+    if l > 0 && l <= CONTEXT && (r > CONTEXT || l >= r) {
+        return (clean(left), label, String::new());
+    }
+    if r > 0 && r <= CONTEXT {
+        return (String::new(), label, clean(right));
+    }
+    let budget = if l == 0 || r == 0 {
+        CONTEXT
+    } else {
+        CONTEXT / 2
+    };
+    let from = left
+        .char_indices()
+        .rev()
+        .nth(budget - 2)
+        .map_or(0, |(i, _)| i);
+    let to = right.char_indices().nth(budget - 1).map_or(0, |(i, _)| i);
+    (
+        if l == 0 {
+            String::new()
+        } else {
+            format!("…{}", clean(&left[from..]))
+        },
+        label,
+        if r == 0 {
+            String::new()
+        } else {
+            format!("{}…", clean(&right[..to]))
+        },
+    )
 }
 
 fn rail(

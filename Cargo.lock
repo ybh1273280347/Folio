@@ -2690,6 +2690,7 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "ttf-parser",
+ "unicode-segmentation",
  "url",
  "usvg 0.47.0",
  "uuid",
