@@ -354,7 +354,7 @@ pub fn load_projects() -> io::Result<ProjectConfig> {
 
 // Taskbar windows run in separate processes. Serialize the read/modify/write
 // and publish by rename so startup readers never see a truncated document.
-fn update_workspace_json<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
+pub(crate) fn update_workspace_json<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
     name: &str,
     update: impl FnOnce(&mut T),
 ) -> io::Result<()> {

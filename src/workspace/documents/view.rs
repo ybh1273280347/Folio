@@ -1377,7 +1377,7 @@ impl Workspace {
                         .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::FileDiff).size(px(14.)))
                         .accessibility_label(tip)
-                        .on_click(cx.listener(|app, _, window, cx| app.pick_tex_revision(window, cx))),
+                        .on_click(cx.listener(|app, _, window, cx| app.toggle_revision_menu(window, cx))),
                 ));
             }
             if self.documents.open.contains_key(&self.documents.active)
@@ -1827,6 +1827,9 @@ impl Workspace {
         }
         if let Some(popover) = tab_more_panel {
             area = area.child(popover);
+        }
+        if let Some(menu) = self.render_revision_menu(window, cx) {
+            area = area.child(menu);
         }
         let document = self.documents.open.get(&self.documents.active);
         let content_active = self.documents.active.clone();

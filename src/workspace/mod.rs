@@ -399,6 +399,10 @@ impl Workspace {
                             cx.stop_propagation();
                             return;
                         }
+                        if key == "escape" && app.close_revision_menu(window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if key == "escape" && app.is_project_menu_open() {
                             app.close_project_menu(cx);
                             cx.stop_propagation();
