@@ -1,6 +1,7 @@
 //! Sidebar tag toggle, tag filter bar, file tag pills, inline tag editor, and browse/edit panel views.
 
 use super::*;
+use super::super::file_tree::PROJECT_ROW_HEIGHT;
 
 impl Workspace {
     pub(in crate::workspace) fn render_tag_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -44,10 +45,6 @@ impl Workspace {
                 .mb(SPACING.inline_tight)
                 .px(SPACING.inset_compact)
                 .py(SPACING.inline_tight)
-                .rounded(RADIUS.control)
-                .border_1()
-                .border_color(palette.card_border())
-                .bg(gpui_kit::rgb(palette.surface))
                 .text_xs()
                 .child(
                     div()
@@ -277,21 +274,24 @@ impl Workspace {
         let mut panel = div()
             .flex()
             .flex_col()
-            .mx(SPACING.inline)
-            .mb(SPACING.inline)
-            .p(SPACING.inset)
-            .gap(SPACING.stack)
             .min_w_0()
-            .border_1()
-            .border_color(palette.card_border())
-            .rounded(RADIUS.card)
-            .bg(palette.elevated_surface())
+            .when(!editing, |panel| {
+                panel
+                    .flex_shrink_0()
+                    .mx(SPACING.inline)
+                    .mb(SPACING.inline)
+                    .pb(SPACING.inline)
+                    .gap(SPACING.inline_tight)
+                    .border_b_1()
+                    .border_color(palette.divider())
+            })
             .when(editing, |panel| {
                 panel
-                    .mx(SPACING.none)
-                    .mb(SPACING.none)
                     .p(SPACING.group)
                     .gap(SPACING.stack)
+                    .border_1()
+                    .border_color(palette.card_border())
+                    .bg(palette.elevated_surface())
                     .rounded(RADIUS.card)
                     .shadow(palette.modal_shadow())
             })
@@ -301,6 +301,7 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline_tight)
                     .text_xs()
+                    .when(!editing, |row| row.px(SPACING.inline))
                     .when(in_detail, |row| {
                         row.child(
                             tag_control("tag-back", IconName::ChevronLeft, crate::i18n::tags::BACK_TO_TAG_LIST.get())
@@ -320,7 +321,7 @@ impl Workspace {
                                 div()
                                     .min_w_0()
                                     .text_ellipsis()
-                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .text_color(gpui_kit::rgb(if editing { palette.text } else { palette.muted }))
                                     .font_medium()
                                     .when(editing, |title| title.text_sm().font_semibold())
                                     .child(header),
@@ -707,7 +708,8 @@ impl Workspace {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .h(px(26.))
+            .h(px(PROJECT_ROW_HEIGHT))
+            .flex_shrink_0()
             .px(SPACING.inline_tight)
             .flex()
             .items_center()
@@ -736,6 +738,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        const VISIBLE_TAG_ROWS: usize = 7;
         let tags_scroll = window
             .use_keyed_state(("tags-list-scroll", cx.entity_id()), cx, |_, _| {
                 ScrollHandle::new()
@@ -801,16 +804,22 @@ impl Workspace {
             .child(
                 div()
                     .relative()
+                    .on_scroll_wheel({
+                        let scroll = tags_scroll.clone();
+                        move |_, _, cx| {
+                            if scroll.max_offset().y > px(0.) {
+                                cx.stop_propagation();
+                            }
+                        }
+                    })
                     .child(
                         div()
                             .id("tags-list")
-                            .max_h(px(240.))
+                            .max_h(px(PROJECT_ROW_HEIGHT * VISIBLE_TAG_ROWS as f32))
                             .overflow_y_scroll()
                             .track_scroll(&tags_scroll)
-                            .pr(px(10.))
                             .flex()
                             .flex_col()
-                            .gap(SPACING.inline_tight)
                     .children(
                         self.tags
                             .snapshot
@@ -952,6 +961,7 @@ impl Workspace {
         }
 
         let (_, bg, fg) = COLORS.get(tag.color as usize).copied().unwrap_or(COLORS[0]);
+        let dot = rgb(bg).blend(rgb(fg).opacity(0.4));
         let active_filter = self.tags.filter.contains(&id);
         let showing_colors = self.tags.coloring.as_deref() == Some(&id);
         let row_group: SharedString = format!("tag-row-grp-{id}").into();
@@ -1001,8 +1011,10 @@ impl Workspace {
             .items_center()
             .gap(SPACING.inline_tight)
             .min_w_0()
-            .h(px(26.))
-            .px(SPACING.inline_tight)
+            .h(px(PROJECT_ROW_HEIGHT))
+            .flex_shrink_0()
+            .pl(px(8.))
+            .pr(px(10.))
             .rounded(RADIUS.chip)
             .when(active_filter, |row| row.bg(gpui_kit::rgb(palette.selection)))
             .when(!active_filter, |row| {
@@ -1015,6 +1027,7 @@ impl Workspace {
                 div()
                     .id(SharedString::from(format!("tag-select-{id}")))
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -1025,18 +1038,17 @@ impl Workspace {
                         app.toggle_tag_filter(select.clone(), cx);
                     }))
                     .child(
+                        div().w(px(14.)).flex_shrink_0().flex().justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(dot)),
+                    )
+                    .child(
                         div()
-                            .max_w(px(150.))
-                            .px(SPACING.inset_compact)
-                            .py(SPACING.inline_tight)
-                            .rounded_full()
-                            .bg(rgb(bg))
-                            .text_color(rgb(fg))
-                            .text_xs()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(gpui_kit::rgb(palette.text))
                             .text_ellipsis()
                             .child(name),
                     )
-                    .child(div().flex_1().min_w_0())
                     .when(active_filter, |row| {
                         row.child(
                             crate::ui::icon(IconName::Check)
@@ -1080,6 +1092,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(SPACING.inline_tight)
+            .flex_shrink_0()
             .child(row)
             .child(swatches)
             .into_any_element()

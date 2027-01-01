@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROJECT_ROW_HEIGHT: f32 = 28.;
+pub(super) const PROJECT_ROW_HEIGHT: f32 = 28.;
 const FOLDER_LANDING: Duration = Duration::from_millis(220);
 
 struct TreeSelectionDrag {
