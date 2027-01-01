@@ -65,6 +65,9 @@ fn count_patch_rows(unified: &str) -> (usize, usize) {
 
 impl Workspace {
     fn turn_status(&self, database: &Path, segment: &Segment) -> Status {
+        if segment.creation_trashed() {
+            return Status::Restored;
+        }
         if segment.conflict {
             return Status::Blocked("写入交错、路径变化或记录未完成".into());
         }
@@ -146,7 +149,7 @@ impl Workspace {
                     let patch = DiffFile::parse(&unified).map_err(io::Error::other)?;
                     (patch, diff_lines, hunks)
                 };
-                let (dir_prefix, file_name) = split_dir_and_name(&segment.path);
+                let (dir_prefix, file_name) = split_dir_and_name(segment.display_path());
                 items.push(Item {
                     status: self.turn_status(&database, &segment),
                     segment,
@@ -167,7 +170,7 @@ impl Workspace {
             return Ok(());
         }
         let initial_expand = focus_path
-            .and_then(|target| items.iter().position(|item| item.segment.path == target))
+            .and_then(|target| items.iter().position(|item| item.segment.display_path() == target))
             .or_else(|| {
                 items
                     .iter()
@@ -239,8 +242,8 @@ impl Workspace {
         {
             return self.review_turn(root, session, turn, None, cx);
         }
-        let safe_segments: Vec<&Segment> = segments
-            .iter()
+        let safe_segments: Vec<Segment> = segments
+            .into_iter()
             .zip(&statuses)
             .filter_map(|(segment, status)| (*status == Status::Safe).then_some(segment))
             .collect();
@@ -274,7 +277,7 @@ impl Workspace {
             cx,
             move |app, window, cx| {
                 if let Err(error) =
-                    app.confirm_undo_turn(&root_owned, &session_owned, &turn_owned, window, cx)
+                    app.confirm_undo_turn(&root_owned, &session_owned, &turn_owned, &safe_segments, window, cx)
                 {
                     app.report(error, cx);
                 }
@@ -288,6 +291,7 @@ impl Workspace {
         root: &Path,
         session: &str,
         turn: &str,
+        approved: &[Segment],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
@@ -314,6 +318,9 @@ impl Workspace {
         let database = storage::history_path(Some(&project.id))?;
         let segments = {
             let _guard = folio_history::lock_writer(&database)?;
+            if folio_history::Activity::turn(&database, session, turn).active()? {
+                return Err(io::Error::other("本轮仍在执行，请稍后撤销"));
+            }
             folio_history::with_history_if_exists(&database, |db| {
                 db.reconcile_turn(session, turn, root)?;
                 db.segments(session, turn)
@@ -325,28 +332,29 @@ impl Workspace {
             .iter()
             .map(|segment| self.turn_status(&database, segment))
             .collect();
-        if statuses
-            .iter()
-            .any(|status| matches!(status, Status::Blocked(_)))
-        {
+        if segments.iter().zip(&statuses).any(|(segment, status)| match status {
+            Status::Blocked(_) => true,
+            Status::Safe => !approved.contains(segment),
+            Status::Restored => false,
+        }) || approved.iter().any(|segment| !segments.contains(segment)) {
             self.report("部分文件状态已变化，请在审阅抽屉中确认", cx);
             return self.review_turn(root, session, turn, None, cx);
         }
         let mut undone = 0usize;
-        let mut failed = false;
+        let mut failures = Vec::new();
         for (segment, status) in segments.iter().zip(statuses) {
             if status != Status::Safe {
                 continue;
             }
             match self.undo_segment(&database, segment, window, cx) {
                 Ok(()) => undone += 1,
-                Err(_) => failed = true,
+                Err(error) => failures.push(format!("{}：{error}", segment.path)),
             }
         }
         self.ai
             .update(cx, |ai, cx| ai.refresh_turn_changes(session, turn, cx));
-        if failed {
-            self.report("部分文件未能撤销", cx);
+        if !failures.is_empty() {
+            self.report(format!("部分文件未能撤销：{}", failures.join("，")), cx);
             return self.review_turn(root, session, turn, None, cx);
         }
         if self
@@ -368,13 +376,21 @@ impl Workspace {
 
     fn undo_turn(&mut self, only: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let mut review = self.documents.review.take().unwrap();
-        let current = folio_history::with_history_if_exists(&review.database, |db| {
-            db.segments(&review.session, &review.turn)
-        });
+        let current = (|| -> io::Result<_> {
+            let _guard = folio_history::lock_writer(&review.database)?;
+            if folio_history::Activity::turn(&review.database, &review.session, &review.turn).active()? {
+                return Err(io::Error::other("本轮仍在执行，请稍后撤销"));
+            }
+            folio_history::with_history_if_exists(&review.database, |db| {
+                db.reconcile_turn(&review.session, &review.turn, &review.root)?;
+                db.segments(&review.session, &review.turn)
+            }).map_err(io::Error::other)
+        })();
         let segments = match current {
             Ok(Some(segments)) => segments,
             Ok(None) => Vec::new(),
             Err(error) => {
+                self.documents.review = Some(review);
                 self.report(error, cx);
                 return;
             }

@@ -293,6 +293,7 @@ impl ChatPane {
             let session = self.session.borrow();
             (session.cwd.clone(), session.runtime_id.clone())
         };
+        self.turn_changes_gen = self.turn_changes_gen.wrapping_add(1);
         if session_id.is_empty() {
             return;
         }
@@ -301,7 +302,8 @@ impl ChatPane {
         } else {
             None
         };
-        self.turn_changes_gen = self.turn_changes_gen.wrapping_add(1);
+        // A superseding refresh must include the turn whose task it cancels.
+        self.turn_changes_loaded = false;
         let generation = self.turn_changes_gen;
         let mut cache = self.turn_diff_cache.clone();
         self.turn_changes_task = cx.spawn(async move |this, cx| {
@@ -322,6 +324,14 @@ impl ChatPane {
                 if pane.turn_changes_gen != generation {
                     return;
                 }
+                let loaded = match loaded {
+                    Ok(map) => map,
+                    Err(error) => {
+                        log::warn!("读取本轮修改失败：{error:#}");
+                        return;
+                    }
+                };
+                pane.turn_changes_loaded = true;
                 if updated_cache.len() <= turn_changes::MAX_DIFF_CACHE_ENTRIES {
                     pane.turn_diff_cache = updated_cache;
                 } else {
@@ -338,7 +348,6 @@ impl ChatPane {
                     }
                 } else {
                     pane.turn_changes = loaded;
-                    pane.turn_changes_loaded = true;
                 }
                 cx.notify();
             });

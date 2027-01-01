@@ -99,6 +99,25 @@ fn turns_preserve_interleaving_creation_and_partial_rollback() -> Result<()> {
 }
 
 #[test]
+fn turn_snapshot_keeps_content_available_across_concurrent_pruning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("history.db");
+    let mut writer = History::open(&database)?;
+    let turn = Turn { database: &database, session: "s", entry: "t", supports: |_| true };
+    let id = writer.prepare_agent(&turn, "a.md", None, b"created")?;
+    writer.finish(id)?;
+    let reader = History::open(&database)?;
+    reader.read_snapshot(|db| {
+        let segments = db.session_segments("s")?;
+        assert!(History::prune(&writer.conn, i64::MAX, LIMIT)?);
+        assert_eq!(db.content_text(&segments["t"][0].after)?, "created");
+        Ok(())
+    })?;
+    assert!(reader.segments("s", "t")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn session_segments_groups_turns_skips_net_zero_and_matches_single_turn_query() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let database = dir.path().join("history.db");

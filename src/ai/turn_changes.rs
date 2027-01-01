@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -50,6 +51,9 @@ pub(super) fn split_dir_and_name(path: &str) -> (String, String) {
 }
 
 fn segment_status_on_disk(cwd: &Path, segment: &Segment) -> TurnFileStatus {
+    if segment.creation_trashed() {
+        return TurnFileStatus::Restored;
+    }
     if segment.conflict {
         return TurnFileStatus::Conflict;
     }
@@ -94,17 +98,19 @@ fn compute_diff_counts(
     db: &History,
     segment: &Segment,
     cache: &mut DiffCountsCache,
-) -> (usize, usize) {
+) -> io::Result<(usize, usize)> {
     let key = (segment.before.clone(), segment.after.clone());
     if let Some(&counts) = cache.get(&key) {
-        return counts;
+        return Ok(counts);
     }
     let old = segment
         .before
         .as_deref()
-        .and_then(|hash| db.content_text(hash).ok())
+        .map(|hash| db.content_text(hash))
+        .transpose()
+        .map_err(io::Error::other)?
         .unwrap_or_default();
-    let new = db.content_text(&segment.after).unwrap_or_default();
+    let new = db.content_text(&segment.after).map_err(io::Error::other)?;
     let lines = TextDiff::configure()
         .timeout(Duration::from_millis(150))
         .diff_lines(&old, &new);
@@ -115,7 +121,7 @@ fn compute_diff_counts(
     }
     let counts = (added, removed);
     cache.insert(key, counts);
-    counts
+    Ok(counts)
 }
 
 pub(super) fn summarize_segments(
@@ -123,24 +129,25 @@ pub(super) fn summarize_segments(
     db: &History,
     segments: &[Segment],
     cache: &mut DiffCountsCache,
-) -> Option<TurnChangeSummary> {
+) -> io::Result<Option<TurnChangeSummary>> {
     if segments.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut files: Vec<TurnFileStat> = Vec::with_capacity(segments.len());
     for segment in segments {
-        let (added, removed) = compute_diff_counts(db, segment, cache);
+        let (added, removed) = compute_diff_counts(db, segment, cache)?;
+        let path = segment.display_path();
         let status = segment_status_on_disk(cwd, segment);
-        if let Some(last) = files.last_mut().filter(|item| item.path == segment.path) {
+        if let Some(last) = files.last_mut().filter(|item| item.path == path) {
             // Multiple segments for the same path indicate interleaved writes; keep one file row.
             last.added = last.added.saturating_add(added);
             last.removed = last.removed.saturating_add(removed);
             last.status = merge_status(last.status, status);
             continue;
         }
-        let (dir_prefix, file_name) = split_dir_and_name(&segment.path);
+        let (dir_prefix, file_name) = split_dir_and_name(path);
         files.push(TurnFileStat {
-            path: segment.path.clone(),
+            path: path.to_owned(),
             dir_prefix,
             file_name,
             status,
@@ -149,12 +156,13 @@ pub(super) fn summarize_segments(
         });
     }
     let has_conflict = files.iter().any(|f| f.status == TurnFileStatus::Conflict);
-    let all_restored = !files.is_empty() && files.iter().all(|f| f.status == TurnFileStatus::Restored);
-    Some(TurnChangeSummary {
+    let all_restored =
+        !files.is_empty() && files.iter().all(|f| f.status == TurnFileStatus::Restored);
+    Ok(Some(TurnChangeSummary {
         files,
         all_restored,
         has_conflict,
-    })
+    }))
 }
 
 /// Load turn change summaries for a whole session (when `only_turn` is `None`) or one turn.
@@ -164,31 +172,29 @@ pub(super) fn load_turn_changes(
     session: &str,
     only_turn: Option<&str>,
     cache: &mut DiffCountsCache,
-) -> HashMap<String, TurnChangeSummary> {
-    let Ok(database) = crate::storage::history_path_for_root(cwd) else {
-        return HashMap::new();
-    };
+) -> io::Result<HashMap<String, TurnChangeSummary>> {
+    let database = crate::storage::history_path_for_root(cwd)?;
     let loaded = folio_history::with_history_if_exists(&database, |db| {
-        let mut out = HashMap::new();
-        if let Some(turn_id) = only_turn {
-            let segments = db.segments(session, turn_id)?;
-            if let Some(summary) = summarize_segments(cwd, db, &segments, cache) {
-                out.insert(turn_id.to_owned(), summary);
-            }
-        } else {
-            let grouped = db.session_segments(session)?;
-            for (turn_id, segments) in grouped {
-                if let Some(summary) = summarize_segments(cwd, db, &segments, cache) {
-                    out.insert(turn_id, summary);
+        db.read_snapshot(|db| {
+            let mut out = HashMap::new();
+            if let Some(turn_id) = only_turn {
+                let segments = db.segments(session, turn_id)?;
+                if let Some(summary) = summarize_segments(cwd, db, &segments, cache)? {
+                    out.insert(turn_id.to_owned(), summary);
+                }
+            } else {
+                let grouped = db.session_segments(session)?;
+                for (turn_id, segments) in grouped {
+                    if let Some(summary) = summarize_segments(cwd, db, &segments, cache)? {
+                        out.insert(turn_id, summary);
+                    }
                 }
             }
-        }
-        Ok(out)
-    });
-    match loaded {
-        Ok(Some(map)) => map,
-        Ok(None) | Err(_) => HashMap::new(),
-    }
+            Ok(out)
+        })
+    })
+    .map_err(io::Error::other)?;
+    Ok(loaded.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -228,7 +234,9 @@ mod tests {
         };
         let old_a = b"line 1\nline 2\nline 3\n";
         let new_a = b"line 1\nline 2 updated\nline 3\nline 4\n";
-        let id1 = db.prepare_agent(&turn, "notes/a.md", Some(old_a), new_a).unwrap();
+        let id1 = db
+            .prepare_agent(&turn, "notes/a.md", Some(old_a), new_a)
+            .unwrap();
         db.finish(id1).unwrap();
         let new_b = b"first\nsecond\n";
         let id2 = db.prepare_agent(&turn, "notes/b.md", None, new_b).unwrap();
@@ -240,7 +248,9 @@ mod tests {
 
         let segments = db.segments("sess-1", "turn-1").unwrap();
         let mut cache = DiffCountsCache::new();
-        let summary = summarize_segments(&root, &db, &segments, &mut cache).unwrap();
+        let summary = summarize_segments(&root, &db, &segments, &mut cache)
+            .unwrap()
+            .unwrap();
         assert_eq!(summary.files.len(), 2);
         assert!(!summary.all_restored);
         assert!(!summary.has_conflict);
@@ -255,7 +265,9 @@ mod tests {
 
         // Simulate post-edit manual modification on a.md -> Conflict.
         fs::write(root.join("notes/a.md"), b"manually changed\n").unwrap();
-        let conflicted = summarize_segments(&root, &db, &segments, &mut cache).unwrap();
+        let conflicted = summarize_segments(&root, &db, &segments, &mut cache)
+            .unwrap()
+            .unwrap();
         assert!(conflicted.has_conflict);
         assert_eq!(conflicted.files[0].status, TurnFileStatus::Conflict);
         assert_eq!(conflicted.files[1].status, TurnFileStatus::Safe);
@@ -263,7 +275,14 @@ mod tests {
         // Simulate undo on disk: a.md back to old_a, created b.md removed -> all_restored becomes true.
         fs::write(root.join("notes/a.md"), old_a).unwrap();
         fs::remove_file(root.join("notes/b.md")).unwrap();
-        let restored = summarize_segments(&root, &db, &segments, &mut cache).unwrap();
+        db.relocate(&[("notes/b.md".into(), ":trash/item".into())], false)
+            .unwrap();
+        fs::write(root.join("notes/b.md"), new_b).unwrap();
+        let segments = db.session_segments("sess-1").unwrap();
+        let restored = summarize_segments(&root, &db, &segments["turn-1"], &mut cache)
+            .unwrap()
+            .unwrap();
+        assert!(restored.files.iter().any(|file| file.path == "notes/b.md"));
         assert!(restored.all_restored);
         assert_eq!(cache.len(), 2);
     }

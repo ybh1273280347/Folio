@@ -209,9 +209,21 @@ pub struct AgentWriteItem<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub path: String,
+    /// Keep the trash identity in path. The original name is for display only.
+    trashed_from: Option<String>,
     pub before: Option<String>,
     pub after: String,
     pub conflict: bool,
+}
+
+impl Segment {
+    pub fn display_path(&self) -> &str {
+        self.trashed_from.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn creation_trashed(&self) -> bool {
+        self.trashed_from.is_some() && self.before.is_none()
+    }
 }
 
 #[derive(Debug)]
@@ -976,11 +988,20 @@ impl History {
         Ok(())
     }
 
+    /// Keep segment metadata and subsequent content lookups on one WAL snapshot.
+    pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = read(self)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn segments(&self, session: &str, turn: &str) -> Result<Vec<Segment>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT p.path, cb.hash, ca.hash, f.created,
                     p.path != f.original_path OR e.state != 1, e.id,
-                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id)
+                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id),
+                    CASE WHEN p.path GLOB ':trash/*' AND e.state = 1 THEN f.original_path END
              FROM turns t
              JOIN entries e ON t.batch = e.batch
              JOIN paths p ON p.id = e.path_id
@@ -1004,6 +1025,7 @@ impl History {
                 row.get(4)?,
                 row.get(5)?,
                 row.get(6)?,
+                row.get(7)?,
             );
         }
         result.retain(|s| s.conflict || s.before.as_ref() != Some(&s.after));
@@ -1016,7 +1038,8 @@ impl History {
         let mut stmt = self.conn.prepare_cached(
             "SELECT t.turn, p.path, cb.hash, ca.hash, f.created,
                     p.path != f.original_path OR e.state != 1, e.id,
-                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id)
+                    (SELECT max(id) FROM entries WHERE path_id = e.path_id AND id < e.id),
+                    CASE WHEN p.path GLOB ':trash/*' AND e.state = 1 THEN f.original_path END
              FROM turns t
              JOIN entries e ON t.batch = e.batch
              JOIN paths p ON p.id = e.path_id
@@ -1053,6 +1076,7 @@ impl History {
                 row.get(5)?,
                 row.get(6)?,
                 row.get(7)?,
+                row.get(8)?,
             );
         }
         if let Some(finished_turn) = current_turn {
@@ -1115,6 +1139,7 @@ fn push_segment_row(
     mut conflict: bool,
     entry_id: i64,
     prev_entry_id: Option<i64>,
+    mut trashed_from: Option<String>,
 ) {
     let before = if created {
         None
@@ -1128,13 +1153,19 @@ fn push_segment_row(
         if adjacent && before.as_ref() == Some(&last.after) {
             last.after = after;
             last.conflict |= conflict;
+            if last.trashed_from != trashed_from {
+                last.trashed_from = None;
+            }
             return;
         }
         last.conflict = true;
+        last.trashed_from = None;
+        trashed_from = None;
         conflict = true;
     }
     result.push(Segment {
         path,
+        trashed_from,
         before,
         after,
         conflict,
