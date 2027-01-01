@@ -128,6 +128,8 @@ flowchart LR
 
 ### 修改渲染或导出
 
+PDF 正文修改由 [folio-pdf/edit.rs](crates/folio-pdf/src/edit.rs) 将阅读器选区映射到 PdfCraft 段落，使用同一份原始字节重写内容流。[PdfPane](src/pdf/pane/text_edit.rs) 管理修改浮层，通过 `files::replace_pdf` 校验磁盘版本并写入，Workspace 刷新同路径视图与索引。PdfCraft 和它依赖的 hayro-syntax 0.7 修订版固定在同一 Weave Office 提交，阅读器继续使用 Hayro 0.8。中文回退字体由 `.cargo/config.toml` 指向 `resources/fonts/manifest.txt`。
+
 - **Markdown** 从同一文档布局生成编辑视图与导出绘制操作。影响布局、字体或 Markdown 节点的改动要检查屏幕和 PDF 两条路径。更新公式或 Callout 扩展时，也检查 AI 文本和批注定位的消费者。在 [markdown/pdf.rs](src/markdown/pdf.rs) 修改分页、字形嵌入或绘制操作转换。
 - **原生知识画布** 由 [folio-canvas/export.rs](crates/folio-canvas/src/export.rs) 从画布模型生成 SVG，再按目标格式输出 SVG、PNG 或 PDF。画布图片资源预览和整图 PNG 导出分别向 folio-svg 传入 2048 和 4096 的尺寸上限。改动节点可见性或连线几何时，同时检查屏幕绘制、命中检测和导出。
 - **图片与 Draw.io** 复用 [folio-svg](crates/folio-svg/src/compat.rs) 的预处理和[应用字体配置](src/svg/mod.rs)，各自保有导出尺寸、选区和错误策略。Draw.io 文件协议在 [drawio/file.rs](src/drawio/file.rs)，当前画布和导出在 [drawio/mod.rs](src/drawio/mod.rs)。`files::is_drawio` 用于视图分类，包含 `.drawio.svg`；直接读写原生 XML 的工具用 `files::is_drawio_xml`，不把原生 XML 写进 SVG 容器。Draw.io 的 AI 工具页面侧逻辑位于 vendored [Draw.io App.js](resources/drawio/js/diagramly/App.js) 的应用初始化和画布生命周期中。

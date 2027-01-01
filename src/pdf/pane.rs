@@ -17,7 +17,10 @@ use folio_pdf::{NormRect, Selection};
 use folio_pdf_viewer::{Highlight, PdfEvent, PdfStrings, PdfStyle, PdfView, QuestionMark};
 use std::path::PathBuf;
 
+mod text_edit;
+
 pub enum PdfPaneEvent {
+    TextSaved(PathBuf),
     AskAi(crate::ai::Question, Point<Pixels>),
     MarksSaved { path: PathBuf, items: Vec<AnnotationItem> },
     SaveFailed(String),
@@ -65,6 +68,7 @@ pub struct PdfPane {
     pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
     ocr: Option<Entity<OcrPopover>>,
+    text_edit: Option<text_edit::Draft>,
     _math: Entity<MathRenderer>,
     md_extensions: MarkdownExtensions,
     _subscriptions: Vec<Subscription>,
@@ -100,6 +104,7 @@ fn pdf_strings() -> PdfStrings {
         clear: PDF_CLEAR.get(),
         add_note: PDF_ADD_NOTE.get(),
         copy: PDF_COPY.get(),
+        edit_text: PDF_EDIT_TEXT.get(),
         translate: TRANSLATE_TITLE.get(),
         recognize: OCR_TITLE.get(),
         ask_ai: PDF_ASK_AI.get(),
@@ -363,6 +368,7 @@ impl PdfPane {
             pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
             ocr: None,
+            text_edit: None,
             _math: math,
             md_extensions,
             _subscriptions: vec![sub, drawer_sub, math_sub, password_sub, theme_sub],
@@ -612,6 +618,9 @@ impl PdfPane {
                 }).detach();
                 self.ocr = Some(popover);
                 cx.notify();
+            }
+            PdfEvent::EditSelection { document, page, rects, text, anchor } => {
+                self.open_text_edit(document.clone(), *page, rects.clone(), text.clone(), *anchor, window, cx);
             }
             PdfEvent::TranslateSelection { text, anchor } => {
                 self.ocr = None;
@@ -1880,6 +1889,7 @@ impl Render for PdfPane {
                     .when_some(self.render_locked_overlay(cx), |area, overlay| area.child(overlay))
                     .children(self.render_active_annotation_popover(window, cx))
                     .children(self.ocr.clone())
+                    .children(self.render_text_edit(cx))
                     .children(self.translate.render(
                         "pdf-translate",
                         None,

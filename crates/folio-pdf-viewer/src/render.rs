@@ -433,7 +433,7 @@ impl Render for PdfView {
                         let ocr_image = self.pages[i].image.clone().filter(|_| {
                             is_box && box_rect.w > 0.0 && box_rect.h > 0.0
                         });
-                        let mut est_pill_w = if has_text { 210.0 } else { 100.0 };
+                        let mut est_pill_w = if has_text { 242.0 } else { 100.0 };
                         if ocr_image.is_some() {
                             est_pill_w += 32.0;
                         }
@@ -569,6 +569,28 @@ impl Render for PdfView {
                                 )
                             });
                         if has_text {
+                            let selection = rects.clone();
+                            pill = pill.child(
+                                pill_btn(SharedString::from(format!("pdf-sel-edit-{i}")), false)
+                                    .child(Icon::new(IconName::PencilLine).size(px(14.0)))
+                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.edit_text))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(text) = this.extract_selected_text(sel_state)
+                                            && let Some(document) = this.pdf.clone()
+                                        {
+                                            cx.emit(PdfEvent::EditSelection {
+                                                document,
+                                                page: i,
+                                                rects: selection.clone(),
+                                                text,
+                                                anchor: window.mouse_position(),
+                                            });
+                                        }
+                                        this.text_sel = None;
+                                        this.palette_open = false;
+                                        cx.notify();
+                                    })),
+                            );
                             pill = pill.child(
                                 pill_btn(
                                     SharedString::from(format!("pdf-sel-translate-{i}")),

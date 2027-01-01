@@ -327,6 +327,15 @@ impl Workspace {
                 app.sync_document_annotations(path, items, cx);
                 app.schedule_rag_sync();
             }
+            PdfPaneEvent::TextSaved(path) => {
+                for other in app.documents.pdf_panes.values() {
+                    if other != pane && other.read(cx).path() == path {
+                        other.update(cx, |pane, cx| pane.reload_from_disk(cx));
+                    }
+                }
+                app.mark_database_dirty(cx);
+                app.schedule_rag_sync();
+            }
             PdfPaneEvent::SaveFailed(error) => app.report(error, cx),
             PdfPaneEvent::DoubleClicked { page, x_pt, y_pt } => {
                 app.synctex_inverse(&pane, *page, *x_pt, *y_pt, window, cx);
