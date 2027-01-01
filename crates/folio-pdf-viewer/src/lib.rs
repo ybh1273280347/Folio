@@ -4,6 +4,7 @@ mod raster;
 mod render;
 mod search_selection;
 mod sidebar;
+mod text_edit;
 
 pub use raster::render_page;
 #[cfg(test)]
@@ -449,7 +450,8 @@ pub struct PdfStrings {
     pub clear: &'static str,
     pub add_note: &'static str,
     pub copy: &'static str,
-    pub edit_text: &'static str,
+    pub save_text: &'static str,
+    pub cancel_edit: &'static str,
     pub translate: &'static str,
     pub recognize: &'static str,
     pub ask_ai: &'static str,
@@ -488,6 +490,12 @@ pub struct PdfStrings {
 
 /// Events emitted by [`PdfView`] for the host pane to handle.
 pub enum PdfEvent {
+    EditModeChanged,
+    EditFailed(String),
+    SaveParagraph {
+        paragraph: Arc<folio_pdf::edit::Paragraph>,
+        text: String,
+    },
     LockChanged,
     LoadFailed,
     HighlightClicked {
@@ -517,13 +525,6 @@ pub enum PdfEvent {
         page: usize,
         image: Arc<RenderImage>,
         region: NormRect,
-        anchor: gpui::Point<gpui::Pixels>,
-    },
-    EditSelection {
-        document: Arc<Document>,
-        page: usize,
-        rects: Vec<NormRect>,
-        text: String,
         anchor: gpui::Point<gpui::Pixels>,
     },
     TranslateSelection {
@@ -671,6 +672,7 @@ pub struct PdfView {
     box_drag: bool,
     /// A completed selection, available until dismissed or acted on.
     text_sel: Option<TextSelection>,
+    text_edit: Option<text_edit::EditMode>,
     /// Host-supplied highlight colors `(label, fill)`; the picker shows these and the
     /// label is echoed back on create. Empty → a single default yellow.
     palette: Vec<(SharedString, Hsla)>,
@@ -828,6 +830,7 @@ impl PdfView {
             contours: Default::default(),
             page_text: std::collections::HashMap::new(),
             text_sel: None,
+            text_edit: None,
             sel_drag: None,
             box_drag: false,
             palette: Vec::new(),
@@ -898,6 +901,9 @@ impl PdfView {
     fn install_document(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
         let n = prepared.dims.len();
         let initial_load = self.document_generation == 0;
+        if self.text_edit.is_some() {
+            self.text_edit = Some(Default::default());
+        }
         self.document_generation = self.document_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
@@ -1042,6 +1048,7 @@ impl PdfView {
     }
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_edit = None;
         self.document_generation = self.document_generation.wrapping_add(1);
         self.search_task = None;
         self.workers.clear();

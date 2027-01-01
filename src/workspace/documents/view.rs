@@ -423,11 +423,36 @@ pub(super) fn pdf_toolbar_actions(
     let search_open = pane.read(cx).is_search_open(cx);
     let search_pane = pane.clone();
     let search_id: ElementId = search_id.into();
+    let edit_pane = pane.clone();
+    let editing = pane.read(cx).is_editing_text(cx);
+    let edit_tip = if editing {
+        crate::i18n::media::PDF_FINISH_EDIT.get()
+    } else {
+        crate::i18n::media::PDF_EDIT_TEXT.get()
+    };
     let tools_id = SharedString::from(format!("tools-{search_id}"));
     let pdf_path = pane.read(cx).path().to_path_buf();
     let tools_app = cx.entity();
 
     bar.child(with_folio_tooltip(
+        SharedString::from(format!("tip-edit-{search_id}")),
+        "tab-bar",
+        edit_tip,
+        Button::new(SharedString::from(format!("edit-{search_id}")))
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(RADIUS.chip)
+            .when(editing, |b| b.bg(gpui_kit::rgb(palette.selection)))
+            .icon(crate::ui::icon(IconName::PencilLine).size(px(15.)))
+            .accessibility_label(edit_tip)
+            .on_click(cx.listener(move |_, _, window, cx| {
+                edit_pane.update(cx, |pane, cx| pane.toggle_text_edit(window, cx));
+            })),
+    ))
+    .child(with_folio_tooltip(
         SharedString::from(format!("tip-{search_id}")),
         "tab-bar",
         "查找 (Ctrl+F)",

@@ -327,7 +327,9 @@ impl Workspace {
                 app.sync_document_annotations(path, items, cx);
                 app.schedule_rag_sync();
             }
+            PdfPaneEvent::EditModeChanged => cx.notify(),
             PdfPaneEvent::TextSaved(path) => {
+                app.documents.record_local_write(path);
                 for other in app.documents.pdf_panes.values() {
                     if other != pane && other.read(cx).path() == path {
                         other.update(cx, |pane, cx| pane.reload_from_disk(cx));

@@ -17,9 +17,8 @@ use folio_pdf::{NormRect, Selection};
 use folio_pdf_viewer::{Highlight, PdfEvent, PdfStrings, PdfStyle, PdfView, QuestionMark};
 use std::path::PathBuf;
 
-mod text_edit;
-
 pub enum PdfPaneEvent {
+    EditModeChanged,
     TextSaved(PathBuf),
     AskAi(crate::ai::Question, Point<Pixels>),
     MarksSaved { path: PathBuf, items: Vec<AnnotationItem> },
@@ -68,7 +67,6 @@ pub struct PdfPane {
     pending_synctex: Option<(usize, Vec<(f64, f64, f64, f64)>)>,
     translate: crate::translate::TranslatePopover,
     ocr: Option<Entity<OcrPopover>>,
-    text_edit: Option<text_edit::Draft>,
     _math: Entity<MathRenderer>,
     md_extensions: MarkdownExtensions,
     _subscriptions: Vec<Subscription>,
@@ -104,7 +102,8 @@ fn pdf_strings() -> PdfStrings {
         clear: PDF_CLEAR.get(),
         add_note: PDF_ADD_NOTE.get(),
         copy: PDF_COPY.get(),
-        edit_text: PDF_EDIT_TEXT.get(),
+        save_text: PDF_SAVE_TEXT.get(),
+        cancel_edit: crate::i18n::common::CANCEL.get(),
         translate: TRANSLATE_TITLE.get(),
         recognize: OCR_TITLE.get(),
         ask_ai: PDF_ASK_AI.get(),
@@ -201,6 +200,18 @@ impl PdfPane {
             });
         }
         cx.notify();
+    }
+
+    pub fn is_editing_text(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).is_editing_text())
+    }
+
+    pub fn toggle_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.clone() {
+            self.dismiss_selection_result(cx);
+            self.close_inline_mark(cx);
+            view.update(cx, |v, cx| v.toggle_text_edit(window, cx));
+        }
     }
 
     pub fn is_search_open(&self, cx: &App) -> bool {
@@ -368,7 +379,6 @@ impl PdfPane {
             pending_synctex: None,
             translate: crate::translate::TranslatePopover::default(),
             ocr: None,
-            text_edit: None,
             _math: math,
             md_extensions,
             _subscriptions: vec![sub, drawer_sub, math_sub, password_sub, theme_sub],
@@ -619,8 +629,35 @@ impl PdfPane {
                 self.ocr = Some(popover);
                 cx.notify();
             }
-            PdfEvent::EditSelection { document, page, rects, text, anchor } => {
-                self.open_text_edit(document.clone(), *page, rects.clone(), text.clone(), *anchor, window, cx);
+            PdfEvent::EditModeChanged => cx.emit(PdfPaneEvent::EditModeChanged),
+            PdfEvent::EditFailed(error) => cx.emit(PdfPaneEvent::SaveFailed(error.clone())),
+            PdfEvent::SaveParagraph { paragraph, text } => {
+                let paragraph = paragraph.clone();
+                let path = self.path.clone();
+                let text = text.clone();
+                let task = cx.background_executor().spawn(async move {
+                    let next = paragraph.rewrite(&text)?;
+                    crate::files::replace_pdf(&path, &paragraph.original, &next)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>((path, next))
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |pane, cx| match result {
+                        Ok((path, bytes)) => {
+                            if let Some(view) = &pane.view {
+                                view.update(cx, |v, cx| v.replace_bytes(bytes, cx));
+                            }
+                            cx.emit(PdfPaneEvent::TextSaved(path));
+                        }
+                        Err(error) => {
+                            if let Some(view) = &pane.view {
+                                view.update(cx, |v, cx| v.text_save_failed(cx));
+                            }
+                            cx.emit(PdfPaneEvent::SaveFailed(error));
+                        }
+                    });
+                }).detach();
             }
             PdfEvent::TranslateSelection { text, anchor } => {
                 self.ocr = None;
@@ -1889,7 +1926,6 @@ impl Render for PdfPane {
                     .when_some(self.render_locked_overlay(cx), |area, overlay| area.child(overlay))
                     .children(self.render_active_annotation_popover(window, cx))
                     .children(self.ocr.clone())
-                    .children(self.render_text_edit(cx))
                     .children(self.translate.render(
                         "pdf-translate",
                         None,

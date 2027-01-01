@@ -84,6 +84,7 @@ impl Render for PdfView {
             first..last + 1
         };
         self.mounted = visible.clone();
+        self.load_edit_blocks(visible.clone(), cx);
         let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(visible.len() + 2);
         if !paired && visible.start > 0 {
             let height = self.page_tops.0[visible.start] - PAGE_PAD_Y - PAGE_GAP;
@@ -95,6 +96,8 @@ impl Render for PdfView {
                 .relative()
                 .cursor(if self.pan_drag.is_some() {
                     gpui::CursorStyle::ClosedHand
+                } else if self.text_edit.is_some() {
+                    gpui::CursorStyle::Arrow
                 } else {
                     gpui::CursorStyle::IBeam
                 })
@@ -433,7 +436,7 @@ impl Render for PdfView {
                         let ocr_image = self.pages[i].image.clone().filter(|_| {
                             is_box && box_rect.w > 0.0 && box_rect.h > 0.0
                         });
-                        let mut est_pill_w = if has_text { 242.0 } else { 100.0 };
+                        let mut est_pill_w = if has_text { 210.0 } else { 100.0 };
                         if ocr_image.is_some() {
                             est_pill_w += 32.0;
                         }
@@ -569,28 +572,6 @@ impl Render for PdfView {
                                 )
                             });
                         if has_text {
-                            let selection = rects.clone();
-                            pill = pill.child(
-                                pill_btn(SharedString::from(format!("pdf-sel-edit-{i}")), false)
-                                    .child(Icon::new(IconName::PencilLine).size(px(14.0)))
-                                    .folio_tooltip("pdf-selection", self.tip_text(self.strings.edit_text))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(text) = this.extract_selected_text(sel_state)
-                                            && let Some(document) = this.pdf.clone()
-                                        {
-                                            cx.emit(PdfEvent::EditSelection {
-                                                document,
-                                                page: i,
-                                                rects: selection.clone(),
-                                                text,
-                                                anchor: window.mouse_position(),
-                                            });
-                                        }
-                                        this.text_sel = None;
-                                        this.palette_open = false;
-                                        cx.notify();
-                                    })),
-                            );
                             pill = pill.child(
                                 pill_btn(
                                     SharedString::from(format!("pdf-sel-translate-{i}")),
@@ -874,6 +855,7 @@ impl Render for PdfView {
             } else {
                 slot
             };
+            let slot = slot.children(self.edit_overlay(i, page_width, disp_h, cx));
             let slot = if let Some(position) = slide_position {
                 let height = f32::from(self.scroll.bounds().size.height) - 2. * PAGE_PAD_Y;
                 slot.absolute()
@@ -1094,6 +1076,10 @@ impl Render for PdfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseDownEvent, window, cx| {
+                    if this.text_edit.is_some() {
+                        window.focus(&this.focus, cx);
+                        return;
+                    }
                     if this.page_input.is_some() {
                         this.page_input = None;
                         cx.notify();
@@ -1162,6 +1148,11 @@ impl Render for PdfView {
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
+                if key == "escape" && this.text_edit.is_some() && this.page_input.is_none() {
+                    this.cancel_text_edit(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 // Page-number entry mode swallows keys until Enter/Esc.
                 if this.page_input.is_some() {
                     match key {

@@ -1,22 +1,24 @@
-//! Match a viewer selection to one editable paragraph in the exact displayed revision.
-use crate::{Document, NormRect, PageText};
+//! Editable blocks in the exact revision displayed by the viewer.
+use crate::{Document, NormRect};
 use pdfcraft_cos::{Document as Cos, SaveOptions, write_incremental};
 use std::sync::Arc;
 
 pub struct Paragraph {
     pub original: Arc<Vec<u8>>,
     pub text: String,
+    pub rect: NormRect,
     page: usize,
     index: usize,
 }
 
-impl Paragraph {
-    pub fn locate(
-        pdf: &Document,
-        page: usize,
-        rects: &[NormRect],
-        selected: &str,
-    ) -> Result<Self, String> {
+pub struct EditDocument {
+    original: Arc<Vec<u8>>,
+    doc: Cos,
+    pages: Vec<pdfcraft_model::Page>,
+}
+
+impl EditDocument {
+    pub fn open(pdf: &Document) -> Result<Self, String> {
         let original = Arc::new(pdf.data().as_ref().to_vec());
         let doc = Cos::open(original.clone()).map_err(|e| e.to_string())?;
         if doc.security().is_some() {
@@ -35,36 +37,52 @@ impl Paragraph {
             return Err("此 PDF 包含数字签名，无法直接修改正文".into());
         }
         let pages = pdfcraft_model::pages(&doc);
-        let p = pages.get(page).ok_or("无法定位 PDF 页面")?;
-        let (w, h) = p.display_size(&doc);
-        let [a, b, c, d, e, f] = p.view_matrix(&doc);
-        let key = PageText::search_key(selected);
-        let blocks = pdfcraft_edit::text_blocks(&doc, page).map_err(|e| e.to_string())?;
-        let mut matches = blocks.into_iter().enumerate().filter(|(_, block)| {
-            let [left, bottom, right, top] = block.rect;
-            !block.invisible
-                && rects.iter().all(|r| {
-                    let x = f64::from(r.x + r.w * 0.5) * w;
-                    let y = (1.0 - f64::from(r.y + r.h * 0.5)) * h;
-                    (left - 1.0..=right + 1.0).contains(&(a * x + c * y + e))
-                        && (bottom - 1.0..=top + 1.0).contains(&(b * x + d * y + f))
-                })
-                && PageText::search_key(&block.editor_text).contains(&key)
-        });
-        let (index, block) = matches
-            .next()
-            .ok_or("无法定位可编辑正文，请只选中同一段内的文字")?;
-        if matches.next().is_some() {
-            return Err("选区有重叠文字，无法确定要修改的段落".into());
+        if pages.len() != pdf.pages().len() {
+            return Err("无法定位 PDF 页面".into());
         }
         Ok(Self {
             original,
-            page,
-            index,
-            text: block.editor_text,
+            doc,
+            pages,
         })
     }
 
+    pub fn blocks(&self, page: usize) -> Result<Vec<Arc<Paragraph>>, String> {
+        let p = &self.pages[page];
+        let (w, h) = p.display_size(&self.doc);
+        let to_view = kurbo::Affine::new(p.view_matrix(&self.doc)).inverse();
+        let blocks = pdfcraft_edit::text_blocks(&self.doc, page).map_err(|e| e.to_string())?;
+        Ok(blocks
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                if block.invisible || block.editor_text.trim().is_empty() {
+                    return None;
+                }
+                let [x0, y0, x1, y1] = block.rect;
+                let r = to_view
+                    .transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1))
+                    .intersect(kurbo::Rect::new(0., 0., w, h));
+                (r.width() > 0. && r.height() > 0.).then(|| {
+                    Arc::new(Paragraph {
+                        original: self.original.clone(),
+                        page,
+                        index,
+                        text: block.editor_text,
+                        rect: NormRect {
+                            x: (r.x0 / w) as f32,
+                            y: (1. - r.y1 / h) as f32,
+                            w: (r.width() / w) as f32,
+                            h: (r.height() / h) as f32,
+                        },
+                    })
+                })
+            })
+            .collect())
+    }
+}
+
+impl Paragraph {
     pub fn rewrite(&self, text: &str) -> Result<Vec<u8>, String> {
         let mut doc = Cos::open(self.original.clone()).map_err(|e| e.to_string())?;
         pdfcraft_edit::replace_block(&mut doc, self.page, self.index, text)

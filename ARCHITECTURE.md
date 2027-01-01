@@ -128,7 +128,7 @@ flowchart LR
 
 ### 修改渲染或导出
 
-PDF 正文修改由 [folio-pdf/edit.rs](crates/folio-pdf/src/edit.rs) 将阅读器选区映射到 PdfCraft 段落，使用同一份原始字节重写内容流。[PdfPane](src/pdf/pane/text_edit.rs) 管理修改浮层，通过 `files::replace_pdf` 校验磁盘版本并写入，Workspace 刷新同路径视图与索引。PdfCraft 和它依赖的 hayro-syntax 0.7 修订版固定在同一 Weave Office 提交，阅读器继续使用 Hayro 0.8。中文回退字体由 `.cargo/config.toml` 指向 `resources/fonts/manifest.txt`。
+PDF 正文修改由 [folio-pdf/edit.rs](crates/folio-pdf/src/edit.rs) 解析 PdfCraft 段落，使用同一份原始字节重写内容流。[查看器](crates/folio-pdf-viewer/src/text_edit.rs) 在编辑模式下按可见页加载文字块并管理原位输入。[PdfPane](src/pdf/pane.rs) 通过 `files::replace_pdf` 校验磁盘版本并写入，Workspace 刷新同路径视图与索引。PdfCraft 和它依赖的 hayro-syntax 0.7 修订版固定在同一 Weave Office 提交，阅读器继续使用 Hayro 0.8。中文回退字体由 `.cargo/config.toml` 指向 `resources/fonts/manifest.txt`，缺字时仅写入所用字形。
 
 - **Markdown** 从同一文档布局生成编辑视图与导出绘制操作。影响布局、字体或 Markdown 节点的改动要检查屏幕和 PDF 两条路径。更新公式或 Callout 扩展时，也检查 AI 文本和批注定位的消费者。在 [markdown/pdf.rs](src/markdown/pdf.rs) 修改分页、字形嵌入或绘制操作转换。
 - **原生知识画布** 由 [folio-canvas/export.rs](crates/folio-canvas/src/export.rs) 从画布模型生成 SVG，再按目标格式输出 SVG、PNG 或 PDF。画布图片资源预览和整图 PNG 导出分别向 folio-svg 传入 2048 和 4096 的尺寸上限。改动节点可见性或连线几何时，同时检查屏幕绘制、命中检测和导出。
