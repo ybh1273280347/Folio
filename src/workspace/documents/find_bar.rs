@@ -270,7 +270,7 @@ impl CodeEditorFindBar {
 }
 
 impl Render for CodeEditorFindBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return Empty.into_any_element();
         }
@@ -370,17 +370,17 @@ impl Render for CodeEditorFindBar {
         .replace(replace)
         .animate_enter(("code-search-bar-enter", entity_key));
 
-        div()
-            .absolute()
-            .top_2p5()
-            .right(px(16.))
+        let markers = self.editor.upgrade().map(|editor| {
+            crate::ui::find_markers::source(&editor, |_| {}, window, cx)
+        });
+        div().absolute().inset_0().children(markers)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.modifiers.alt && ev.keystroke.key.eq_ignore_ascii_case("r") {
                     this.toggle_regex(cx);
                     cx.stop_propagation();
                 }
             }))
-            .child(bar)
+            .child(crate::ui::floating_find_bar(bar))
             .into_any_element()
     }
 }

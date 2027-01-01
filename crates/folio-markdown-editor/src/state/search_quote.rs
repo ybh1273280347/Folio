@@ -654,6 +654,35 @@ impl BlockEditorState {
         (list, cached.compiled_regex.clone(), cached.invalid_regex)
     }
 
+    /// Match order is the same as search_occurrence_with_options. Use the
+    /// measured/estimated layout even for blocks outside the mounted viewport.
+    pub fn search_markers(
+        &self,
+        query: &str,
+        options: SearchOptions,
+    ) -> Vec<(f32, BlockPosition, usize)> {
+        let (matches, _, _) = self.collect_search_matches(query, options);
+        let cull = self.cull.borrow();
+        let index = &cull.index;
+        let total = f32::from(index.prefix(index.len())).max(1.);
+        let count = matches.len();
+        matches.into_iter().enumerate().map(|(i, (block, start, end))| {
+            let unit = self.model.doc.path(block).iter().find_map(|id| index.unit_index(*id));
+            let fraction = if let Some(unit) = unit {
+                let text = self.model.doc.leaf_text(block).unwrap();
+                let within = (start + end) as f32 / (2. * text.len() as f32);
+                (f32::from(index.prefix(unit)) + within * f32::from(index.height(unit))) / total
+            } else {
+                (i as f32 + 0.5) / count as f32
+            };
+            (fraction, BlockPosition::new(block, start), end)
+        }).collect()
+    }
+
+    pub fn search_leaf_text(&self, block: BlockId) -> &str {
+        self.model.doc.leaf_text(block).unwrap()
+    }
+
     pub fn search_occurrence(
         &mut self,
         query: &str,

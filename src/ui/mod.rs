@@ -7,6 +7,7 @@ mod assets;
 mod confirmation;
 mod controls;
 mod editor_brackets;
+pub(crate) mod find_markers;
 mod input;
 pub(crate) mod loading;
 mod menu;

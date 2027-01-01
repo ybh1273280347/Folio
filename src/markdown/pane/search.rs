@@ -381,7 +381,7 @@ impl MarkdownPane {
 impl super::MarkdownPane {
     pub(super) fn render_search_bar(
         &self,
-        _window: &mut gpui_kit::Window,
+        window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> gpui_kit::AnyElement {
         use super::*;
@@ -466,7 +466,31 @@ impl super::MarkdownPane {
         .replace(replace)
         .animate_enter(("md-search-bar-enter", entity_key));
 
-        floating_find_bar(bar)
+        let pane = cx.weak_entity();
+        let markers = if self.source {
+            let editor = &self.source_state.as_ref().unwrap().editor;
+            crate::ui::find_markers::source(editor, move |cx| {
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.sync_source_search_metrics(cx);
+                    cx.notify();
+                });
+            }, window, cx)
+        } else if self.search.has_matches() {
+            crate::ui::find_markers::visual(
+                &self.visual_editor, &query, self.search.options(), self.search.occurrence() as usize,
+                self.scroll.max_offset().y + self.scroll.bounds().size.height,
+                move |index, cx| {
+                    let _ = pane.update(cx, |pane, cx| {
+                        let query = pane.search_input.read(cx).value().to_string();
+                        pane.run_search(&query, index as isize, cx);
+                        cx.notify();
+                    });
+                }, window, cx,
+            )
+        } else {
+            Empty.into_any_element()
+        };
+        div().absolute().inset_0().child(markers).child(floating_find_bar(bar)).into_any_element()
     }
 }
 

@@ -845,15 +845,15 @@ impl Render for MarkdownPane {
                     .children(tweet_create_popover)
                     .children(footnote_edit_popover)
                     .children(translate_popover)
-                    .when(self.is_search_open(), |area| {
-                        area.child(self.render_search_bar(window, cx))
-                    })
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .child(crate::ui::scrollbar_vertical(&self.scroll)),
-                    ),
+                    )
+                    .when(self.is_search_open(), |area| {
+                        area.child(self.render_search_bar(window, cx))
+                    }),
             );
 
             // Observe outer pane width (for wide auto-open / narrow overlay switching)
