@@ -19,7 +19,9 @@ pub fn face_key(name: &str) -> String {
 /// Full, approved faces of the source family. This never silently selects another family.
 pub fn matching_faces(name: &str) -> Vec<&'static crate::CraftFont> {
     let key = face_key(name);
-    crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect()
+    // The editor embeds a matching face in full. Leave the bundled Chinese
+    // face to type3_faces, which writes only missing outlines and ToUnicode.
+    crate::CRAFT_FONTS.iter().filter(|f| !f.covers("Hans") && (face_key(f.family) == key || face_key(&f.name()) == key)).collect()
 }
 
 /// Whether a complete font program can show every non-newline character.
