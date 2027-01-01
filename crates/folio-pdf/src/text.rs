@@ -73,6 +73,7 @@ pub struct DragCaret {
 /// and every compact vector path (stretched math brackets, radicals, fraction bars)
 /// in one non-rasterizing interpret pass.
 struct Collector<'b> {
+    origins: Option<Vec<(char, NormPoint)>>,
     search_only: bool,
     bounds: &'b mut HashMap<u128, Rect>,
     runs: Vec<RawRun>,
@@ -152,6 +153,14 @@ impl Collector<'_> {
             Some(BfString::String(s)) => s,
             None => return,
         };
+        if let Some(origins) = &mut self.origins {
+            let p = m.translation();
+            origins.extend(text.chars().map(|c| (c, NormPoint {
+                x: p.x as f32 / self.page_w,
+                y: p.y as f32 / self.page_h,
+            })));
+            return;
+        }
         if text.chars().all(char::is_whitespace) {
             self.pending_space = true;
             self.has_explicit_spaces = true;
@@ -235,6 +244,21 @@ impl<'a> TextExtractor<'a> {
     }
 
     fn collect(&mut self, index: usize, search_only: bool) -> Option<PageText> {
+        let collector = self.interpret(index, search_only, None)?;
+        Some(PageText::from_raw(
+            collector.runs,
+            collector.vector_ink,
+            collector.has_explicit_spaces,
+            (collector.page_w, collector.page_h),
+            search_only,
+        ))
+    }
+
+    pub(crate) fn glyph_origins(&mut self, index: usize) -> Vec<(char, NormPoint)> {
+        self.interpret(index, true, Some(Vec::new())).unwrap().origins.unwrap()
+    }
+
+    fn interpret(&mut self, index: usize, search_only: bool, origins: Option<Vec<(char, NormPoint)>>) -> Option<Collector<'_>> {
         let page = self.doc.pages().get(index)?;
         let (page_w, page_h) = page.render_dimensions();
         let initial = page.initial_transform(true).to_kurbo();
@@ -246,6 +270,7 @@ impl<'a> TextExtractor<'a> {
             InterpreterSettings::default(),
         );
         let mut collector = Collector {
+            origins,
             bounds: &mut self.bounds,
             search_only,
             runs: Vec::new(),
@@ -256,13 +281,7 @@ impl<'a> TextExtractor<'a> {
             page_h,
         };
         interpret_page(page, &mut ctx, &mut collector);
-        Some(PageText::from_raw(
-            collector.runs,
-            collector.vector_ink,
-            collector.has_explicit_spaces,
-            (page_w, page_h),
-            search_only,
-        ))
+        Some(collector)
     }
 }
 

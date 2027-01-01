@@ -902,6 +902,7 @@ impl PdfView {
         let n = prepared.dims.len();
         let initial_load = self.document_generation == 0;
         if self.text_edit.is_some() {
+            self.discard_draft();
             self.text_edit = Some(Default::default());
         }
         self.document_generation = self.document_generation.wrapping_add(1);
@@ -1048,6 +1049,7 @@ impl PdfView {
     }
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard_draft();
         self.text_edit = None;
         self.document_generation = self.document_generation.wrapping_add(1);
         self.search_task = None;

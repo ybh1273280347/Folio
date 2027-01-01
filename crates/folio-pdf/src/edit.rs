@@ -1,5 +1,5 @@
 //! Editable blocks in the exact revision displayed by the viewer.
-use crate::{Document, NormRect};
+use crate::{Document, NormPoint, NormRect, TextExtractor};
 use pdfcraft_cos::{Document as Cos, SaveOptions, write_incremental};
 use std::sync::Arc;
 
@@ -7,18 +7,20 @@ pub struct Paragraph {
     pub original: Arc<Vec<u8>>,
     pub text: String,
     pub rect: NormRect,
+    pub carets: Vec<(usize, NormRect)>,
     page: usize,
     index: usize,
 }
 
 pub struct EditDocument {
+    pdf: Arc<Document>,
     original: Arc<Vec<u8>>,
     doc: Cos,
     pages: Vec<pdfcraft_model::Page>,
 }
 
 impl EditDocument {
-    pub fn open(pdf: &Document) -> Result<Self, String> {
+    pub fn open(pdf: &Arc<Document>) -> Result<Self, String> {
         let original = Arc::new(pdf.data().as_ref().to_vec());
         let doc = Cos::open(original.clone()).map_err(|e| e.to_string())?;
         if doc.security().is_some() {
@@ -41,6 +43,7 @@ impl EditDocument {
             return Err("无法定位 PDF 页面".into());
         }
         Ok(Self {
+            pdf: pdf.clone(),
             original,
             doc,
             pages,
@@ -52,6 +55,9 @@ impl EditDocument {
         let (w, h) = p.display_size(&self.doc);
         let to_view = kurbo::Affine::new(p.view_matrix(&self.doc)).inverse();
         let blocks = pdfcraft_edit::text_blocks(&self.doc, page).map_err(|e| e.to_string())?;
+        let lines = pdfcraft_edit::text_lines(&self.doc, page).map_err(|e| e.to_string())?;
+        let mut glyphs = TextExtractor::new(&self.pdf).glyph_origins(page);
+        glyphs.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
         Ok(blocks
             .into_iter()
             .enumerate()
@@ -64,7 +70,68 @@ impl EditDocument {
                     .transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1))
                     .intersect(kurbo::Rect::new(0., 0., w, h));
                 (r.width() > 0. && r.height() > 0.).then(|| {
+                    let mut carets = Vec::new();
+                    for (span, id) in &block.spans {
+                        let line = &lines[*id];
+                        let [x0, y0, x1, y1] = line.rect;
+                        let bounds = to_view.transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1));
+                        let left = (bounds.x0 / w) as f32;
+                        let right = (bounds.x1 / w) as f32;
+                        let top = (1. - bounds.y1 / h) as f32;
+                        let bottom = (1. - bounds.y0 / h) as f32;
+                        let start = glyphs.partition_point(|(_, p)| p.y < top);
+                        let mut row: Vec<_> = glyphs[start..]
+                            .iter()
+                            .take_while(|(_, p)| p.y <= bottom)
+                            .filter(|(_, p)| p.x >= left - 0.0001 && p.x < right)
+                            .collect();
+                        row.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+                        // PdfCraft offsets index the editable UTF-8 string. Hayro gives
+                        // glyph origins, including explicit spaces. Interpolate only
+                        // gaps without a matching glyph (TJ spacing and ligatures).
+                        let mut stops = Vec::new();
+                        let mut next = 0;
+                        for (byte, ch) in line.text.char_indices() {
+                            let x =
+                                row[next..]
+                                    .iter()
+                                    .take(4)
+                                    .position(|(c, _)| *c == ch)
+                                    .map(|i| {
+                                        next += i + 1;
+                                        row[next - 1].1.x
+                                    });
+                            stops.push((span.start + byte, x));
+                        }
+                        stops.push((span.end, Some(right)));
+                        let mut i = 0;
+                        while i < stops.len() {
+                            let x = stops[i].1.unwrap_or(left);
+                            let mut j = i + 1;
+                            while j < stops.len() && stops[j].1.is_none() {
+                                j += 1;
+                            }
+                            let end = stops.get(j).and_then(|s| s.1).unwrap_or(x);
+                            let step = (end - x) / (j - i) as f32;
+                            for (k, (byte, _)) in stops[i..j].iter().enumerate() {
+                                if carets.last().is_some_and(|(offset, _)| offset == byte) {
+                                    carets.pop();
+                                }
+                                carets.push((
+                                    *byte,
+                                    NormRect {
+                                        x: x + k as f32 * step,
+                                        y: top,
+                                        w: step,
+                                        h: bottom - top,
+                                    },
+                                ));
+                            }
+                            i = j;
+                        }
+                    }
                     Arc::new(Paragraph {
+                        carets,
                         original: self.original.clone(),
                         page,
                         index,
@@ -83,6 +150,25 @@ impl EditDocument {
 }
 
 impl Paragraph {
+    pub fn hit(&self, point: NormPoint) -> usize {
+        self.carets
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                let distance = |r: &NormRect| {
+                    let dy = (point.y - r.center_y()).abs();
+                    (point.x - r.x).abs() + 4. * dy
+                };
+                distance(a).total_cmp(&distance(b))
+            })
+            .unwrap()
+            .0
+    }
+
+    pub fn caret(&self, byte: usize) -> NormRect {
+        let i = self.carets.partition_point(|(offset, _)| *offset <= byte);
+        self.carets[i.saturating_sub(1)].1
+    }
+
     pub fn rewrite(&self, text: &str) -> Result<Vec<u8>, String> {
         let mut doc = Cos::open(self.original.clone()).map_err(|e| e.to_string())?;
         pdfcraft_edit::replace_block(&mut doc, self.page, self.index, text)
