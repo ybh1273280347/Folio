@@ -429,6 +429,9 @@ impl PdfView {
                             this.cancel_text_edit(window, cx);
                         } else if ev.keystroke.modifiers.control && ev.keystroke.key == "enter" {
                             this.save_block(window, cx);
+                        } else {
+                            // Windows translates unhandled key downs into WM_CHAR.
+                            return;
                         }
                         cx.stop_propagation();
                     }))

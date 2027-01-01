@@ -1147,6 +1147,9 @@ impl Render for PdfView {
                 }),
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.text_edit.is_some() && !this.focus.is_focused(window) {
+                    return;
+                }
                 let key = ev.keystroke.key.as_str();
                 if key == "escape" && this.text_edit.is_some() && this.page_input.is_none() {
                     this.cancel_text_edit(window, cx);
