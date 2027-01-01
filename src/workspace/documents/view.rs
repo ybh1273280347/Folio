@@ -1363,6 +1363,23 @@ impl Workspace {
 
         if !special_open && !self.documents.active.is_empty() {
             let local_open = self.right_panel.is_showing(RightPanelView::Graph);
+            if files::is_tex(Path::new(&self.documents.active)) && !self.build.is_busy() {
+                let tip = crate::i18n::workspace::TEX_DIFF_FILE.get();
+                bar = bar.child(with_folio_tooltip(
+                    "tex-diff-tip",
+                    "tab-bar",
+                    tip,
+                    Button::new("tex-diff")
+                        .ghost()
+                        .compact()
+                        .w(px(26.))
+                        .h(px(24.))
+                        .rounded(RADIUS.chip)
+                        .icon(crate::ui::icon(IconName::FileDiff).size(px(14.)))
+                        .accessibility_label(tip)
+                        .on_click(cx.listener(|app, _, window, cx| app.pick_tex_revision(window, cx))),
+                ));
+            }
             if self.documents.open.contains_key(&self.documents.active)
                 && matches!(files::FileKind::for_open_path(Path::new(&self.documents.active)), files::FileKind::Markdown | files::FileKind::Text)
             {

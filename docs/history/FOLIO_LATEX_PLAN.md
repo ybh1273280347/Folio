@@ -59,7 +59,9 @@ flowchart LR
 | 1B.6 | Phase 1B 验证、测试版构建与体验验收 | 已完成 | 验收包：`runtime/folio-latex-phase1b-acceptance/`（提交 `9cca3307`） |
 | 1B.7 | Phase 1A + 1B 体验打磨：标题栏状态移入 Tooltip、日志抽屉 36px 顶栏对齐 + 单复制图标 + 滑块指示器、SyncTeX 纯图标 + 多行/选区高亮修复、左侧导航抽屉对齐 PDF 动效与可折叠树、公式悬浮预览（Folio popover 规范）+ 双击进入 Markdown 同款编辑 Modal、补全 0ms 同步 + `Ctrl+Space` + 去斜体 + 全量中文化 | 已完成 | 验收包：`runtime/folio-latex-phase1b-r2-acceptance/` |
 
-### Phase 2：CS 学术效率倍增器（**暂缓不做**）
+### Phase 2：CS 学术效率倍增器（已重启 2.5）
+
+> **2027-01-01 更新**：论文返修需要直接比较两版稿件，恢复 2.5 的旧主文件与本地历史对比。其余增强项继续暂缓。
 
 > **决策说明（2026-12-26）**：Phase 2 全部增强能力（CSV→`booktabs` 表格、Draw.io 拖入插图、纯 Rust 引用核验 `citation_audit`、arXiv 体检打包、`latexdiff` 版本对比、Windows TeX Doctor / `texcount` / `latexindent`）**当前统一暂缓、不予实施**。
 >
@@ -71,7 +73,7 @@ flowchart LR
 | 2.2 | 离线 Draw.io → LaTeX 一键插图（拖入 `.drawio` 导出伴生 PDF + 插 `figure`）与剪贴板图片落盘插图 | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
-| 2.5 | `latexdiff` 版本对比 PDF（对比 Git 提交/历史版本输出红蓝修订 PDF） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.5 | `latexdiff` 版本对比 PDF | 已接入旧主文件和 Folio 历史 | 旧版 → 当前稿，红删蓝增。Git 提交选择继续暂缓 |
 | 2.6 | Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.7 | Phase 1A + 1B 专人验收与合入 `main` | 待验收 | 验收标准见 [LaTeX 验收手册](../development/acceptance/FOLIO_LATEX_ACCEPTANCE_SPEC.md) |
 

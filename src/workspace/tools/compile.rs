@@ -92,7 +92,7 @@ impl Workspace {
                 targets,
                 worker_cancelled,
                 |item_project, item_build_root, cancel| {
-                    compiler::compile_tex(item_project, item_build_root, cancel, |_| {})
+                    compiler::compile_tex(item_project, item_build_root, cancel, |_| {}, None)
                 },
             )
         });

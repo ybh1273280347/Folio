@@ -243,7 +243,7 @@ impl Build {
                 self.duration = self.duration.max(result.elapsed);
                 self.logs = result.log;
                 self.diagnostics = result.diagnostics;
-                if result.synctex.is_some() {
+                if result.preview.is_some() {
                     self.synctex = result.synctex;
                 }
                 if result.pages_written.is_some() {
@@ -494,7 +494,11 @@ impl Workspace {
                         .gap(SPACING.inline_tight)
                         .border_b_1()
                         .border_color(gpui_kit::rgb(palette.divider))
-                        .child(preview_tab(crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()))
+                        .child(preview_tab(if path.to_string_lossy().ends_with("-diff.pdf") {
+                            crate::i18n::workspace::TEX_DIFF_PREVIEW.get()
+                        } else {
+                            crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()
+                        }))
                         .child(div().flex_1())
                         .when(self.build.synctex().is_some(), |bar| {
                             bar.child(with_folio_tooltip(
@@ -817,7 +821,7 @@ impl Workspace {
             }
         }
         if let Some(target) = self.build.take_ready_target() {
-            self.start_build(target, cx);
+            self.start_build(target, None, cx);
         }
         false
     }
@@ -938,10 +942,36 @@ impl Workspace {
             self.report(crate::i18n::workspace::ERR_SELECT_MAIN_TEX.get(), cx);
             return;
         };
-        self.start_build(target, cx);
+        self.start_build(target, None, cx);
     }
 
-    fn start_build(&mut self, target: String, cx: &mut Context<Self>) {
+    pub(super) fn pick_tex_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.compile_target().filter(|t| files::is_tex(Path::new(t))) else {
+            self.report(crate::i18n::workspace::ERR_SELECT_MAIN_TEX.get(), cx);
+            return;
+        };
+        let current = self.document_path(&target);
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(window)
+            .set_title(crate::i18n::workspace::TEX_DIFF_PICK.get())
+            .add_filter("LaTeX", &["tex"]);
+        self.dialogs.set_native_open(true);
+        cx.spawn_in(window, async move |this, cx| {
+            let file = dialog.pick_file().await;
+            let _ = this.update_in(cx, |app, _, cx| {
+                app.dialogs.set_native_open(false);
+                if let Some(file) = file {
+                    if file.path() == current {
+                        app.report(crate::i18n::workspace::TEX_DIFF_SAME.get(), cx);
+                    } else if !app.build.is_busy() && app.document_path(&target) == current {
+                        app.start_build(target, Some(compiler::Revision::File(file.path().to_owned())), cx);
+                    }
+                }
+            });
+        }).detach();
+    }
+
+    pub(super) fn start_build(&mut self, target: String, revision: Option<compiler::Revision>, cx: &mut Context<Self>) {
         let mut project = self.projects.directory().cloned().unwrap_or_else(|| {
             let source = PathBuf::from(&target);
             let root = source.parent().expect("standalone document has a parent");
@@ -1042,7 +1072,7 @@ impl Workspace {
                 let on_log = move |line: &str| {
                     let _ = log_sender.send(BuildEvent::Log(line.to_owned()));
                 };
-                let result = compiler::compile_tex(&project, &build_root, cancelled, on_log);
+                let result = compiler::compile_tex(&project, &build_root, cancelled, on_log, revision);
                 let _ = sender.send(BuildEvent::Finished(result));
             });
         }

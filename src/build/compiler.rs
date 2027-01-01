@@ -22,11 +22,17 @@ pub fn clean_tex_work_dir(build_root: &Path, project_id: &str) -> io::Result<()>
     core_build::clean_work_dir(&work_dir_for(build_root, project_id))
 }
 
+pub(crate) enum Revision {
+    File(PathBuf),
+    History { path: String, text: String, sources: Vec<String> },
+}
+
 pub fn compile_tex(
     project: &Project,
     build_root: &Path,
     cancelled: Arc<AtomicBool>,
     on_log: impl FnMut(&str),
+    revision: Option<Revision>,
 ) -> io::Result<BuildResult> {
     if project.main_file.is_empty() || !files::is_tex(Path::new(&project.main_file)) {
         return Err(io::Error::new(
@@ -53,7 +59,7 @@ pub fn compile_tex(
             .unwrap_or_else(|| project.effective_engine(&rel_main))
     };
 
-    let request = BuildRequest {
+    let mut request = BuildRequest {
         project_root: root.clone(),
         main_file: rel_main.clone(),
         engine: engine.to_latex_core(),
@@ -64,14 +70,48 @@ pub fn compile_tex(
         synctex: true,
     };
 
-    let outcome = core_build::compile(&request, cancelled, on_log)?;
+    let is_diff = revision.is_some();
+    let outcome = if let Some(revision) = revision {
+        let scratch = tempfile::tempdir()?;
+        let (old, flatten) = match revision {
+            Revision::File(path) => (path, true),
+            Revision::History { path, text, sources } => {
+                let baseline = scratch.path().join("old");
+                files::project_path(&root, &path)?;
+                let selected = baseline.join(&path);
+                fs::create_dir_all(selected.parent().unwrap())?;
+                fs::write(&selected, text)?;
+                let main = baseline.join(&rel_main);
+                // File history changes only one document. For a chapter, give
+                // latexdiff a matching tree with just that chapter substituted.
+                if selected != main {
+                    for file in sources {
+                        let dest = baseline.join(&file);
+                        if dest != selected {
+                            fs::create_dir_all(dest.parent().unwrap())?;
+                            fs::copy(files::project_path(&root, &file)?, dest)?;
+                        }
+                    }
+                }
+                (main.clone(), selected != main)
+            }
+        };
+        request.work_dir = scratch.path().join("work");
+        request.preview_pdf = build_root.join(&project.id).join(format!(
+            "{}-diff.pdf", source.file_stem().unwrap().to_string_lossy()
+        ));
+        request.output_pdf = None;
+        core_build::compile_diff(request, &old, flatten, cancelled, on_log)?
+    } else {
+        core_build::compile(&request, cancelled, on_log)?
+    };
     let status = match outcome.status {
         CoreBuildStatus::Success => BuildStatus::Success,
         CoreBuildStatus::Cancelled => BuildStatus::Cancelled,
         CoreBuildStatus::Failed | CoreBuildStatus::Stalled => BuildStatus::Failed,
     };
 
-    if status == BuildStatus::Success {
+    if !is_diff && status == BuildStatus::Success {
         if let Ok(bytes) = fs::read(&destination) {
             let _ = crate::export_provenance::record_derived_pdf(
                 &root,
@@ -144,7 +184,7 @@ mod tests {
         for engine in [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex] {
             project.engine = engine;
             let result =
-                compile_tex(&project, &build, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+                compile_tex(&project, &build, Arc::new(AtomicBool::new(false)), |_| {}, None).unwrap();
             assert_eq!(
                 result.status,
                 BuildStatus::Success,
@@ -165,7 +205,7 @@ mod tests {
         )
         .unwrap();
         let failed =
-            compile_tex(&project, &build, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+            compile_tex(&project, &build, Arc::new(AtomicBool::new(false)), |_| {}, None).unwrap();
         assert_eq!(failed.status, BuildStatus::Failed);
         assert!(!failed.diagnostics.is_empty());
         assert_eq!(

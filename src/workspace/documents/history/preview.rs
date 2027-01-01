@@ -239,6 +239,47 @@ impl Drawer {
                 )
             })
             .child(div().flex_1())
+            .when(!v.is_current && files::is_tex(std::path::Path::new(&self.path)), |row| {
+                let tip = crate::i18n::workspace::TEX_DIFF_HISTORY.get();
+                let text = p.selected_text.clone();
+                let file = self.path.clone();
+                row.child(with_folio_tooltip(
+                    "history-tex-diff-tip",
+                    "history-bar",
+                    tip,
+                    Button::new("history-tex-diff")
+                        .ghost()
+                        .compact()
+                        .w(px(26.))
+                        .h(px(24.))
+                        .rounded(RADIUS.chip)
+                        .icon(ui::icon(IconName::FileDiff).size(px(14.)))
+                        .accessibility_label(tip)
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if app.build.is_busy() {
+                                return;
+                            }
+                            let Some(target) = app.compile_target().filter(|t| files::is_tex(std::path::Path::new(t))) else {
+                                app.report(crate::i18n::workspace::ERR_SELECT_MAIN_TEX.get(), cx);
+                                return;
+                            };
+                            let path = if app.projects.directory().is_some() {
+                                file.clone()
+                            } else {
+                                std::path::Path::new(&file).file_name().unwrap().to_string_lossy().into_owned()
+                            };
+                            let sources = app.tree.files().iter()
+                                .filter(|f| files::is_tex(std::path::Path::new(&f.path)))
+                                .map(|f| f.path.clone())
+                                .collect();
+                            let revision = crate::build::compiler::Revision::History {
+                                path, text: text.to_string(), sources,
+                            };
+                            app.close_history(window, cx);
+                            app.start_build(target, Some(revision), cx);
+                        })),
+                ))
+            })
             .child(with_folio_tooltip(
                 "history-copy-tip",
                 "history-bar",

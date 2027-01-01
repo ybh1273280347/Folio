@@ -17,6 +17,61 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Generate the marked-up source in a private build directory. Each version's
+/// includes are resolved by latexdiff relative to its own main file.
+pub fn compile_diff(
+    mut request: BuildRequest,
+    old: &Path,
+    flatten: bool,
+    cancelled: Arc<AtomicBool>,
+    mut on_log: impl FnMut(&str),
+) -> io::Result<BuildOutcome> {
+    let new = request.project_root.join(&request.main_file);
+    if old.canonicalize()? == new.canonicalize()? {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "latexdiff: identical input paths"));
+    }
+    fs::create_dir_all(&request.work_dir)?;
+    let source = request.work_dir.join("revision.tex");
+    let errors = request.work_dir.join("latexdiff.stderr");
+    let started = Instant::now();
+    let mut log = format!("latexdiff: {} → {}\n", old.display(), new.display());
+    on_log(&log);
+    let mut child = tex_env::command("latexdiff")
+        .args(flatten.then_some("--flatten"))
+        .arg("--encoding=utf8")
+        .arg(old)
+        .arg(&new)
+        .current_dir(&request.project_root)
+        .stdout(fs::File::create(&source)?)
+        .stderr(fs::File::create(&errors)?)
+        .spawn()
+        .map_err(|err| io::Error::new(err.kind(), format!("latexdiff: {err}")))?;
+    let pid = child.id();
+    let status = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            terminate_process_tree(&mut child, pid);
+            return Ok(empty_outcome(&request, BuildStatus::Cancelled, started.elapsed()));
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(40));
+    };
+    let stderr = fs::read(&errors)?;
+    let message = String::from_utf8_lossy(&stderr);
+    if !status.success() {
+        return Err(io::Error::other(format!("latexdiff ({status}): {message}")));
+    }
+    on_log(&message);
+    log.push_str(&message);
+    request.main_file = source.to_string_lossy().into_owned();
+    request.synctex = false;
+    let mut result = compile(&request, cancelled, on_log)?;
+    result.log.insert_str(0, &log);
+    result.elapsed = started.elapsed();
+    Ok(result)
+}
+
 /// Locate `.synctex.gz` or `.synctex` produced for `stem` inside `work_dir` or beside `source`.
 pub fn find_synctex_map(work_dir: &Path, source_dir: &Path, stem: &str) -> Option<PathBuf> {
     for dir in [work_dir, source_dir] {
