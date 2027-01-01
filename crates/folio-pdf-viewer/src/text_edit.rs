@@ -368,7 +368,7 @@ impl PdfView {
         let mut layer = div()
             .absolute()
             .inset_0()
-            .occlude()
+            .block_mouse_except_scroll()
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) {
                     return;
@@ -533,7 +533,7 @@ impl PdfView {
                     .shadow(style.popover_shadow())
                     .bg(style.surface)
                     .text_color(style.header_fg)
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()

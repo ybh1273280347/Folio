@@ -1503,7 +1503,9 @@ impl Render for PdfView {
                                 // cursor without jumping; stop propagation so the viewer's
                                 // root mouse-down doesn't also start a highlight selection.
                                 if let Some(m) = this.scrollbar_metrics() {
-                                    window.focus(&this.focus, cx);
+                                    if !this.is_editing_text() {
+                                        window.focus(&this.focus, cx);
+                                    }
                                     this.scrollbar_drag =
                                         Some(f32::from(ev.position.y) - m.track_top - m.thumb_top);
                                 }
