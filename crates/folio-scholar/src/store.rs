@@ -1,28 +1,23 @@
-//! SQLite persistence layer (WAL + FTS5 word & trigram indexes), local search,
-//! query cache, and resumable streaming cold-start importer for arXiv OAI snapshots.
+//! SQLite persistence layer (WAL + FTS5 word & trigram indexes), local cache search,
+//! and SWR query cache.
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
-    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Deserialize;
 
 use crate::{
     identifiers::{PaperId, canonical_paper_key, normalize_arxiv_id, normalize_doi},
     model::{
-        AutocompleteItem, ImportProgress, LatexSourceStatus, MetricsSource, Paper, RecentQuery,
-        SearchFilter, SearchMode, SnapshotScope, SortBy, StoreStats,
+        AutocompleteItem, LatexSourceStatus, MetricsSource, Paper, RecentQuery, SearchFilter,
+        SearchMode, SortBy, StoreStats,
     },
     title_match::{
-        build_fts_relaxed_query, build_fts_token_query, build_fts_trigram_query,
-        collapse_whitespace, normalize_title, score_title_candidate, tokenize,
+        build_fts_relaxed_query, build_fts_token_query, build_fts_trigram_query, normalize_title,
+        score_title_candidate, tokenize,
     },
 };
 
@@ -69,24 +64,8 @@ impl ScholarStore {
             .conn
             .query_row("SELECT COUNT(*) FROM papers", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
-        let import_row: Option<(String, i64, i64)> = self
-            .conn
-            .query_row(
-                "SELECT source_path, imported_records, complete FROM import_state WHERE singleton = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let (snapshot_path, snapshot_imported, snapshot_complete) = match import_row {
-            Some((p, n, c)) => (Some(p), n.max(0) as u64, c != 0),
-            None => (None, 0, false),
-        };
         Ok(StoreStats {
             paper_count: paper_count.max(0) as u64,
-            snapshot_imported,
-            snapshot_complete,
-            snapshot_path,
         })
     }
 
@@ -578,7 +557,7 @@ impl ScholarStore {
             return Ok(());
         }
         let mode_str = match mode {
-            SearchMode::LocalArxiv => "local_arxiv",
+            SearchMode::Arxiv => "arxiv",
             SearchMode::SemanticScholar => "s2",
         };
         self.conn
@@ -608,7 +587,7 @@ impl ScholarStore {
                 let mode_str: String = row.get(1)?;
                 let mode = match mode_str.as_str() {
                     "s2" => SearchMode::SemanticScholar,
-                    _ => SearchMode::LocalArxiv,
+                    _ => SearchMode::Arxiv,
                 };
                 Ok(RecentQuery {
                     query: row.get(0)?,
@@ -618,188 +597,6 @@ impl ScholarStore {
             })
             .map_err(|e| e.to_string())?;
         collect_rows(rows)
-    }
-
-    /// Stream-import an arXiv OAI JSONL snapshot into SQLite with resumable byte-offset checkpointing.
-    ///
-    /// - Deduplicates repeated arXiv IDs by retaining the record with the newest `update_date`
-    ///   (later line wins on ties), matching `wisepen-scholar-service`.
-    /// - Can be cancelled via `cancel` at batch boundaries; already-committed batches remain searchable.
-    pub fn import_arxiv_snapshot(
-        &mut self,
-        source_path: impl AsRef<Path>,
-        scope: SnapshotScope,
-        batch_size: usize,
-        cancel: &AtomicBool,
-        mut on_progress: impl FnMut(&ImportProgress),
-    ) -> Result<ImportProgress, String> {
-        let source_path = source_path.as_ref();
-        let canonical = std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        let meta = std::fs::metadata(&canonical)
-            .map_err(|e| format!("failed to stat snapshot {}: {e}", canonical.display()))?;
-        let source_size = meta.len();
-        let source_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let source_str = canonical.to_string_lossy().to_string();
-        let scope_str = scope.as_str();
-
-        let existing: Option<(String, i64, i64, String, i64, i64, i64, i64)> = self
-            .conn
-            .query_row(
-                "SELECT source_path, source_size, source_mtime, scope, byte_offset, scanned_records, imported_records, complete \
-                 FROM import_state WHERE singleton = 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-
-        let (mut byte_offset, mut scanned_records, mut imported_records, mut complete) =
-            match existing {
-                Some((p, sz, mt, sc, off, scan, imp, done))
-                    if p == source_str
-                        && sz == source_size as i64
-                        && mt == source_mtime
-                        && sc == scope_str =>
-                {
-                    (
-                        off.max(0) as u64,
-                        scan.max(0) as u64,
-                        imp.max(0) as u64,
-                        done != 0,
-                    )
-                }
-                _ => {
-                    self.conn
-                        .execute(
-                            "INSERT OR REPLACE INTO import_state \
-                             (singleton, source_path, source_size, source_mtime, scope, byte_offset, scanned_records, imported_records, complete) \
-                             VALUES (1, ?1, ?2, ?3, ?4, 0, 0, 0, 0)",
-                            params![source_str, source_size as i64, source_mtime, scope_str],
-                        )
-                        .map_err(|e| e.to_string())?;
-                    (0, 0, 0, false)
-                }
-            };
-
-        let mut progress = ImportProgress {
-            bytes_read: byte_offset,
-            total_bytes: source_size,
-            scanned_records,
-            imported_records,
-            complete,
-        };
-        on_progress(&progress);
-        if complete {
-            return Ok(progress);
-        }
-
-        let file = File::open(&canonical)
-            .map_err(|e| format!("failed to open snapshot {}: {e}", canonical.display()))?;
-        let mut reader = BufReader::with_capacity(512 * 1024, file);
-        reader
-            .seek(SeekFrom::Start(byte_offset))
-            .map_err(|e| format!("failed to seek snapshot: {e}"))?;
-
-        let batch_cap = batch_size.clamp(500, 20_000);
-        let mut line = String::new();
-        let mut batch: Vec<Paper> = Vec::with_capacity(batch_cap);
-
-        while !complete {
-            if cancel.load(Ordering::Acquire) {
-                break;
-            }
-            batch.clear();
-            let mut batch_scanned = 0u64;
-
-            for _ in 0..batch_cap {
-                line.clear();
-                let n = reader
-                    .read_line(&mut line)
-                    .map_err(|e| format!("failed reading snapshot: {e}"))?;
-                if n == 0 {
-                    complete = true;
-                    break;
-                }
-                byte_offset += n as u64;
-                batch_scanned += 1;
-
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(raw) = serde_json::from_str::<ArxivSnapshotRow>(trimmed) else {
-                    continue;
-                };
-                if !scope.matches_categories(&raw.categories) {
-                    continue;
-                }
-                if let Some(paper) = snapshot_row_to_paper(raw) {
-                    batch.push(paper);
-                }
-            }
-
-            scanned_records += batch_scanned;
-            let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-            let mut batch_imported = 0u64;
-            if !batch.is_empty() {
-                // Deduplicate within the batch by arxiv_id, keeping latest updated_date (later line wins on tie).
-                let mut dedup: HashMap<String, Paper> = HashMap::with_capacity(batch.len());
-                for paper in batch.drain(..) {
-                    match dedup.get(&paper.paper_key) {
-                        Some(prev)
-                            if prev.updated_date.as_deref().unwrap_or("")
-                                > paper.updated_date.as_deref().unwrap_or("") => {}
-                        _ => {
-                            dedup.insert(paper.paper_key.clone(), paper);
-                        }
-                    }
-                }
-                for paper in dedup.into_values() {
-                    if upsert_snapshot_paper_in_tx(&tx, &paper)? {
-                        batch_imported += 1;
-                    }
-                }
-            }
-            imported_records += batch_imported;
-            tx.execute(
-                "UPDATE import_state SET byte_offset = ?1, scanned_records = ?2, imported_records = ?3, complete = ?4 WHERE singleton = 1",
-                params![
-                    byte_offset as i64,
-                    scanned_records as i64,
-                    imported_records as i64,
-                    i64::from(complete)
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())?;
-
-            progress = ImportProgress {
-                bytes_read: byte_offset,
-                total_bytes: source_size,
-                scanned_records,
-                imported_records,
-                complete,
-            };
-            on_progress(&progress);
-        }
-
-        Ok(progress)
     }
 }
 
@@ -841,142 +638,6 @@ pub fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-#[derive(Deserialize)]
-struct ArxivSnapshotRow {
-    id: String,
-    title: String,
-    #[serde(default)]
-    abstract_text: Option<String>,
-    #[serde(rename = "abstract", default)]
-    r#abstract: Option<String>,
-    #[serde(default)]
-    categories: String,
-    #[serde(default)]
-    doi: Option<String>,
-    #[serde(rename = "journal-ref", default)]
-    journal_ref: Option<String>,
-    #[serde(default)]
-    comments: Option<String>,
-    #[serde(default)]
-    update_date: Option<String>,
-    #[serde(default)]
-    versions: Vec<ArxivSnapshotVersion>,
-    #[serde(default)]
-    authors_parsed: Vec<Vec<String>>,
-    #[serde(default)]
-    authors: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ArxivSnapshotVersion {
-    #[serde(default)]
-    version: String,
-    #[serde(default)]
-    created: String,
-}
-
-fn snapshot_row_to_paper(row: ArxivSnapshotRow) -> Option<Paper> {
-    let arxiv_id = normalize_arxiv_id(&row.id)?;
-    let title = collapse_whitespace(&row.title);
-    if title.is_empty() {
-        return None;
-    }
-    let normalized_title = normalize_title(&title);
-    let doi = row.doi.as_deref().and_then(normalize_doi);
-    let authors: Vec<String> = if !row.authors_parsed.is_empty() {
-        row.authors_parsed
-            .into_iter()
-            .filter_map(|parts| {
-                // arXiv `authors_parsed` layout: [last, first, suffix, ...]
-                let last = parts.first().map(String::as_str).unwrap_or("").trim();
-                let first = parts.get(1).map(String::as_str).unwrap_or("").trim();
-                let suffix = parts.get(2).map(String::as_str).unwrap_or("").trim();
-                let name = [first, last, suffix]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (!name.is_empty()).then_some(name)
-            })
-            .collect()
-    } else if let Some(raw_authors) = row.authors {
-        raw_authors
-            .split(',')
-            .map(|s| collapse_whitespace(s))
-            .filter(|s| !s.is_empty())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let categories: Vec<String> = row
-        .categories
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-
-    let published_date = row
-        .versions
-        .first()
-        .and_then(|v| DateTime::parse_from_rfc2822(&v.created).ok())
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .or_else(|| row.update_date.clone());
-    let year = published_date
-        .as_deref()
-        .and_then(|d| d.get(0..4))
-        .and_then(|y| y.parse::<i32>().ok());
-    let latest_version = row
-        .versions
-        .last()
-        .map(|v| v.version.trim().to_owned())
-        .filter(|s| !s.is_empty());
-
-    let abstract_text = row
-        .r#abstract
-        .or(row.abstract_text)
-        .map(|s| collapse_whitespace(&s))
-        .filter(|s| !s.is_empty());
-
-    let paper_key = format!("arxiv:{arxiv_id}");
-    Some(Paper {
-        paper_key,
-        url: Some(format!("https://arxiv.org/abs/{arxiv_id}")),
-        pdf_url: Some(format!("https://arxiv.org/pdf/{arxiv_id}.pdf")),
-        arxiv_id: Some(arxiv_id),
-        doi,
-        s2_id: None,
-        title,
-        normalized_title,
-        authors,
-        abstract_text,
-        categories,
-        published_date,
-        year,
-        updated_date: row.update_date,
-        latest_version,
-        journal_ref: row
-            .journal_ref
-            .map(|s| collapse_whitespace(&s))
-            .filter(|s| !s.is_empty()),
-        comments: row
-            .comments
-            .map(|s| collapse_whitespace(&s))
-            .filter(|s| !s.is_empty()),
-        venue: None,
-        citation_count: None,
-        influential_citation_count: None,
-        tldr: None,
-        s2_bibtex: None,
-        open_access_pdf_url: None,
-        latex_source_status: LatexSourceStatus::Unknown,
-        meta_fetched_at: 0,
-        metrics_fetched_at: 0,
-        metrics_source: None,
-        metrics_retry_after: 0,
-        last_error: None,
-    })
 }
 
 const PAPER_COLS: &str = "paper_key, arxiv_id, doi, s2_id, title, normalized_title, \
@@ -1321,95 +982,6 @@ fn upsert_paper_in_tx(tx: &rusqlite::Transaction<'_>, incoming: &Paper) -> Resul
     Ok(merged)
 }
 
-/// Fast path for snapshot import: skips overwriting fresher online metadata or older duplicate lines.
-fn upsert_snapshot_paper_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    paper: &Paper,
-) -> Result<bool, String> {
-    let existing: Option<(Option<String>, i64)> = tx
-        .query_row(
-            "SELECT updated_date, meta_fetched_at FROM papers WHERE paper_key = ?1",
-            params![paper.paper_key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-
-    if let Some((prev_updated, prev_meta_fetched)) = existing {
-        // Don't clobber online-refreshed metadata or a newer duplicate record.
-        if prev_meta_fetched > 0
-            || prev_updated.as_deref().unwrap_or("") > paper.updated_date.as_deref().unwrap_or("")
-        {
-            return Ok(false);
-        }
-        let authors_json = serde_json::to_string(&paper.authors).map_err(|e| e.to_string())?;
-        let authors_text = paper.authors.join(" ");
-        let categories = paper.categories.join(" ");
-        tx.execute(
-            "UPDATE papers SET \
-                doi = COALESCE(?1, doi), title = ?2, normalized_title = ?3, \
-                authors_json = ?4, authors_text = ?5, abstract_text = ?6, categories = ?7, \
-                published_date = COALESCE(?8, published_date), year = COALESCE(?9, year), \
-                updated_date = ?10, latest_version = COALESCE(?11, latest_version), \
-                journal_ref = COALESCE(?12, journal_ref), comments = COALESCE(?13, comments) \
-             WHERE paper_key = ?14",
-            params![
-                paper.doi,
-                paper.title,
-                paper.normalized_title,
-                authors_json,
-                authors_text,
-                paper.abstract_text,
-                categories,
-                paper.published_date,
-                paper.year,
-                paper.updated_date,
-                paper.latest_version,
-                paper.journal_ref,
-                paper.comments,
-                paper.paper_key,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(false);
-    }
-
-    let authors_json = serde_json::to_string(&paper.authors).map_err(|e| e.to_string())?;
-    let authors_text = paper.authors.join(" ");
-    let categories = paper.categories.join(" ");
-    tx.execute(
-        "INSERT INTO papers ( \
-            paper_key, arxiv_id, doi, s2_id, title, normalized_title, \
-            authors_json, authors_text, abstract_text, categories, \
-            published_date, year, updated_date, latest_version, \
-            journal_ref, comments, url, pdf_url \
-        ) VALUES ( \
-            ?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17 \
-        )",
-        params![
-            paper.paper_key,
-            paper.arxiv_id,
-            paper.doi,
-            paper.title,
-            paper.normalized_title,
-            authors_json,
-            authors_text,
-            paper.abstract_text,
-            categories,
-            paper.published_date,
-            paper.year,
-            paper.updated_date,
-            paper.latest_version,
-            paper.journal_ref,
-            paper.comments,
-            paper.url,
-            paper.pdf_url,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
 fn configure_connection(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_millis(5000))
         .map_err(|e| e.to_string())?;
@@ -1516,18 +1088,6 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             stale_until INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS import_state (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            source_path TEXT NOT NULL,
-            source_size INTEGER NOT NULL,
-            source_mtime INTEGER NOT NULL,
-            scope TEXT NOT NULL,
-            byte_offset INTEGER NOT NULL,
-            scanned_records INTEGER NOT NULL,
-            imported_records INTEGER NOT NULL,
-            complete INTEGER NOT NULL
-        );
-
         CREATE TABLE IF NOT EXISTS recent_queries (
             query TEXT NOT NULL,
             mode TEXT NOT NULL,
@@ -1541,52 +1101,38 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use tempfile::tempdir;
 
     #[test]
-    fn imports_cs_subset_deduplicates_and_searches() {
+    fn upserts_merges_and_searches_cached_papers() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("scholar.sqlite3");
-        let snapshot_path = dir.path().join("snapshot.jsonl");
-
-        let mut f = File::create(&snapshot_path).unwrap();
-        writeln!(
-            f,
-            r#"{{"id":"1706.03762","title":"Attention Is All\n You Need","abstract":"  Transformer model. ","categories":"cs.CL cs.LG","doi":null,"journal-ref":null,"comments":"NeurIPS 2017","update_date":"2017-06-12","versions":[{{"version":"v1","created":"Mon, 12 Jun 2017 17:57:34 GMT"}}],"authors_parsed":[["Vaswani","Ashish",""],["Shazeer","Noam",""]]}}"#
-        )
-        .unwrap();
-        // Duplicate with newer update_date should win.
-        writeln!(
-            f,
-            r#"{{"id":"1706.03762","title":"Attention Is All You Need","abstract":"Updated transformer abstract.","categories":"cs.CL cs.LG","doi":"10.48550/arXiv.1706.03762","journal-ref":"NeurIPS 2017","comments":"15 pages","update_date":"2023-08-02","versions":[{{"version":"v1","created":"Mon, 12 Jun 2017 17:57:34 GMT"}},{{"version":"v7","created":"Wed, 2 Aug 2023 00:00:00 GMT"}}],"authors_parsed":[["Vaswani","Ashish",""],["Shazeer","Noam",""]]}}"#
-        )
-        .unwrap();
-        // Physics-only paper should be skipped under CsCore.
-        writeln!(
-            f,
-            r#"{{"id":"0704.0001","title":"Diphoton production","abstract":"QCD.","categories":"hep-ph","doi":null,"journal-ref":null,"comments":null,"update_date":"2007-04-02","versions":[{{"version":"v1","created":"Mon, 2 Apr 2007 00:00:00 GMT"}}],"authors_parsed":[["Nadolsky","Pavel",""]]}}"#
-        )
-        .unwrap();
-        drop(f);
-
         let mut store = ScholarStore::open(&db_path).unwrap();
-        let cancel = AtomicBool::new(false);
-        let prog = store
-            .import_arxiv_snapshot(&snapshot_path, SnapshotScope::CsCore, 500, &cancel, |_| {})
-            .unwrap();
-        assert!(prog.complete);
-        assert_eq!(prog.scanned_records, 3);
-        assert_eq!(prog.imported_records, 1);
+
+        let arxiv_paper = Paper {
+            paper_key: "arxiv:1706.03762".into(),
+            arxiv_id: Some("1706.03762".into()),
+            title: "Attention Is All You Need".into(),
+            normalized_title: normalize_title("Attention Is All You Need"),
+            authors: vec!["Ashish Vaswani".into(), "Noam Shazeer".into()],
+            abstract_text: Some("Updated transformer abstract.".into()),
+            categories: vec!["cs.CL".into(), "cs.LG".into()],
+            published_date: Some("2017-06-12".into()),
+            year: Some(2017),
+            updated_date: Some("2023-08-02".into()),
+            latest_version: Some("v7".into()),
+            meta_fetched_at: 1_700_000_000,
+            ..Default::default()
+        };
+        store.upsert_paper(&arxiv_paper).unwrap();
+        assert_eq!(store.stats().unwrap().paper_count, 1);
 
         let by_id = store
             .get_by_id(&PaperId::Arxiv("1706.03762".into()))
             .unwrap()
             .unwrap();
         assert_eq!(by_id.latest_version.as_deref(), Some("v7"));
-        assert_eq!(by_id.updated_date.as_deref(), Some("2023-08-02"));
         assert_eq!(by_id.authors, vec!["Ashish Vaswani", "Noam Shazeer"]);
-        assert!(store.get_by_id(&PaperId::Arxiv("0704.0001".into())).unwrap().is_none());
 
         // Autocomplete prefix & fuzzy search.
         let ac = store.autocomplete_local("attention is", 5).unwrap();

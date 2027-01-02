@@ -1,8 +1,8 @@
 //! Headless lightweight academic resource search engine for Folio.
 //!
-//! Owns paper normalization, SQLite FTS5/trigram persistence, cold-start arXiv OAI
-//! snapshot import, BibTeX formatting, online arXiv / Semantic Scholar clients,
-//! SWR caching with in-flight coalescing, and PDF / LaTeX source downloads.
+//! Owns paper normalization, SQLite FTS5/trigram cache, BibTeX formatting,
+//! online arXiv / Semantic Scholar clients, SWR caching with in-flight coalescing,
+//! and PDF / LaTeX source downloads.
 
 pub mod bibtex;
 pub mod download;
@@ -24,8 +24,8 @@ pub use identifiers::{
     PaperId, QueryIntent, canonical_paper_key, classify_query, normalize_arxiv_id, normalize_doi,
 };
 pub use model::{
-    AutocompleteItem, ImportProgress, LatexSourceStatus, MetricsSource, Paper, RecentQuery,
-    SearchFilter, SearchMode, SearchQuery, SearchResponse, SnapshotScope, SortBy, StoreStats,
+    AutocompleteItem, LatexSourceStatus, MetricsSource, Paper, RecentQuery, SearchFilter,
+    SearchMode, SearchQuery, SearchResponse, SortBy, StoreStats,
 };
 pub use service::{ImmediateSearchOutcome, ScholarService};
 pub use store::{CachedQuery, ScholarStore};

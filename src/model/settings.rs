@@ -130,8 +130,6 @@ pub struct ScholarSettings {
     pub s2_api_key: String,
     /// Project-relative directory for imported PDFs and LaTeX source bundles.
     pub default_import_dir: String,
-    /// Optional local path to arXiv OAI metadata JSONL snapshot for cold-start import.
-    pub snapshot_path: String,
 }
 
 impl Default for ScholarSettings {
@@ -139,7 +137,6 @@ impl Default for ScholarSettings {
         Self {
             s2_api_key: String::new(),
             default_import_dir: "papers".to_owned(),
-            snapshot_path: String::new(),
         }
     }
 }

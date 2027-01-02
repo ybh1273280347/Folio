@@ -1,10 +1,10 @@
 //! High-level thread-safe scholar service with SWR caching, in-flight request coalescing,
-//! progressive S2 citation enrichment, and dual search modes (Local/arXiv + Semantic Scholar).
+//! progressive S2 citation enrichment, and dual search modes (arXiv + Semantic Scholar).
 
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, Condvar, Mutex, RwLock, atomic::AtomicBool},
+    sync::{Arc, Condvar, Mutex, RwLock},
 };
 
 use chrono::Datelike;
@@ -14,8 +14,8 @@ use crate::{
     http::{HttpTransport, NativeHttpTransport},
     identifiers::{PaperId, QueryIntent, classify_query},
     model::{
-        AutocompleteItem, ImportProgress, LatexSourceStatus, MetricsSource, Paper, RecentQuery,
-        SearchMode, SearchQuery, SearchResponse, SnapshotScope, StoreStats,
+        AutocompleteItem, LatexSourceStatus, MetricsSource, Paper, RecentQuery, SearchMode,
+        SearchQuery, SearchResponse, StoreStats,
     },
     providers::{
         arxiv::ArxivClient,
@@ -283,21 +283,21 @@ impl ScholarService {
             }
         }
 
-        // 3. Mode-specific immediate fallback.
+        // 3. Cache miss: show matching locally cached papers as an instant soft preview
+        //    while Phase 2 fetches live results from arXiv / Semantic Scholar (standard SWR).
         match query.mode {
-            SearchMode::LocalArxiv => {
+            SearchMode::Arxiv => {
                 let papers = store.search_local(&query.text, &query.filter, query.limit)?;
-                let sparse = papers.len() < 3 || query.force_refresh;
-                let enrich_keys = select_enrich_keys(&papers, now, query.force_refresh);
                 Ok(ImmediateSearchOutcome {
                     response: SearchResponse {
                         papers,
-                        stale: sparse,
-                        needs_online_supplement: sparse,
+                        stale: true,
+                        needs_online_supplement: true,
                         total_hint: None,
                         warning: None,
                     },
-                    enrich_keys,
+                    // Wait for live arXiv results to land before firing one S2 citation batch.
+                    enrich_keys: Vec::new(),
                 })
             }
             SearchMode::SemanticScholar => {
@@ -405,7 +405,7 @@ impl ScholarService {
 
         // Title / keyword search path.
         match query.mode {
-            SearchMode::LocalArxiv => {
+            SearchMode::Arxiv => {
                 let online_res =
                     self.arxiv
                         .search(self.transport.as_ref(), &query.text, &query.filter, query.limit);
@@ -413,7 +413,7 @@ impl ScholarService {
                 match online_res {
                     Ok(online_papers) => {
                         let merged_online = store.upsert_papers(&online_papers)?;
-                        // Re-run local search so newly fetched papers are ranked together with snapshot hits.
+                        // Re-run local ranking so exact/near-exact title matches rise to the top.
                         let mut combined =
                             store.search_local(&query.text, &query.filter, query.limit)?;
                         let mut seen: HashSet<String> =
@@ -447,9 +447,12 @@ impl ScholarService {
                         })
                     }
                     Err(err) => {
-                        // Preserve local results on failure.
-                        let fallback =
-                            store.search_local(&query.text, &query.filter, query.limit)?;
+                        // Preserve existing query cache or local matches on failure.
+                        let fallback = if let Some(cached) = store.get_query_cache(qkey)? {
+                            store.get_many_by_keys(&cached.paper_keys)?
+                        } else {
+                            store.search_local(&query.text, &query.filter, query.limit)?
+                        };
                         Ok(SearchResponse {
                             total_hint: Some(fallback.len()),
                             papers: fallback,
@@ -593,6 +596,11 @@ impl ScholarService {
         })
     }
 
+    /// Select up to 20 visible papers that still need S2 citation/venue enrichment.
+    pub fn pending_enrich_keys(&self, papers: &[Paper], force: bool) -> Vec<String> {
+        select_enrich_keys(papers, unix_now(), force)
+    }
+
     /// Explicitly force-refresh one paper's arXiv metadata (if arXiv) and S2 metrics.
     pub fn refresh_paper(&self, paper_key: &str) -> Result<Option<Paper>, String> {
         let existing = self.get_paper(paper_key)?;
@@ -612,18 +620,6 @@ impl ScholarService {
 
         let _ = self.enrich_metrics_batch(&[paper_key.to_owned()], true);
         self.get_paper(paper_key)
-    }
-
-    /// Stream-import an arXiv OAI JSONL snapshot with progress & cancellation.
-    pub fn import_arxiv_snapshot(
-        &self,
-        source_path: impl AsRef<Path>,
-        scope: SnapshotScope,
-        cancel: &AtomicBool,
-        on_progress: impl FnMut(&ImportProgress),
-    ) -> Result<ImportProgress, String> {
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.import_arxiv_snapshot(source_path, scope, 4000, cancel, on_progress)
     }
 }
 
@@ -822,5 +818,51 @@ mod tests {
         assert!(!cached.response.stale);
         assert_eq!(cached.response.papers.len(), 1);
         assert_eq!(cached.response.papers[0].paper_key, "arxiv:1706.03762");
+    }
+
+    #[test]
+    fn arxiv_mode_uses_standard_swr_cache_miss_then_hit() {
+        let dir = tempdir().unwrap();
+        let store = ScholarStore::open(dir.path().join("scholar.sqlite3")).unwrap();
+        let arxiv_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <entry>
+            <id>http://arxiv.org/abs/1706.03762v7</id>
+            <updated>2023-08-02T00:00:00Z</updated>
+            <published>2017-06-12T17:57:34Z</published>
+            <title>Attention Is All You Need</title>
+            <summary>Transformer architecture.</summary>
+            <author><name>Ashish Vaswani</name></author>
+            <category term="cs.CL"/>
+          </entry>
+        </feed>"#;
+        let mock = Arc::new(MockTransport {
+            s2_calls: AtomicUsize::new(0),
+            s2_status: 200,
+            s2_body: b"[]".to_vec(),
+            arxiv_body: arxiv_xml.to_vec(),
+        });
+        let svc = ScholarService::with_transport(store, mock, None, false);
+        let q = SearchQuery {
+            text: "Attention Is All You Need".into(),
+            mode: SearchMode::Arxiv,
+            ..Default::default()
+        };
+
+        // Cache miss -> automatically requests live arXiv search.
+        let miss = svc.search_immediate(&q).unwrap();
+        assert!(miss.response.needs_online_supplement);
+        assert!(miss.response.stale);
+
+        let live = svc.search_online(&q).unwrap();
+        assert!(!live.stale);
+        assert_eq!(live.papers.len(), 1);
+        assert_eq!(live.papers[0].paper_key, "arxiv:1706.03762");
+
+        // Subsequent search hits fresh query_cache with zero online request needed.
+        let hit = svc.search_immediate(&q).unwrap();
+        assert!(!hit.response.stale);
+        assert!(!hit.response.needs_online_supplement);
+        assert_eq!(hit.response.papers.len(), 1);
     }
 }

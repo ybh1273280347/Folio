@@ -2,19 +2,14 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use chrono::Datelike;
 use folio_scholar::{
-    AutocompleteItem, BibtexVariants, ImportProgress, LatexSourceStatus, Paper, RecentQuery,
-    ScholarService, SearchFilter, SearchMode, SearchQuery, SnapshotScope, SortBy, StoreStats,
-    bibtex_variants,
+    AutocompleteItem, BibtexVariants, LatexSourceStatus, Paper, RecentQuery, ScholarService,
+    SearchFilter, SearchMode, SearchQuery, SortBy, StoreStats, bibtex_variants,
 };
 use gpui_kit::{
     assets::IconName,
@@ -23,7 +18,6 @@ use gpui_kit::{
         ActiveTheme as _,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
-        progress::Progress,
     },
     prelude::FluentBuilder,
     *,
@@ -52,10 +46,7 @@ pub enum ScholarPaneEvent {
         rel_path: String,
         split: bool,
     },
-    SaveSnapshotPath(String),
     OpenApiSettings,
-    PickSnapshotFile,
-    Notify(String),
 }
 
 #[derive(Clone, Debug)]
@@ -156,14 +147,6 @@ pub struct ScholarPane {
 
     recent_queries: Vec<RecentQuery>,
     stats: StoreStats,
-
-    settings_open: bool,
-    snapshot_path: String,
-    snapshot_scope: SnapshotScope,
-    importing_snapshot: bool,
-    import_progress: Option<ImportProgress>,
-    import_cancel: Arc<AtomicBool>,
-    import_task: Task<()>,
 }
 
 impl EventEmitter<ScholarPaneEvent> for ScholarPane {}
@@ -233,7 +216,7 @@ impl ScholarPane {
             search_input,
             cite_modal: None,
             cite_scroll: ScrollHandle::new(),
-            mode: SearchMode::LocalArxiv,
+            mode: SearchMode::Arxiv,
             filter: SearchFilter::default(),
             year_preset: YearPreset::Any,
             active_query: String::new(),
@@ -258,13 +241,6 @@ impl ScholarPane {
             imported_latex: HashMap::new(),
             recent_queries,
             stats,
-            settings_open: false,
-            snapshot_path: initial_settings.snapshot_path.clone(),
-            snapshot_scope: SnapshotScope::CsCore,
-            importing_snapshot: false,
-            import_progress: None,
-            import_cancel: Arc::new(AtomicBool::new(false)),
-            import_task: Task::ready(()),
         }
     }
 
@@ -278,7 +254,7 @@ impl ScholarPane {
 
     pub fn refresh_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = match self.mode {
-            SearchMode::LocalArxiv => s::SEARCH_PLACEHOLDER_LOCAL.get(),
+            SearchMode::Arxiv => s::SEARCH_PLACEHOLDER_LOCAL.get(),
             SearchMode::SemanticScholar => s::SEARCH_PLACEHOLDER_S2.get(),
         };
         self.search_input
@@ -296,7 +272,6 @@ impl ScholarPane {
             let key = (!settings.s2_api_key.trim().is_empty()).then(|| settings.s2_api_key.clone());
             svc.set_s2_api_key(key);
         }
-        self.snapshot_path = settings.snapshot_path.clone();
         cx.notify();
     }
 
@@ -352,74 +327,6 @@ impl ScholarPane {
         cx.notify();
     }
 
-    pub fn start_snapshot_import(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(svc) = self.service.clone() else {
-            return;
-        };
-        if self.importing_snapshot {
-            return;
-        }
-        let path_str = path.to_string_lossy().to_string();
-        self.snapshot_path = path_str.clone();
-        self.importing_snapshot = true;
-        self.import_cancel.store(false, Ordering::Release);
-        let cancel = self.import_cancel.clone();
-        let scope = self.snapshot_scope;
-
-        // Persist snapshot path for one-click resume next time.
-        cx.emit(ScholarPaneEvent::SaveSnapshotPath(path_str));
-
-        let (tx, rx) = async_channel::bounded::<ImportProgress>(8);
-        let bg_svc = svc.clone();
-        let bg_path = path.clone();
-        std::thread::spawn(move || {
-            let mut last_sent = Instant::now() - Duration::from_secs(1);
-            let _ = bg_svc.import_arxiv_snapshot(&bg_path, scope, &cancel, |prog| {
-                if prog.complete || last_sent.elapsed() >= Duration::from_millis(200) {
-                    last_sent = Instant::now();
-                    let _ = tx.try_send(prog.clone());
-                }
-            });
-            drop(tx);
-        });
-
-        self.import_task = cx.spawn(async move |this, cx| {
-            while let Ok(prog) = rx.recv().await {
-                let _ = this.update(cx, |pane, cx| {
-                    pane.import_progress = Some(prog);
-                    cx.notify();
-                });
-            }
-            let stats = cx
-                .background_executor()
-                .spawn(async move { svc.stats().ok() })
-                .await;
-            let _ = this.update(cx, |pane, cx| {
-                pane.importing_snapshot = false;
-                if let Some(st) = stats {
-                    pane.stats = st;
-                }
-                let done = pane
-                    .import_progress
-                    .as_ref()
-                    .is_some_and(|p| p.complete);
-                if done {
-                    cx.emit(ScholarPaneEvent::Notify(format!(
-                        "冷启动快照导入完成：本地库共 {} 篇论文",
-                        pane.stats.paper_count
-                    )));
-                }
-                cx.notify();
-            });
-        });
-        cx.notify();
-    }
-
-    fn cancel_snapshot_import(&mut self, cx: &mut Context<Self>) {
-        self.import_cancel.store(true, Ordering::Release);
-        cx.notify();
-    }
-
     fn set_mode(&mut self, mode: SearchMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
@@ -427,7 +334,7 @@ impl ScholarPane {
         self.mode = mode;
         self.autocomplete_open = false;
         let placeholder = match mode {
-            SearchMode::LocalArxiv => s::SEARCH_PLACEHOLDER_LOCAL.get(),
+            SearchMode::Arxiv => s::SEARCH_PLACEHOLDER_LOCAL.get(),
             SearchMode::SemanticScholar => s::SEARCH_PLACEHOLDER_S2.get(),
         };
         self.search_input
@@ -457,7 +364,7 @@ impl ScholarPane {
 
         self.autocomplete_task = cx.spawn(async move |this, cx| {
             let delay = match mode {
-                SearchMode::LocalArxiv => Duration::from_millis(80),
+                SearchMode::Arxiv => Duration::from_millis(80),
                 SearchMode::SemanticScholar => Duration::from_millis(240),
             };
             cx.background_executor().timer(delay).await;
@@ -465,7 +372,7 @@ impl ScholarPane {
                 .background_executor()
                 .spawn(async move {
                     match mode {
-                        SearchMode::LocalArxiv => svc.autocomplete_local(&trimmed, 6).unwrap_or_default(),
+                        SearchMode::Arxiv => svc.autocomplete_local(&trimmed, 6).unwrap_or_default(),
                         SearchMode::SemanticScholar => svc
                             .autocomplete_s2(&trimmed, 6)
                             .or_else(|_| svc.autocomplete_local(&trimmed, 6))
@@ -569,8 +476,8 @@ impl ScholarPane {
                 cx.notify();
             });
 
-            // Trigger progressive S2 metrics enrichment for immediate local results if not waiting on S2 mode.
-            if !enrich_keys.is_empty() && query.mode == SearchMode::LocalArxiv {
+            // If cache hit (no online refresh needed), enrich stale/missing citations right away.
+            if !need_online && !enrich_keys.is_empty() && query.mode == SearchMode::Arxiv {
                 let _ = this.update(cx, |pane, cx| {
                     if pane.search_gen == seq {
                         pane.trigger_batch_enrichment(enrich_keys.clone(), false, cx);
@@ -582,7 +489,7 @@ impl ScholarPane {
                 return;
             }
 
-            // Phase 2: Background online SWR refresh / supplement.
+            // Phase 2: Background online SWR refresh / live query.
             let online_svc = svc.clone();
             let online_q = query.clone();
             let online = cx
@@ -590,9 +497,10 @@ impl ScholarPane {
                 .spawn(async move { online_svc.search_online(&online_q) })
                 .await;
 
+            let stats_svc = svc.clone();
             let stats = cx
                 .background_executor()
-                .spawn(async move { svc.stats().ok() })
+                .spawn(async move { stats_svc.stats().ok() })
                 .await;
 
             let _ = this.update(cx, |pane, cx| {
@@ -606,20 +514,15 @@ impl ScholarPane {
                 match online {
                     Ok(resp) => {
                         if !resp.papers.is_empty() || pane.results.is_empty() {
-                            let new_enrich: Vec<String> = if query.mode == SearchMode::LocalArxiv {
-                                resp.papers
-                                    .iter()
-                                    .take(20)
-                                    .filter(|p| p.metrics_fetched_at == 0)
-                                    .map(|p| p.paper_key.clone())
-                                    .collect()
+                            let new_enrich = if query.mode == SearchMode::Arxiv {
+                                svc.pending_enrich_keys(&resp.papers, force_refresh)
                             } else {
                                 Vec::new()
                             };
                             pane.results = resp.papers;
                             pane.total_hint = resp.total_hint;
                             if !new_enrich.is_empty() {
-                                pane.trigger_batch_enrichment(new_enrich, false, cx);
+                                pane.trigger_batch_enrichment(new_enrich, force_refresh, cx);
                             }
                         }
                         if resp.warning.is_some() {
@@ -814,12 +717,12 @@ impl Render for ScholarPane {
         };
 
         let mode_label = match self.mode {
-            SearchMode::LocalArxiv => s::MODE_LOCAL_ARXIV.get(),
+            SearchMode::Arxiv => s::MODE_ARXIV.get(),
             SearchMode::SemanticScholar => s::MODE_S2.get(),
         };
         let pane_entity = cx.entity();
 
-        // 1. Top search bar with mode switcher + inline settings toggle.
+        // 1. Top search bar with mode switcher + refresh + AI & Services shortcut.
         let mode_switcher = Button::new("scholar-mode-switch")
             .ghost()
             .compact()
@@ -838,12 +741,12 @@ impl Render for ScholarPane {
                     let e2 = entity.clone();
                     menu.min_w(px(176.))
                         .item(
-                            FolioMenuItem::new(s::MODE_LOCAL_ARXIV.get())
+                            FolioMenuItem::new(s::MODE_ARXIV.get())
                                 .icon(IconName::Library)
-                                .checked(current_mode == SearchMode::LocalArxiv)
+                                .checked(current_mode == SearchMode::Arxiv)
                                 .on_click(move |_, window, cx| {
                                     e1.update(cx, |pane, cx| {
-                                        pane.set_mode(SearchMode::LocalArxiv, window, cx)
+                                        pane.set_mode(SearchMode::Arxiv, window, cx)
                                     });
                                 }),
                         )
@@ -923,25 +826,39 @@ impl Render for ScholarPane {
                             .child(crate::ui::icon(IconName::Close).size(px(12.))),
                     )
                 })
-                .child(
-                    with_folio_tooltip(
-                        "scholar-settings-tip",
+                .when(has_query, |bar| {
+                    bar.child(with_folio_tooltip(
+                        "scholar-refresh-search-tip",
                         "scholar-bar",
-                        s::TIP_SETTINGS.get(),
-                        Button::new("scholar-settings-toggle")
+                        s::TIP_REFRESH_SEARCH.get(),
+                        Button::new("scholar-refresh-search")
                             .ghost()
                             .compact()
                             .size(px(26.))
                             .rounded(RADIUS.chip)
-                            .when(self.settings_open, |b| b.bg(chip_active_bg))
-                            .icon(crate::ui::icon(IconName::Settings).size(px(14.5)))
+                            .when(self.searching_online, |b| b.text_color(accent))
+                            .icon(crate::ui::icon(IconName::RefreshCw).size(px(14.)))
                             .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.settings_open = !pane.settings_open;
-                                pane.autocomplete_open = false;
-                                cx.notify();
+                                if !pane.searching_online {
+                                    pane.rerun_active_query(true, cx);
+                                }
                             })),
-                    ),
-                ),
+                    ))
+                })
+                .child(with_folio_tooltip(
+                    "scholar-settings-tip",
+                    "scholar-bar",
+                    s::TIP_OPEN_API_SETTINGS.get(),
+                    Button::new("scholar-open-settings")
+                        .ghost()
+                        .compact()
+                        .size(px(26.))
+                        .rounded(RADIUS.chip)
+                        .icon(crate::ui::icon(IconName::Settings).size(px(14.5)))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(ScholarPaneEvent::OpenApiSettings);
+                        })),
+                )),
         )
         .w_full();
 
@@ -1045,15 +962,12 @@ impl Render for ScholarPane {
                 )
         });
 
-        // 3. Collapsible inline settings card (S2 API Key, default dir, cold-start snapshot import).
-        let settings_panel = self.settings_open.then(|| self.render_settings_panel(palette, cx));
-
-        // 4. Filter bar (shown when a query is active or results exist).
+        // 3. Filter bar (shown when a query is active or results exist).
         let filter_bar = (has_query || !self.results.is_empty()).then(|| {
             self.render_filter_bar(palette, cx)
         });
 
-        // 5. Main body: empty start screen OR results stream.
+        // 4. Main body: empty start screen OR results stream.
         let body: AnyElement = if let Some(err) = &self.init_error {
             div()
                 .p(SPACING.inset_surface)
@@ -1082,22 +996,6 @@ impl Render for ScholarPane {
                             s::NO_RESULTS.get()
                         }),
                 )
-                .when(!self.searching_online && self.mode == SearchMode::LocalArxiv, |col| {
-                    col.child(
-                        Button::new("scholar-empty-fetch-online")
-                            .ghost()
-                            .compact()
-                            .h(px(28.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.chip)
-                            .bg(soft_bg)
-                            .text_size(px(12.5))
-                            .label(s::BTN_ONLINE_SUPPLEMENT.get())
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.rerun_active_query(true, cx);
-                            })),
-                    )
-                })
                 .into_any_element()
         } else {
             let cards: Vec<AnyElement> = self
@@ -1145,7 +1043,6 @@ impl Render for ScholarPane {
                                     .gap(SPACING.stack)
                                     .child(search_bar)
                                     .children(autocomplete_panel)
-                                    .children(settings_panel)
                                     .children(filter_bar)
                                     .when_some(self.warning.clone(), |col, warn| {
                                         col.child(
@@ -1215,7 +1112,7 @@ impl ScholarPane {
                                     palette.muted
                                 })),
                         )
-                        .child(s::local_db_count(self.stats.paper_count)),
+                        .child(s::cached_papers_count(self.stats.paper_count)),
                 )
                 .child(
                     div()
@@ -1268,7 +1165,7 @@ impl ScholarPane {
                         let q_text = item.query.clone();
                         let q_mode = item.mode;
                         let mode_tag = match q_mode {
-                            SearchMode::LocalArxiv => "arXiv",
+                            SearchMode::Arxiv => "arXiv",
                             SearchMode::SemanticScholar => "S2",
                         };
                         div()
@@ -1513,23 +1410,7 @@ impl ScholarPane {
                     .child(cat_btn)
                     .child(year_btn)
                     .child(sort_btn)
-                    .child(pdf_toggle)
-                    .when(self.mode == SearchMode::LocalArxiv && !self.searching_online, |row| {
-                        row.child(
-                            Button::new("scholar-force-online")
-                                .ghost()
-                                .compact()
-                                .h(px(26.))
-                                .px(SPACING.inset_compact)
-                                .rounded(RADIUS.chip)
-                                .text_size(px(12.))
-                                .text_color(accent)
-                                .label(s::BTN_ONLINE_SUPPLEMENT.get())
-                                .on_click(cx.listener(|pane, _, _, cx| {
-                                    pane.rerun_active_query(true, cx);
-                                })),
-                        )
-                    }),
+                    .child(pdf_toggle),
             )
             .when_some(status_text, |bar, label| {
                 bar.child(
@@ -1547,202 +1428,6 @@ impl ScholarPane {
                 )
             })
             .into_any_element()
-    }
-
-    fn render_settings_panel(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let text = gpui_kit::rgb(palette.text);
-        let muted = gpui_kit::rgb(palette.muted);
-        let accent = gpui_kit::rgb(palette.accent);
-        let border = fg_alpha(palette.border, if palette.is_dark() { 0.7 } else { 0.85 });
-        let panel_bg = fg_alpha(palette.text, if palette.is_dark() { 0.04 } else { 0.025 });
-        let chip_active_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.2 } else { 0.12 });
-        let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.045 });
-
-        let has_saved_snapshot = !self.snapshot_path.trim().is_empty()
-            && std::path::Path::new(self.snapshot_path.trim()).is_file();
-
-        let mut panel = div()
-            .w_full()
-            .p(SPACING.inset_surface)
-            .rounded(RADIUS.card)
-            .bg(panel_bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(SPACING.stack);
-
-        // Cold-start arXiv snapshot import (S2 Key & default import folder live in Preferences -> AI & Services)
-        panel = panel.child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(SPACING.stack)
-                .flex_wrap()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_medium()
-                                .text_color(muted)
-                                .child(s::SETTINGS_SNAPSHOT_LABEL.get()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(text)
-                                .child(s::local_db_count(self.stats.paper_count)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .child(
-                            Button::new("scholar-scope-cs")
-                                .ghost()
-                                .compact()
-                                .h(px(26.))
-                                .px(SPACING.inset_compact)
-                                .rounded(RADIUS.chip)
-                                .bg(if self.snapshot_scope == SnapshotScope::CsCore {
-                                    chip_active_bg
-                                } else {
-                                    soft_bg
-                                })
-                                .text_size(px(11.5))
-                                .label(s::SCOPE_CS_CORE.get())
-                                .on_click(cx.listener(|pane, _, _, cx| {
-                                    if !pane.importing_snapshot {
-                                        pane.snapshot_scope = SnapshotScope::CsCore;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("scholar-scope-all")
-                                .ghost()
-                                .compact()
-                                .h(px(26.))
-                                .px(SPACING.inset_compact)
-                                .rounded(RADIUS.chip)
-                                .bg(if self.snapshot_scope == SnapshotScope::AllDisciplines {
-                                    chip_active_bg
-                                } else {
-                                    soft_bg
-                                })
-                                .text_size(px(11.5))
-                                .label(s::SCOPE_ALL.get())
-                                .on_click(cx.listener(|pane, _, _, cx| {
-                                    if !pane.importing_snapshot {
-                                        pane.snapshot_scope = SnapshotScope::AllDisciplines;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .when(self.importing_snapshot, |row| {
-                            row.child(
-                                Button::new("scholar-cancel-import")
-                                    .ghost()
-                                    .compact()
-                                    .h(px(26.))
-                                    .px(SPACING.inset_compact)
-                                    .rounded(RADIUS.chip)
-                                    .bg(fg_alpha(palette.danger, 0.12))
-                                    .text_size(px(12.))
-                                    .text_color(gpui_kit::rgb(palette.danger))
-                                    .label(s::BTN_CANCEL_IMPORT.get())
-                                    .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.cancel_snapshot_import(cx);
-                                    })),
-                            )
-                        })
-                        .when(!self.importing_snapshot, |row| {
-                            row.when(has_saved_snapshot && !self.stats.snapshot_complete, |r| {
-                                let saved = PathBuf::from(self.snapshot_path.trim());
-                                r.child(
-                                    Button::new("scholar-resume-import")
-                                        .ghost()
-                                        .compact()
-                                        .h(px(26.))
-                                        .px(SPACING.inset_compact)
-                                        .rounded(RADIUS.chip)
-                                        .bg(chip_active_bg)
-                                        .text_size(px(12.))
-                                        .text_color(accent)
-                                        .label(s::BTN_RESUME_IMPORT.get())
-                                        .on_click(cx.listener(move |pane, _, _, cx| {
-                                            pane.start_snapshot_import(saved.clone(), cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("scholar-pick-snapshot")
-                                    .ghost()
-                                    .compact()
-                                    .h(px(26.))
-                                    .px(SPACING.inset_compact)
-                                    .rounded(RADIUS.chip)
-                                    .bg(soft_bg)
-                                    .text_size(px(12.))
-                                    .label(s::BTN_PICK_SNAPSHOT.get())
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ScholarPaneEvent::PickSnapshotFile);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("scholar-open-api-prefs")
-                                .ghost()
-                                .compact()
-                                .h(px(26.))
-                                .px(SPACING.inset_compact)
-                                .rounded(RADIUS.chip)
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .icon(crate::ui::icon(IconName::SlidersHorizontal).size(px(12.)))
-                                .label(s::BTN_OPEN_API_SETTINGS.get())
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(ScholarPaneEvent::OpenApiSettings);
-                                })),
-                        ),
-                ),
-        );
-
-        if let Some(prog) = &self.import_progress
-            && (self.importing_snapshot || !prog.complete)
-        {
-            let pct = (prog.fraction() * 100.0).round() as u32;
-            panel = panel.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(SPACING.inline_tight)
-                    .child(Progress::new("scholar-import-progress").value(prog.fraction() * 100.0))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .child(format!(
-                                "已扫描 {} 条 · 已入库 {} 篇",
-                                prog.scanned_records, prog.imported_records
-                            ))
-                            .child(format!("{pct}%")),
-                    ),
-            );
-        }
-
-        panel.into_any_element()
     }
 
     fn render_paper_card(

@@ -9,7 +9,7 @@ pub const SEARCH_PLACEHOLDER_LOCAL: BiText =
 pub const SEARCH_PLACEHOLDER_S2: BiText =
     BiText::new("在 Semantic Scholar 中检索论文…", "Search papers on Semantic Scholar…");
 
-pub const MODE_LOCAL_ARXIV: BiText = BiText::new("本地 / arXiv", "Local / arXiv");
+pub const MODE_ARXIV: BiText = BiText::new("arXiv", "arXiv");
 pub const MODE_S2: BiText = BiText::new("Semantic Scholar", "Semantic Scholar");
 
 pub const MATCHING_PAPERS: BiText = BiText::new("匹配论文", "Matching Papers");
@@ -27,7 +27,6 @@ pub const SORT_RELEVANCE: BiText = BiText::new("相关度", "Relevance");
 pub const SORT_NEWEST: BiText = BiText::new("最新发表", "Newest");
 pub const SORT_CITATIONS: BiText = BiText::new("引用量", "Citations");
 
-pub const BTN_ONLINE_SUPPLEMENT: BiText = BiText::new("查 arXiv 官网", "Search arXiv Online");
 pub const BTN_CITE: BiText = BiText::new("引用", "Cite");
 pub const CITE_MODAL_TITLE: BiText = BiText::new("引用论文", "Cite Paper");
 pub const CITE_VARIANT_OFFICIAL: BiText = BiText::new("正式发表 BibTeX", "Published BibTeX");
@@ -46,19 +45,12 @@ pub const BTN_OPEN_LATEX: BiText = BiText::new("打开源码", "Open LaTeX");
 pub const BTN_DOWNLOADING: BiText = BiText::new("下载中…", "Downloading…");
 pub const BTN_EXPAND: BiText = BiText::new("展开", "Expand");
 pub const BTN_COLLAPSE: BiText = BiText::new("收起", "Collapse");
-pub const BTN_PICK_SNAPSHOT: BiText = BiText::new("选择快照并导入", "Import Snapshot…");
-pub const BTN_RESUME_IMPORT: BiText = BiText::new("继续导入", "Resume Import");
-pub const BTN_CANCEL_IMPORT: BiText = BiText::new("停止导入", "Stop Import");
 
 pub const TIP_OPEN_BROWSER: BiText = BiText::new("在浏览器打开原页", "Open in Browser");
 pub const TIP_REFRESH_PAPER: BiText = BiText::new("刷新元数据与引用量", "Refresh Metadata & Citations");
-pub const TIP_SETTINGS: BiText = BiText::new("本地 arXiv 快照设置", "Local arXiv Snapshot Settings");
+pub const TIP_REFRESH_SEARCH: BiText = BiText::new("强制刷新当前检索", "Refresh Search");
+pub const TIP_OPEN_API_SETTINGS: BiText = BiText::new("AI 与服务设置", "AI & Services Settings");
 pub const TIP_CLEAR: BiText = BiText::new("清空搜索", "Clear");
-pub const BTN_OPEN_API_SETTINGS: BiText = BiText::new("AI 与服务设置", "AI & Services");
-
-pub const SETTINGS_SNAPSHOT_LABEL: BiText = BiText::new("冷启动 arXiv 快照（JSONL）", "Cold-Start arXiv Snapshot (JSONL)");
-pub const SCOPE_CS_CORE: BiText = BiText::new("CS 核心（推荐）", "CS Core (Recommended)");
-pub const SCOPE_ALL: BiText = BiText::new("全学科", "All Disciplines");
 
 pub const NO_RESULTS: BiText = BiText::new("未找到匹配论文", "No matching papers found");
 pub const STATUS_FETCHING_ONLINE: BiText = BiText::new("正在联网检索…", "Fetching online…");
@@ -82,20 +74,20 @@ pub fn results_count(shown: usize, total: Option<usize>) -> String {
     }
 }
 
-pub fn local_db_count(count: u64) -> String {
+pub fn cached_papers_count(count: u64) -> String {
     match locale() {
         Locale::ZhCn => {
             if count >= 10_000 {
-                format!("本地库 {:.1} 万篇", count as f64 / 10_000.0)
+                format!("已缓存 {:.1} 万篇论文", count as f64 / 10_000.0)
             } else {
-                format!("本地库 {count} 篇")
+                format!("已缓存 {count} 篇论文")
             }
         }
         Locale::En => {
             if count >= 1_000 {
-                format!("{:.1}k local", count as f64 / 1_000.0)
+                format!("{:.1}k cached papers", count as f64 / 1_000.0)
             } else {
-                format!("{count} local")
+                format!("{count} cached papers")
             }
         }
     }

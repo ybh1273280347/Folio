@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMode {
-    /// Instant local SQLite lookup + on-demand arXiv API supplement.
+    /// arXiv API search backed by SQLite SWR cache + progressive S2 citation enrichment.
     #[default]
-    LocalArxiv,
+    #[serde(alias = "local_arxiv")]
+    Arxiv,
     /// Direct Semantic Scholar Graph API search (auto-caches results locally).
     SemanticScholar,
 }
@@ -105,7 +106,7 @@ pub struct Paper {
     pub pdf_url: Option<String>,
     pub open_access_pdf_url: Option<String>,
     pub latex_source_status: LatexSourceStatus,
-    /// Unix epoch seconds when core metadata was last fetched from an online source (0 = snapshot only).
+    /// Unix epoch seconds when core metadata was last fetched from an online source (0 = never fetched).
     pub meta_fetched_at: i64,
     /// Unix epoch seconds when citation/venue metrics were last fetched (0 = never fetched).
     pub metrics_fetched_at: i64,
@@ -220,7 +221,7 @@ impl Default for SearchQuery {
     fn default() -> Self {
         Self {
             text: String::new(),
-            mode: SearchMode::LocalArxiv,
+            mode: SearchMode::Arxiv,
             filter: SearchFilter::default(),
             limit: 20,
             force_refresh: false,
@@ -254,63 +255,10 @@ pub struct SearchResponse {
     pub warning: Option<String>,
 }
 
-/// Scope filter for cold-start arXiv OAI snapshot import.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SnapshotScope {
-    /// CS core + ML (`cs.*`, `stat.ML`, `eess.IV`, `eess.AS`, `eess.SP`).
-    #[default]
-    CsCore,
-    /// All arXiv disciplines (~3.2M papers).
-    AllDisciplines,
-}
-
-impl SnapshotScope {
-    pub fn matches_categories(self, categories_raw: &str) -> bool {
-        match self {
-            Self::AllDisciplines => true,
-            Self::CsCore => categories_raw.split_whitespace().any(|cat| {
-                cat.starts_with("cs.")
-                    || cat == "stat.ML"
-                    || matches!(cat, "eess.IV" | "eess.AS" | "eess.SP")
-            }),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CsCore => "cs_core",
-            Self::AllDisciplines => "all",
-        }
-    }
-}
-
-/// Progress snapshot emitted periodically during cold-start JSONL import.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportProgress {
-    pub bytes_read: u64,
-    pub total_bytes: u64,
-    pub scanned_records: u64,
-    pub imported_records: u64,
-    pub complete: bool,
-}
-
-impl ImportProgress {
-    pub fn fraction(&self) -> f32 {
-        if self.total_bytes == 0 {
-            return if self.complete { 1.0 } else { 0.0 };
-        }
-        (self.bytes_read as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
-    }
-}
-
-/// Summary of the local SQLite database for compact UI status display.
+/// Summary of the local SQLite cache for compact UI status display.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreStats {
     pub paper_count: u64,
-    pub snapshot_imported: u64,
-    pub snapshot_complete: bool,
-    pub snapshot_path: Option<String>,
 }
 
 /// Recent search or imported paper entry shown on the empty start screen.

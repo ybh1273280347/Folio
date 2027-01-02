@@ -191,35 +191,8 @@ impl Workspace {
                     self.report(error, cx);
                 }
             }
-            ScholarPaneEvent::SaveSnapshotPath(snapshot_path) => {
-                self.settings.scholar.snapshot_path = snapshot_path.clone();
-                self.persist_settings(cx);
-            }
             ScholarPaneEvent::OpenApiSettings => {
                 self.open_preferences(true, window, cx);
-            }
-            ScholarPaneEvent::PickSnapshotFile => {
-                let dialog = rfd::AsyncFileDialog::new()
-                    .set_parent(window)
-                    .set_title(s::SETTINGS_SNAPSHOT_LABEL.get())
-                    .add_filter("arXiv JSONL Snapshot", &["json", "jsonl"]);
-                self.dialogs.set_native_open(true);
-                cx.spawn_in(window, async move |this, cx| {
-                    let picked = dialog.pick_file().await;
-                    let _ = this.update_in(cx, |app, _, cx| {
-                        app.dialogs.set_native_open(false);
-                        if let Some(file) = picked {
-                            let path = file.path().to_path_buf();
-                            app.scholar
-                                .pane
-                                .update(cx, |pane, cx| pane.start_snapshot_import(path, cx));
-                        }
-                    });
-                })
-                .detach();
-            }
-            ScholarPaneEvent::Notify(message) => {
-                self.report(message, cx);
             }
         }
     }
