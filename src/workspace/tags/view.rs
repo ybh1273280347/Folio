@@ -495,8 +495,6 @@ impl Workspace {
             .p(SPACING.inset_compact)
             .rounded(RADIUS.control)
             .bg(gpui_kit::rgb(palette.background))
-            .border_1()
-            .border_color(palette.card_border())
             .flex()
             .flex_wrap()
             .items_center()

@@ -106,12 +106,11 @@ pub(crate) fn render_colored_pill(
         .px(SPACING.inset_compact)
         .map(|d| if is_tag { d.rounded_full() } else { d.rounded(RADIUS.chip) })
         .bg(bg)
-        .border_1()
-        .border_color(fg.opacity(if dark { 0.22 } else { 0.14 }))
         .flex()
         .items_center()
         .gap(SPACING.inline_tight)
         .max_w_full()
+        .flex_shrink_0()
         .overflow_hidden()
         .text_size(px(font_size))
         .font_medium()
@@ -128,6 +127,55 @@ pub(crate) fn render_colored_pill(
                 .child(text.to_owned()),
         )
         .into_any_element()
+}
+
+fn estimate_pill_width(label: &str, has_prefix: bool, font_size: f32) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { font_size * 0.62 } else { font_size * 1.0 })
+        .sum();
+    let prefix_w = if has_prefix { font_size * 0.62 + 4.0 } else { 0.0 };
+    // Horizontal padding (2 * inset_compact = 12 px) + text + prefix.
+    14.0 + prefix_w + text_w
+}
+
+/// Returns how many leading pills fit inside `avail_width`, reserving space for a
+/// `+N` overflow badge whenever not all pills fit. Always keeps at least 1 pill
+/// for non-empty lists.
+fn fit_pill_count<S: AsRef<str>>(
+    labels: &[S],
+    has_prefix: bool,
+    font_size: f32,
+    avail_width: f32,
+) -> usize {
+    if labels.is_empty() {
+        return 0;
+    }
+    let gap = 4.0_f32;
+    let total_w: f32 = labels
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            estimate_pill_width(s.as_ref(), has_prefix, font_size) + if i > 0 { gap } else { 0.0 }
+        })
+        .sum();
+    if total_w <= avail_width {
+        return labels.len();
+    }
+    let overflow_badge_w = 28.0_f32;
+    let budget = (avail_width - overflow_badge_w - gap).max(0.0);
+    let mut used = 0.0_f32;
+    let mut count = 0;
+    for label in labels {
+        let w = estimate_pill_width(label.as_ref(), has_prefix, font_size);
+        let needed = if count > 0 { used + gap + w } else { w };
+        if count > 0 && needed > budget {
+            break;
+        }
+        used = needed;
+        count += 1;
+    }
+    count.max(1)
 }
 
 fn tag_color_swatches(
@@ -334,6 +382,7 @@ impl DatabasePane {
         col: &ColumnKey,
         row_idx: usize,
         col_idx: usize,
+        col_w: f32,
         db_type: DbType,
         group_key: &SharedString,
         row_group: SharedString,
@@ -558,8 +607,6 @@ impl DatabasePane {
                     .px(SPACING.inset_compact)
                     .rounded(RADIUS.chip)
                     .bg(palette.paper_header())
-                    .border_1()
-                    .border_color(palette.subtle_border())
                     .text_size(px(10.5))
                     .font_medium()
                     .text_color(muted)
@@ -610,12 +657,19 @@ impl DatabasePane {
                 })
                 .into_any_element(),
             ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
+                let avail_w = (col_w - 24.0).max(24.0);
+                let visible_count = if is_selected {
+                    row.tags.len()
+                } else {
+                    fit_pill_count(&row.tags, true, db_type.pill, avail_w)
+                };
+                let hidden_count = row.tags.len().saturating_sub(visible_count);
                 let mut row_div = div()
                     .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                     .flex()
                     .items_center()
                     .gap(SPACING.inline_tight);
-                for tag in &row.tags {
+                for tag in row.tags.iter().take(visible_count) {
                     row_div = row_div.child(render_colored_pill(
                         tag,
                         self.tag_color_for_name(tag),
@@ -623,6 +677,30 @@ impl DatabasePane {
                         dark,
                         db_type.pill,
                     ));
+                }
+                if hidden_count > 0 {
+                    let all_tags_tip = row
+                        .tags
+                        .iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    row_div = row_div.child(
+                        div()
+                            .id(SharedString::from(format!("db-tags-more-{row_idx}-{col_idx}")))
+                            .h(px(21.))
+                            .px(SPACING.inset_compact)
+                            .rounded_full()
+                            .bg(palette.paper_header())
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .text_size(px(db_type.pill))
+                            .font_medium()
+                            .text_color(muted)
+                            .folio_tooltip("db-table", all_tags_tip)
+                            .child(format!("+{hidden_count}")),
+                    );
                 }
                 wrap_cell_hscroll(
                     row_div.into_any_element(),
@@ -703,20 +781,48 @@ impl DatabasePane {
                             if s.is_empty() { Vec::new() } else { vec![s] }
                         }
                     };
+                    let avail_w = (col_w - 24.0).max(24.0);
+                    let visible_count = if is_selected {
+                        items.len()
+                    } else {
+                        fit_pill_count(&items, false, db_type.pill, avail_w)
+                    };
+                    let hidden_count = items.len().saturating_sub(visible_count);
                     let mut list = div()
                         .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                         .flex()
                         .items_center()
                         .gap(SPACING.inline_tight);
-                    for item in items {
-                        let color = schema.and_then(|s| s.option_color(&item)).unwrap_or(0);
+                    for item in items.iter().take(visible_count) {
+                        let color = schema.and_then(|s| s.option_color(item)).unwrap_or(0);
                         list = list.child(render_colored_pill(
-                            &item,
+                            item,
                             color,
                             None,
                             dark,
                             db_type.pill,
                         ));
+                    }
+                    if hidden_count > 0 {
+                        let all_items_tip = items.join("  ·  ");
+                        list = list.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "db-multi-more-{row_idx}-{col_idx}"
+                                )))
+                                .h(px(21.))
+                                .px(SPACING.inset_compact)
+                                .rounded(RADIUS.chip)
+                                .bg(palette.paper_header())
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .text_size(px(db_type.pill))
+                                .font_medium()
+                                .text_color(muted)
+                                .folio_tooltip("db-table", all_items_tip)
+                                .child(format!("+{hidden_count}")),
+                        );
                     }
                     wrap_cell_hscroll(
                         list.into_any_element(),
@@ -1005,5 +1111,23 @@ impl DatabasePane {
             .child(crate::ui::icon(icon).size(px(13.)).text_color(muted))
             .child(label)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_pill_count;
+
+    #[test]
+    fn pill_fitting_keeps_all_when_wide_and_folds_overflow() {
+        let empty: [&str; 0] = [];
+        assert_eq!(fit_pill_count(&empty, true, 11.5, 160.0), 0);
+
+        let tags = ["rust", "gpui", "latex", "paper-notes"];
+        assert_eq!(fit_pill_count(&tags, true, 11.5, 420.0), 4);
+        assert_eq!(fit_pill_count(&tags, true, 11.5, 120.0), 1);
+
+        let wide_enough_for_two = fit_pill_count(&tags, true, 11.5, 170.0);
+        assert!((2..4).contains(&wide_enough_for_two));
     }
 }

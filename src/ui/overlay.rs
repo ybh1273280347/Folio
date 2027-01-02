@@ -423,6 +423,22 @@ pub fn modal_presence_shell<E: IntoElement + 'static>(
         .when(!open, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
 }
 
+/// Shared utility dialog surface carrying a crisp 12 px corner radius
+/// (`RADIUS.card`), surface fill, border, shadow, and input occlusion.
+pub fn dialog_surface(id: impl Into<ElementId>) -> Stateful<Div> {
+    let palette = crate::theme::palette();
+    div()
+        .id(id)
+        .rounded(RADIUS.card)
+        .border_1()
+        .border_color(palette.card_border())
+        .bg(palette.elevated_surface())
+        .shadow(palette.modal_shadow())
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+}
+
 fn modal_card(
     title: impl IntoElement,
     description: Option<String>,

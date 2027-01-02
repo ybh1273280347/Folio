@@ -243,12 +243,9 @@ impl Preferences {
                             .items_center()
                             .justify_between()
                             .gap(SPACING.inline)
-                            .px(SPACING.inset)
                             .py(SPACING.stack_tight)
-                            .rounded(RADIUS.control)
-                            .bg(palette.paper_header())
-                            .border_1()
-                            .border_color(palette.subtle_border())
+                            .border_b_1()
+                            .border_color(palette.subtle_divider())
                             .child(
                                 div()
                                     .min_w_0()
@@ -276,7 +273,7 @@ impl Preferences {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(SPACING.inline)
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .text_size(scale.group)
@@ -284,18 +281,27 @@ impl Preferences {
                             .text_color(rgb(palette.muted))
                             .child(group_label.get()),
                     )
-                    .child(div().w_full().grid().grid_cols(2).gap(SPACING.stack).children(items))
+                    .child(
+                        div()
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
+                            .gap_x(SPACING.group)
+                            .children(items),
+                    )
             }));
 
         let theme_picker_body = div()
-            .px(SPACING.inset_surface)
-            .py(SPACING.inset_surface)
-            .rounded_t(RADIUS.card)
+            .pt(SPACING.inline)
+            .pb(SPACING.inset_surface)
             .flex()
             .flex_col()
             .gap(SPACING.stack)
             .when(self.is_highlighted("theme-presets"), |el| {
-                el.bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
+                el.mx(-SPACING.inset)
+                    .px(SPACING.inset)
+                    .rounded(RADIUS.control)
+                    .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
             .child(
                 div()
@@ -457,8 +463,6 @@ impl Preferences {
                                 .py(SPACING.stack_tight)
                                 .rounded(RADIUS.control)
                                 .bg(palette.paper_header())
-                                .border_1()
-                                .border_color(palette.subtle_border())
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline)

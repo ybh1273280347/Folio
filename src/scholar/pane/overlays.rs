@@ -106,7 +106,6 @@ impl ScholarPane {
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
-        let border = fg_alpha(palette.border, if palette.is_dark() { 0.8 } else { 0.9 });
         let code_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.035 });
         let chip_active_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.2 } else { 0.12 });
         let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.07 } else { 0.05 });
@@ -141,20 +140,13 @@ impl ScholarPane {
                 pane.close_cite_modal(cx);
             }))
             .child(
-                div()
-                    .id("scholar-cite-dialog")
+                crate::ui::dialog_surface("scholar-cite-dialog")
                     .w_full()
                     .max_w(px(620.))
                     .p(SPACING.inset_surface)
-                    .rounded(RADIUS.card)
-                    .bg(gpui_kit::rgb(palette.surface))
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
                     .flex()
                     .flex_col()
                     .gap(SPACING.stack)
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -256,8 +248,6 @@ impl ScholarPane {
                             .max_h(px(280.))
                             .rounded(RADIUS.control)
                             .bg(code_bg)
-                            .border_1()
-                            .border_color(border)
                             .child(
                                 div()
                                     .id("scholar-cite-bibtex-scroll")
@@ -284,7 +274,7 @@ impl ScholarPane {
                             .w_full()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .justify_end()
                             .child(
                                 Button::new("scholar-cite-copy")
                                     .ghost()

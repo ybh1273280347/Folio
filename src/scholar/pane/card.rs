@@ -12,9 +12,8 @@ impl ScholarPane {
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
-        let border = fg_alpha(palette.border, if palette.is_dark() { 0.55 } else { 0.72 });
-        let card_hover = fg_alpha(palette.text, if palette.is_dark() { 0.035 } else { 0.025 });
-        let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.045 });
+        let divider = palette.subtle_divider();
+        let card_hover = fg_alpha(palette.text, if palette.is_dark() { 0.03 } else { 0.02 });
         let chip_accent_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.18 } else { 0.1 });
         let hover_bg = gpui_kit::rgb(palette.hover);
 
@@ -54,10 +53,9 @@ impl ScholarPane {
         let mut card = div()
             .id(SharedString::from(format!("scholar-card-{idx}")))
             .w_full()
-            .p(SPACING.inset_surface)
-            .rounded(RADIUS.card)
-            .border_1()
-            .border_color(border)
+            .px(SPACING.inset)
+            .py(SPACING.inset_surface)
+            .when(idx > 0, |el| el.border_t_1().border_color(divider))
             .flex()
             .flex_col()
             .gap(SPACING.inline)
@@ -150,21 +148,53 @@ impl ScholarPane {
             );
         }
 
-        // Row 3: Metadata line (selectable)
-        if !card_data.meta_line.is_empty() {
-            card = card.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .cursor(CursorStyle::IBeam)
-                    .child(
-                        SelectableText::new(
-                            SharedString::from(format!("scholar-meta-text-{card_uid}")),
-                            card_data.meta_line.clone(),
+        // Row 3: Metadata line + read-only citation metric (selectable, not styled as a button)
+        if !card_data.meta_line.is_empty() || card_data.citations_label.is_some() {
+            let mut meta_row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(SPACING.inline)
+                .text_size(px(12.))
+                .text_color(muted);
+
+            if let Some(cites_label) = &card_data.citations_label {
+                meta_row = meta_row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .font_medium()
+                        .text_color(text)
+                        .child(
+                            gpui_kit::component::Icon::empty()
+                                .path("icons/folio-quote.svg")
+                                .size(px(11.5))
+                                .text_color(muted),
                         )
-                        .in_paint_order(),
-                    ),
-            );
+                        .child(cites_label.clone()),
+                );
+            }
+
+            if !card_data.meta_line.is_empty() {
+                if card_data.citations_label.is_some() {
+                    meta_row = meta_row.child("·");
+                }
+                meta_row = meta_row.child(
+                    div()
+                        .cursor(CursorStyle::IBeam)
+                        .child(
+                            SelectableText::new(
+                                SharedString::from(format!("scholar-meta-text-{card_uid}")),
+                                card_data.meta_line.clone(),
+                            )
+                            .in_paint_order(),
+                        ),
+                );
+            }
+
+            card = card.child(meta_row);
         }
 
         // Row 4: TLDR (selectable, rendered on demand only when present)
@@ -283,60 +313,14 @@ impl ScholarPane {
             );
         }
 
-        // Row 6: Quick action bar
+        // Row 6: Quick action bar (primary PDF CTA first, lightweight secondary actions after)
         let mut actions_left = div()
             .flex()
             .items_center()
             .gap(SPACING.inline)
             .flex_wrap();
 
-        // Citation badge ONLY when known (never show fake 0 before queried).
-        if let Some(cites_label) = &card_data.citations_label {
-            actions_left = actions_left.child(
-                div()
-                    .h(px(26.))
-                    .px(SPACING.inline)
-                    .rounded(RADIUS.chip)
-                    .bg(soft_bg)
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(12.))
-                    .font_medium()
-                    .text_color(text)
-                    .child(
-                        gpui_kit::component::Icon::empty()
-                            .path("icons/folio-quote.svg")
-                            .size(px(12.))
-                            .text_color(muted),
-                    )
-                    .child(cites_label.clone()),
-            );
-        }
-
-        // Quick action 1: Cite (opens BibTeX preview modal)
-        let paper_for_cite = Arc::clone(paper);
-        actions_left = actions_left.child(
-            Button::new(SharedString::from(format!("scholar-cite-{idx}")))
-                .ghost()
-                .compact()
-                .h(px(26.))
-                .px(SPACING.inline)
-                .rounded(RADIUS.chip)
-                .bg(soft_bg)
-                .text_size(px(12.))
-                .icon(
-                    gpui_kit::component::Icon::empty()
-                        .path("icons/folio-quote.svg")
-                        .size(px(12.)),
-                )
-                .label(s::BTN_CITE.get())
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.open_cite_modal(&paper_for_cite, window, cx);
-                })),
-        );
-
-        // Quick action 2: Import / Open PDF
+        // Primary action: Import / Open PDF
         if let Some(rel_pdf) = imported_pdf_rel {
             let rel_open = rel_pdf.clone();
             let rel_split = rel_pdf.clone();
@@ -391,7 +375,7 @@ impl ScholarPane {
                     .flex()
                     .items_center()
                     .rounded(RADIUS.chip)
-                    .bg(soft_bg)
+                    .bg(chip_accent_bg)
                     .child(
                         Button::new(SharedString::from(format!("scholar-dl-pdf-{idx}")))
                             .ghost()
@@ -400,6 +384,7 @@ impl ScholarPane {
                             .px(SPACING.inline)
                             .rounded(RADIUS.chip)
                             .text_size(px(12.))
+                            .text_color(accent)
                             .icon(crate::ui::icon(IconName::FileDown).size(px(12.5)))
                             .label(if is_busy {
                                 s::BTN_DOWNLOADING.get()
@@ -423,6 +408,7 @@ impl ScholarPane {
                             .h(px(26.))
                             .w(px(20.))
                             .rounded(RADIUS.chip)
+                            .text_color(accent)
                             .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
                             .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();
@@ -444,7 +430,29 @@ impl ScholarPane {
             );
         }
 
-        // Quick action 3: Import / Open LaTeX source (only when arXiv & not known pdf_only)
+        // Secondary action: Cite (opens BibTeX preview modal)
+        let paper_for_cite = Arc::clone(paper);
+        actions_left = actions_left.child(
+            Button::new(SharedString::from(format!("scholar-cite-{idx}")))
+                .ghost()
+                .compact()
+                .h(px(26.))
+                .px(SPACING.inline)
+                .rounded(RADIUS.chip)
+                .text_size(px(12.))
+                .text_color(muted)
+                .icon(
+                    gpui_kit::component::Icon::empty()
+                        .path("icons/folio-quote.svg")
+                        .size(px(12.)),
+                )
+                .label(s::BTN_CITE.get())
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.open_cite_modal(&paper_for_cite, window, cx);
+                })),
+        );
+
+        // Secondary action: Import / Open LaTeX source (only when arXiv & not known pdf_only)
         if let Some(rel_tex) = imported_latex_rel {
             actions_left = actions_left.child(
                 Button::new(SharedString::from(format!("scholar-open-tex-{idx}")))
@@ -475,7 +483,6 @@ impl ScholarPane {
                     .flex()
                     .items_center()
                     .rounded(RADIUS.chip)
-                    .bg(soft_bg)
                     .child(
                         Button::new(SharedString::from(format!("scholar-dl-tex-{idx}")))
                             .ghost()
@@ -484,6 +491,7 @@ impl ScholarPane {
                             .px(SPACING.inline)
                             .rounded(RADIUS.chip)
                             .text_size(px(12.))
+                            .text_color(muted)
                             .icon(crate::ui::icon(IconName::FileCode).size(px(12.5)))
                             .label(if is_busy {
                                 s::BTN_DOWNLOADING.get()
@@ -508,6 +516,7 @@ impl ScholarPane {
                             .h(px(26.))
                             .w(px(20.))
                             .rounded(RADIUS.chip)
+                            .text_color(muted)
                             .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
                             .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();

@@ -845,9 +845,7 @@ impl Workspace {
                     .px(SPACING.inset)
                     .py(SPACING.inset_compact)
                     .rounded(RADIUS.control)
-                    .bg(rgb(palette.surface))
-                    .border_1()
-                    .border_color(palette.card_border())
+                    .bg(palette.paper_header())
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline_tight)
@@ -946,19 +944,28 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(SPACING.inline_tight)
-                            .child(field_label(m::PDF_META_AUTHOR_FIELD.get()))
-                            .child(TextField::new(&session.author_input)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(SPACING.inline_tight)
-                            .child(field_label(m::PDF_META_SUBJECT_FIELD.get()))
-                            .child(TextField::new(&session.subject_input)),
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
+                            .gap(SPACING.stack)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(SPACING.inline_tight)
+                                    .child(field_label(m::PDF_META_AUTHOR_FIELD.get()))
+                                    .child(TextField::new(&session.author_input)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(SPACING.inline_tight)
+                                    .child(field_label(m::PDF_META_SUBJECT_FIELD.get()))
+                                    .child(TextField::new(&session.subject_input)),
+                            ),
                     )
                     .child(
                         div()
@@ -982,7 +989,9 @@ impl Workspace {
                 let mut list = div()
                     .flex()
                     .flex_col()
-                    .gap(SPACING.inline_tight)
+                    .rounded(RADIUS.control)
+                    .bg(palette.paper_header())
+                    .overflow_hidden()
                     .max_h(px(220.))
                     .overflow_y_scrollbar();
                 for (ix, path) in session.merge_files.iter().enumerate() {
@@ -997,10 +1006,10 @@ impl Workspace {
                         div()
                             .px(SPACING.inset_compact)
                             .py(SPACING.inline_tight)
-                            .rounded(RADIUS.control)
-                            .bg(rgb(palette.surface))
-                            .border_1()
-                            .border_color(palette.card_border())
+                            .when(ix > 0, |el| {
+                                el.border_t_1().border_color(palette.subtle_divider())
+                            })
+                            .hover(move |s| s.bg(rgb(palette.hover)))
                             .flex()
                             .items_center()
                             .gap(SPACING.inline)
@@ -1360,19 +1369,28 @@ impl Workspace {
                             })
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(SPACING.inline_tight)
-                                    .child(field_label(m::PDF_PASSWORD_USER.get()))
-                                    .child(TextField::new(&session.user_password_input).mask_toggle()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(SPACING.inline_tight)
-                                    .child(field_label(m::PDF_PASSWORD_OWNER.get()))
-                                    .child(TextField::new(&session.owner_password_input).mask_toggle()),
+                                    .w_full()
+                                    .grid()
+                                    .grid_cols(2)
+                                    .gap(SPACING.stack)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(SPACING.inline_tight)
+                                            .child(field_label(m::PDF_PASSWORD_USER.get()))
+                                            .child(TextField::new(&session.user_password_input).mask_toggle()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(SPACING.inline_tight)
+                                            .child(field_label(m::PDF_PASSWORD_OWNER.get()))
+                                            .child(TextField::new(&session.owner_password_input).mask_toggle()),
+                                    ),
                             );
                     }
                     SecurityMode::Decrypt => {

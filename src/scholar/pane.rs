@@ -1291,7 +1291,6 @@ impl Render for ScholarPane {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(SPACING.stack)
                 .children(cards)
                 .into_any_element()
         };

@@ -176,11 +176,12 @@ impl Drawer {
                     .child(div().mt(px(3.)).flex().flex_col().gap(px(4.)).child(card_line(100.)).child(card_line(76.))),
             );
 
+        let inner_dialog_radius = RADIUS.card - px(1.);
         let sidebar = div()
             .w(px(284.))
             .flex_shrink_0()
             .h_full()
-            .rounded_l(px(11.))
+            .rounded_l(inner_dialog_radius)
             .bg(palette.settings_sidebar_bg())
             .border_r_1()
             .border_color(divider)
@@ -352,7 +353,7 @@ impl Drawer {
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded_r(px(11.))
+            .rounded_r(inner_dialog_radius)
             .bg(rgb(palette.surface))
             .flex()
             .flex_col()
@@ -405,23 +406,13 @@ impl Drawer {
                     }),
                 )
                 .child(
-                    div()
-                        .id("history-restore-dialog")
-                        .occlude()
+                    ui::dialog_surface("history-restore-dialog")
                         .w(relative(0.92))
                         .max_w(px(1060.))
                         .h(relative(0.90))
                         .max_h(px(740.))
-                        .rounded(px(12.))
-                        .bg(palette.elevated_surface())
-                        .border_1()
-                        .border_color(palette.card_border())
-                        .shadow(palette.modal_shadow())
                         .overflow_hidden()
                         .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
                         .child(sidebar)
                         .child(right_pane),
                 )
@@ -466,22 +457,12 @@ impl Drawer {
                     }),
                 )
                 .child(
-                    div()
-                        .id("history-checkpoint-dialog")
-                        .occlude()
+                    ui::dialog_surface("history-checkpoint-dialog")
                         .w(px(400.))
                         .max_w(relative(0.92))
-                        .rounded(px(12.))
-                        .bg(palette.elevated_surface())
-                        .border_1()
-                        .border_color(palette.card_border())
-                        .shadow(palette.modal_shadow())
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
                         .child(
                             div()
                                 .px(px(20.))

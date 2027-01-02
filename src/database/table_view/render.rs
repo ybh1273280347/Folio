@@ -257,6 +257,7 @@ impl DatabasePane {
                                   cx: &mut Context<Self>|
          -> AnyElement {
             let ty = self.document.column_type(&col.key);
+            let is_numeric_col = ty == folio_properties::PropertyType::Number;
             let schema = match &col.key {
                 ColumnKey::Property(k) => self.document.property_schema(k),
                 _ => None,
@@ -387,6 +388,7 @@ impl DatabasePane {
                         .min_w_0()
                         .flex()
                         .items_center()
+                        .when(is_numeric_col && idx > 0, |d| d.justify_end())
                         .gap(SPACING.inline)
                         .when(idx == 0, |d| {
                             let (visible_total, visible_selected) = if self.selected_rows.is_empty() {
@@ -457,7 +459,7 @@ impl DatabasePane {
                         )
                         .child(
                             div()
-                                .flex_1()
+                                .when(!is_numeric_col || idx == 0, |d| d.flex_1())
                                 .min_w_0()
                                 .text_size(px(db_type.header))
                                 .font_medium()
@@ -795,6 +797,7 @@ impl DatabasePane {
                                 &col.key,
                                 row_idx,
                                 abs_c_idx,
+                                cw,
                                 db_type,
                                 group_key,
                                 row_group_name.clone(),
@@ -905,6 +908,7 @@ impl DatabasePane {
                             &cols[0].key,
                             row_idx,
                             0,
+                            frozen_w,
                             db_type,
                             group_key,
                             row_group_name.clone(),
@@ -1377,6 +1381,7 @@ impl DatabasePane {
                             &col_key,
                             r_ix,
                             col_idx,
+                            card_w,
                             db_type,
                             &preview_group,
                             SharedString::from(format!("db-col-drag-preview-{r_ix}")),

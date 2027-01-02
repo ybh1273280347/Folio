@@ -104,13 +104,11 @@ impl Preferences {
         let custom_height_panel = match self.settings.markdown_line_height {
             MarkdownLineHeight::Custom(current) => Some(
                 div()
-                    .w_full()
-                    .px(SPACING.inset_surface)
+                    .mx(-SPACING.inset)
+                    .px(SPACING.inset)
                     .py(SPACING.stack)
-                    .rounded(RADIUS.card)
+                    .rounded(RADIUS.control)
                     .bg(palette.paper_header())
-                    .border_1()
-                    .border_color(palette.subtle_border())
                     .flex()
                     .items_center()
                     .justify_between()

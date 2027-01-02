@@ -126,7 +126,7 @@ pub(super) fn panel(
             .child(crate::i18n::media::BUILD_DIAG_EMPTY.get())
             .into_any_element()
     } else {
-        let mut list = div().flex().flex_col().gap(SPACING.stack_tight);
+        let mut list = div().flex().flex_col();
         for (idx, diag) in data.diagnostics.iter().enumerate() {
             list = list.child(render_diagnostic_card(idx, diag, lang, &terminal_font, &cb));
         }
@@ -308,11 +308,9 @@ fn render_diagnostic_card(
 
     let mut card = div()
         .id(("build-diag-card", idx))
-        .p(SPACING.inset_compact)
-        .rounded(RADIUS.control)
-        .bg(gpui_kit::rgb(palette.surface))
-        .border_1()
-        .border_color(palette.subtle_border())
+        .px(SPACING.inset_compact)
+        .py(SPACING.stack_tight)
+        .when(idx > 0, |el| el.border_t_1().border_color(palette.subtle_divider()))
         .flex()
         .flex_col()
         .gap(SPACING.inline_tight);
@@ -330,13 +328,13 @@ fn render_diagnostic_card(
         .gap(SPACING.inline)
         .child(
             div()
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(RADIUS.chip)
-                .text_size(px(10.5))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
                 .font_semibold()
                 .text_color(gpui_kit::rgb(badge_color))
-                .bg(gpui_kit::rgba((badge_color << 8) | 0x20))
+                .child(div().size(px(6.)).rounded_full().bg(gpui_kit::rgb(badge_color)))
                 .child(badge_label),
         )
         .when_some(loc_label, |row, loc| {
