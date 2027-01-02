@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::{common as common_i18n, preferences as p};
 use crate::model::{AiSettings, AppSettings, RagConfig, ToolExecutionView};
 use crate::theme::color as rgb;
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioTooltipExt, RADIUS, SPACING};
 use gpui_kit::{assets::IconName, *};
 
 impl Preferences {
@@ -30,20 +30,21 @@ impl Preferences {
             && !self.settings.translate.baidu_api_key.trim().is_empty();
 
         let copy_btn = |id: &'static str, value: String, copied: bool, cx: &Context<Self>| {
+            let tip = if copied {
+                common_i18n::COPIED.get()
+            } else {
+                common_i18n::COPY.get()
+            };
             div()
                 .id(id)
-                .h(px(34.))
-                .px(SPACING.inset)
+                .w(px(32.))
+                .h(px(32.))
                 .rounded(RADIUS.control)
-                .border_1()
-                .border_color(palette.card_border())
-                .bg(palette.settings_card_bg())
                 .flex()
                 .items_center()
-                .gap(SPACING.inline)
+                .justify_center()
                 .flex_shrink_0()
                 .cursor_pointer()
-                .text_size(scale.base)
                 .text_color(if copied {
                     rgb(palette.accent)
                 } else {
@@ -51,19 +52,15 @@ impl Preferences {
                 })
                 .hover(|s| s.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
                 .active(|s| s.bg(rgb(palette.pressed)))
+                .folio_tooltip("preferences-services", tip)
                 .child(
                     crate::ui::icon(if copied {
                         IconName::Check
                     } else {
                         IconName::Copy
                     })
-                    .size(px(13.)),
+                    .size(px(14.)),
                 )
-                .child(if copied {
-                    common_i18n::COPIED.get()
-                } else {
-                    common_i18n::COPY.get()
-                })
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     panel.copy_api_value(id, value.clone(), cx);
                 }))
@@ -334,64 +331,77 @@ impl Preferences {
             ))
             .body(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(SPACING.stack)
                     .child(
                         div()
+                            .w_full()
                             .flex()
-                            .items_center()
-                            .gap(SPACING.inline)
+                            .flex_col()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
-                                    .w(px(116.))
-                                    .flex_shrink_0()
-                                    .text_size(scale.base)
+                                    .text_size(scale.sub)
                                     .text_color(rgb(palette.muted))
                                     .child("APP ID"),
                             )
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    crate::ui::TextField::new(&self.baidu_app_id)
-                                        .surface_bg()
-                                        .mask_toggle()
-                                        .text_size(scale.base),
-                                ),
-                            )
-                            .child(copy_btn(
-                                "copy-baidu-app-id",
-                                self.settings.translate.baidu_app_id.clone(),
-                                self.copied_api_field == Some("copy-baidu-app-id"),
-                                cx,
-                            )),
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline)
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            crate::ui::TextField::new(&self.baidu_app_id)
+                                                .surface_bg()
+                                                .mask_toggle()
+                                                .text_size(scale.base),
+                                        ),
+                                    )
+                                    .child(copy_btn(
+                                        "copy-baidu-app-id",
+                                        self.settings.translate.baidu_app_id.clone(),
+                                        self.copied_api_field == Some("copy-baidu-app-id"),
+                                        cx,
+                                    )),
+                            ),
                     )
                     .child(
                         div()
+                            .w_full()
                             .flex()
-                            .items_center()
-                            .gap(SPACING.inline)
+                            .flex_col()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
-                                    .w(px(116.))
-                                    .flex_shrink_0()
-                                    .text_size(scale.base)
+                                    .text_size(scale.sub)
                                     .text_color(rgb(palette.muted))
                                     .child(p::API_KEY_SECRET_LABEL.get()),
                             )
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    crate::ui::TextField::new(&self.baidu_api_key)
-                                        .surface_bg()
-                                        .mask_toggle()
-                                        .text_size(scale.base),
-                                ),
-                            )
-                            .child(copy_btn(
-                                "copy-baidu-api-key",
-                                self.settings.translate.baidu_api_key.clone(),
-                                self.copied_api_field == Some("copy-baidu-api-key"),
-                                cx,
-                            )),
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline)
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            crate::ui::TextField::new(&self.baidu_api_key)
+                                                .surface_bg()
+                                                .mask_toggle()
+                                                .text_size(scale.base),
+                                        ),
+                                    )
+                                    .child(copy_btn(
+                                        "copy-baidu-api-key",
+                                        self.settings.translate.baidu_api_key.clone(),
+                                        self.copied_api_field == Some("copy-baidu-api-key"),
+                                        cx,
+                                    )),
+                            ),
                     ),
             )
             .render(palette, scale);
