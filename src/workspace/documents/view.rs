@@ -1382,87 +1382,120 @@ impl Workspace {
             } else {
                 crate::i18n::canvas::TOOLTIP_BACKLINKS.get()
             };
+            let backlinks_badge = if total_backlinks > 99 {
+                "99+".to_owned()
+            } else {
+                total_backlinks.to_string()
+            };
             bar = bar.child(with_folio_tooltip(
                 "canvas-backlinks-pill-tip",
                 "tab-bar",
                 tooltip,
-                Button::new("canvas-backlinks-pill")
-                    .ghost()
-                    .compact()
-                    .with_size(px(14.))
-                    .h(px(24.))
-                    .px(SPACING.inset_compact)
-                    .rounded_full()
-                    .text_size(px(12.))
-                    .icon(crate::ui::icon(pill_icon).size(px(14.)))
-                    .label(format!("{total_backlinks}"))
-                    .accessibility_label(tooltip)
-                    .folio_dropdown_menu(move |mut menu, _, cx| {
-                        let md_backlinks = &app.read(cx).documents.active_markdown_backlinks;
-                        menu = menu.min_w(px(236.));
-                        if !md_backlinks.is_empty() {
-                            menu = menu.label(
-                                crate::i18n::workspace::MARKDOWN_BACKLINKS_MENU_HEADER.get(),
-                            );
-                            for link in md_backlinks {
-                                let app = app.clone();
-                                let item = link.clone();
-                                let source_name = Path::new(&link.source_path)
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| link.source_path.clone());
-                                let title = if link.label.is_empty() {
-                                    format!("{source_name} : L{}", link.line)
-                                } else {
-                                    format!("{source_name} · {}", link.label)
-                                };
-                                let icon = match link.kind {
-                                    crate::markdown::links::MarkdownLinkKind::Image => {
-                                        IconName::Image
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        Button::new("canvas-backlinks-pill")
+                            .ghost()
+                            .compact()
+                            .with_size(px(15.))
+                            .w(px(26.))
+                            .h(px(24.))
+                            .rounded(RADIUS.chip)
+                            .icon(crate::ui::icon(pill_icon).size(px(14.)))
+                            .accessibility_label(tooltip)
+                            .folio_dropdown_menu(move |mut menu, _, cx| {
+                                let md_backlinks =
+                                    &app.read(cx).documents.active_markdown_backlinks;
+                                menu = menu.min_w(px(236.));
+                                if !md_backlinks.is_empty() {
+                                    menu = menu.label(
+                                        crate::i18n::workspace::MARKDOWN_BACKLINKS_MENU_HEADER
+                                            .get(),
+                                    );
+                                    for link in md_backlinks {
+                                        let app = app.clone();
+                                        let item = link.clone();
+                                        let source_name = Path::new(&link.source_path)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| link.source_path.clone());
+                                        let title = if link.label.is_empty() {
+                                            format!("{source_name} : L{}", link.line)
+                                        } else {
+                                            format!("{source_name} · {}", link.label)
+                                        };
+                                        let icon = match link.kind {
+                                            crate::markdown::links::MarkdownLinkKind::Image => {
+                                                IconName::Image
+                                            }
+                                            _ => IconName::FileText,
+                                        };
+                                        menu = menu.item(
+                                            FolioMenuItem::new(title)
+                                                .icon(icon)
+                                                .on_click(move |_, window, cx| {
+                                                    app.update(cx, |app, cx| {
+                                                        app.open_markdown_backlink(
+                                                            &item, window, cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
                                     }
-                                    _ => IconName::FileText,
-                                };
-                                menu = menu.item(
-                                    FolioMenuItem::new(title)
-                                        .icon(icon)
-                                        .on_click(move |_, window, cx| {
-                                            app.update(cx, |app, cx| {
-                                                app.open_markdown_backlink(&item, window, cx);
-                                            });
-                                        }),
-                                );
-                            }
-                        }
-                        if !md_backlinks.is_empty() && !canvas_backlinks.is_empty() {
-                            menu = menu.separator();
-                        }
-                        if !canvas_backlinks.is_empty() {
-                            menu = menu.label(crate::i18n::canvas::BACKLINKS_MENU_HEADER.get());
-                            for link in &canvas_backlinks {
-                                let app = app.clone();
-                                let item = link.clone();
-                                let canvas_name = Path::new(&link.canvas_path)
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| link.canvas_path.clone());
-                                let title = if link.label.is_empty() {
-                                    canvas_name
-                                } else {
-                                    format!("{canvas_name} · {}", link.label)
-                                };
-                                menu = menu.item(
-                                    FolioMenuItem::new(title)
-                                        .icon(IconName::ListTree)
-                                        .on_click(move |_, window, cx| {
-                                            app.update(cx, |app, cx| {
-                                                app.open_canvas_backlink(&item, window, cx);
-                                            });
-                                        }),
-                                );
-                            }
-                        }
-                        menu
-                    }),
+                                }
+                                if !md_backlinks.is_empty() && !canvas_backlinks.is_empty() {
+                                    menu = menu.separator();
+                                }
+                                if !canvas_backlinks.is_empty() {
+                                    menu = menu
+                                        .label(crate::i18n::canvas::BACKLINKS_MENU_HEADER.get());
+                                    for link in &canvas_backlinks {
+                                        let app = app.clone();
+                                        let item = link.clone();
+                                        let canvas_name = Path::new(&link.canvas_path)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| link.canvas_path.clone());
+                                        let title = if link.label.is_empty() {
+                                            canvas_name
+                                        } else {
+                                            format!("{canvas_name} · {}", link.label)
+                                        };
+                                        menu = menu.item(
+                                            FolioMenuItem::new(title)
+                                                .icon(IconName::ListTree)
+                                                .on_click(move |_, window, cx| {
+                                                    app.update(cx, |app, cx| {
+                                                        app.open_canvas_backlink(
+                                                            &item, window, cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                }
+                                menu
+                            }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-2.))
+                            .right(px(-2.))
+                            .min_w(px(13.))
+                            .h(px(13.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(palette.border))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.))
+                            .line_height(relative(1.))
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child(backlinks_badge),
+                    ),
             ));
         }
 
