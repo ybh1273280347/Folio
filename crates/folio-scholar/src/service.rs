@@ -796,7 +796,8 @@ mod tests {
         assert!(svc.enrich_metrics_batch(&imm.enrich_keys, false).is_err());
         let after = svc.get_paper("arxiv:1706.03762").unwrap().unwrap();
         assert_eq!(after.citation_count, Some(99_000));
-        assert!(after.metrics_retry_after > unix_now());
+        let remaining = after.metrics_retry_after - unix_now();
+        assert!((1..=3).contains(&remaining));
 
         // Subsequent non-forced call during backoff skips network completely.
         let skipped = svc

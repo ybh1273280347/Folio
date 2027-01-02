@@ -3,7 +3,7 @@
 pub mod arxiv;
 pub mod s2;
 
-pub const BACKOFF_RATE_LIMIT_SECS: i64 = 5 * 60;
+pub const BACKOFF_RATE_LIMIT_SECS: i64 = 3;
 
 use std::{
     sync::{
@@ -64,11 +64,11 @@ impl RequestGate {
         }
     }
 
-    fn finish(permit: Option<MutexGuard<'_, Self>>, status: u16) {
+    fn finish(permit: Option<MutexGuard<'_, Self>>, status: u16, cooldown: Duration) {
         if status == 429
             && let Some(mut state) = permit
         {
-            state.blocked_until = Some(Instant::now() + Duration::from_secs(BACKOFF_RATE_LIMIT_SECS as u64));
+            state.blocked_until = Some(Instant::now() + cooldown);
         }
     }
 }
@@ -76,7 +76,7 @@ impl RequestGate {
 #[test]
 fn rate_limit_blocks_the_next_request_without_waiting() {
     let gate = Mutex::new(RequestGate::default());
-    RequestGate::finish(Some(gate.lock().unwrap()), 429);
+    RequestGate::finish(Some(gate.lock().unwrap()), 429, s2::RATE_LIMIT_COOLDOWN);
     assert!(matches!(
         RequestGate::enter(&gate, Duration::ZERO, None),
         Err(GateError::CoolingDown)

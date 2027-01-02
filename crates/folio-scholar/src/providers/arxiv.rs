@@ -21,6 +21,7 @@ use crate::{
 
 const ARXIV_ENDPOINT: &str = "https://export.arxiv.org/api/query";
 const ARXIV_MIN_INTERVAL: Duration = Duration::from_millis(3000);
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 const ARXIV_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 use super::{GateError, RequestGate};
@@ -93,7 +94,7 @@ impl ArxivClient {
                 max_response_bytes: MAX_XML_BYTES,
             })
             .map_err(|e| format!("arXiv lookup failed: {e}"))?;
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         if resp.status != 200 {
             return Err(format!("arXiv API returned HTTP {}", resp.status));
         }
@@ -149,7 +150,7 @@ impl ArxivClient {
                 max_response_bytes: MAX_XML_BYTES,
             })
             .map_err(|e| format!("arXiv search failed: {e}"))?;
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         if resp.status != 200 {
             return Err(format!("arXiv API returned HTTP {}", resp.status));
         }

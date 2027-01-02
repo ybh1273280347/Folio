@@ -23,6 +23,8 @@ use crate::{
 
 const S2_BASE: &str = "https://api.semanticscholar.org/graph/v1";
 const S2_TIMEOUT: Duration = Duration::from_secs(16);
+pub(super) const RATE_LIMIT_COOLDOWN: Duration =
+    Duration::from_secs(super::BACKOFF_RATE_LIMIT_SECS as u64);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 use super::{GateError, RequestGate};
 static GATE: LazyLock<Mutex<RequestGate>> = LazyLock::new(Mutex::default);
@@ -138,7 +140,7 @@ impl S2Client {
                 max_response_bytes: 512 * 1024,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         check_status(resp.status)?;
         let parsed: S2AutocompleteResp =
             serde_json::from_slice(&resp.body).map_err(|e| S2Error::Protocol(e.to_string()))?;
@@ -233,7 +235,7 @@ impl S2Client {
                 max_response_bytes: MAX_JSON_BYTES,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         check_status(resp.status)?;
 
         let parsed: S2SearchResp =
@@ -304,7 +306,7 @@ impl S2Client {
         if resp.status == 404 {
             return Ok(None);
         }
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         check_status(resp.status)?;
         let parsed: S2SearchResp =
             serde_json::from_slice(&resp.body).map_err(|e| S2Error::Protocol(e.to_string()))?;
@@ -358,7 +360,7 @@ impl S2Client {
                 max_response_bytes: MAX_JSON_BYTES,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
-        RequestGate::finish(permit, resp.status);
+        RequestGate::finish(permit, resp.status, RATE_LIMIT_COOLDOWN);
         check_status(resp.status)?;
 
         let rows: Vec<Option<S2PaperRow>> =
