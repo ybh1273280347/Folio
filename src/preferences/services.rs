@@ -396,6 +396,46 @@ impl Preferences {
             )
             .render(palette, scale);
 
+        let scholar_defaults = crate::model::ScholarSettings::default();
+        let s2_configured = !self.settings.scholar.s2_api_key.trim().is_empty();
+        let scholar_badge = s2_configured.then(|| {
+            status_badge(p::CONFIGURED.get(), BadgeTone::Success, palette, scale).into_any_element()
+        });
+
+        let scholar_s2_row = RowSpec::new(p::SCHOLAR_S2_KEY.get())
+            .highlighted(self.is_highlighted("scholar-service"))
+            .body(
+                crate::ui::TextField::new(&self.scholar_s2_key)
+                    .surface_bg()
+                    .mask_toggle()
+                    .text_size(scale.base),
+            )
+            .render(palette, scale);
+
+        let scholar_dir_row = RowSpec::new(p::SCHOLAR_IMPORT_DIR.get())
+            .desc(p::SCHOLAR_IMPORT_DIR_DESC.get())
+            .reset(
+                (self.settings.scholar.default_import_dir != scholar_defaults.default_import_dir)
+                    .then(|| {
+                        reset_icon_btn("reset-scholar-import-dir", palette)
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                let def = crate::model::ScholarSettings::default().default_import_dir;
+                                panel.settings.scholar.default_import_dir = def.clone();
+                                panel.scholar_import_dir.update(cx, |input, cx| {
+                                    input.set_value(def, window, cx);
+                                });
+                                panel.changed(cx);
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .body(
+                crate::ui::TextField::new(&self.scholar_import_dir)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
+            .render(palette, scale);
+
         div()
             .flex()
             .flex_col()
@@ -414,6 +454,14 @@ impl Preferences {
                     ],
                     palette,
                 ),
+                palette,
+                scale,
+            ))
+            .child(settings_section(
+                p::SCHOLAR_SERVICE_TITLE.get(),
+                Some(p::SCHOLAR_SERVICE_DESC.get()),
+                scholar_badge,
+                settings_group(vec![scholar_s2_row, scholar_dir_row], palette),
                 palette,
                 scale,
             ))

@@ -191,15 +191,12 @@ impl Workspace {
                     self.report(error, cx);
                 }
             }
-            ScholarPaneEvent::SaveSettings {
-                s2_api_key,
-                default_import_dir,
-                snapshot_path,
-            } => {
-                self.settings.scholar.s2_api_key = s2_api_key.clone();
-                self.settings.scholar.default_import_dir = default_import_dir.clone();
+            ScholarPaneEvent::SaveSnapshotPath(snapshot_path) => {
                 self.settings.scholar.snapshot_path = snapshot_path.clone();
                 self.persist_settings(cx);
+            }
+            ScholarPaneEvent::OpenApiSettings => {
+                self.open_preferences(true, window, cx);
             }
             ScholarPaneEvent::PickSnapshotFile => {
                 let dialog = rfd::AsyncFileDialog::new()

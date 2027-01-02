@@ -12,13 +12,15 @@ use std::{
 
 use chrono::Datelike;
 use folio_scholar::{
-    AutocompleteItem, ImportProgress, LatexSourceStatus, Paper, RecentQuery, ScholarService,
-    SearchFilter, SearchMode, SearchQuery, SnapshotScope, SortBy, StoreStats, bibtex_variants,
+    AutocompleteItem, BibtexVariants, ImportProgress, LatexSourceStatus, Paper, RecentQuery,
+    ScholarService, SearchFilter, SearchMode, SearchQuery, SnapshotScope, SortBy, StoreStats,
+    bibtex_variants,
 };
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
     component::{
+        ActiveTheme as _,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         progress::Progress,
@@ -50,13 +52,18 @@ pub enum ScholarPaneEvent {
         rel_path: String,
         split: bool,
     },
-    SaveSettings {
-        s2_api_key: String,
-        default_import_dir: String,
-        snapshot_path: String,
-    },
+    SaveSnapshotPath(String),
+    OpenApiSettings,
     PickSnapshotFile,
     Notify(String),
+}
+
+#[derive(Clone, Debug)]
+struct CiteModalState {
+    paper_key: String,
+    paper_title: String,
+    variants: BibtexVariants,
+    use_arxiv_variant: bool,
 }
 
 const CS_CATEGORIES: &[(&str, Option<&str>)] = &[
@@ -114,8 +121,8 @@ pub struct ScholarPane {
     scroll: ScrollHandle,
 
     search_input: Entity<InputState>,
-    s2_key_input: Entity<InputState>,
-    import_dir_input: Entity<InputState>,
+    cite_modal: Option<CiteModalState>,
+    cite_scroll: ScrollHandle,
 
     mode: SearchMode,
     filter: SearchFilter,
@@ -196,19 +203,6 @@ impl ScholarPane {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(s::SEARCH_PLACEHOLDER_LOCAL.get())
         });
-        let s2_key_input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .placeholder(s::SETTINGS_S2_KEY_PLACEHOLDER.get());
-            if !initial_settings.s2_api_key.is_empty() {
-                input.set_value(initial_settings.s2_api_key.clone(), window, cx);
-            }
-            input
-        });
-        let import_dir_input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("papers");
-            input.set_value(initial_settings.default_import_dir.clone(), window, cx);
-            input
-        });
 
         cx.subscribe_in(
             &search_input,
@@ -237,8 +231,8 @@ impl ScholarPane {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             search_input,
-            s2_key_input,
-            import_dir_input,
+            cite_modal: None,
+            cite_scroll: ScrollHandle::new(),
             mode: SearchMode::LocalArxiv,
             filter: SearchFilter::default(),
             year_preset: YearPreset::Any,
@@ -289,16 +283,13 @@ impl ScholarPane {
         };
         self.search_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
-        self.s2_key_input.update(cx, |input, cx| {
-            input.set_placeholder(s::SETTINGS_S2_KEY_PLACEHOLDER.get(), window, cx)
-        });
         cx.notify();
     }
 
     pub fn apply_settings(
         &mut self,
         settings: &ScholarSettings,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(svc) = &self.service {
@@ -306,16 +297,6 @@ impl ScholarPane {
             svc.set_s2_api_key(key);
         }
         self.snapshot_path = settings.snapshot_path.clone();
-        self.s2_key_input.update(cx, |input, cx| {
-            if input.value().as_str() != settings.s2_api_key {
-                input.set_value(settings.s2_api_key.clone(), window, cx);
-            }
-        });
-        self.import_dir_input.update(cx, |input, cx| {
-            if input.value().as_str() != settings.default_import_dir {
-                input.set_value(settings.default_import_dir.clone(), window, cx);
-            }
-        });
         cx.notify();
     }
 
@@ -386,17 +367,7 @@ impl ScholarPane {
         let scope = self.snapshot_scope;
 
         // Persist snapshot path for one-click resume next time.
-        let s2_key = self.s2_key_input.read(cx).value().trim().to_owned();
-        let import_dir = self.import_dir_input.read(cx).value().trim().to_owned();
-        cx.emit(ScholarPaneEvent::SaveSettings {
-            s2_api_key: s2_key,
-            default_import_dir: if import_dir.is_empty() {
-                "papers".to_owned()
-            } else {
-                import_dir
-            },
-            snapshot_path: path_str,
-        });
+        cx.emit(ScholarPaneEvent::SaveSnapshotPath(path_str));
 
         let (tx, rx) = async_channel::bounded::<ImportProgress>(8);
         let bg_svc = svc.clone();
@@ -771,25 +742,21 @@ impl ScholarPane {
         }
     }
 
-    fn save_inline_settings(&mut self, cx: &mut Context<Self>) {
-        let s2_api_key = self.s2_key_input.read(cx).value().trim().to_owned();
-        let raw_dir = self.import_dir_input.read(cx).value().trim().to_owned();
-        let default_import_dir = if raw_dir.is_empty() {
-            "papers".to_owned()
-        } else {
-            raw_dir
-        };
-        if let Some(svc) = &self.service {
-            let key_opt = (!s2_api_key.is_empty()).then(|| s2_api_key.clone());
-            svc.set_s2_api_key(key_opt);
-        }
-        cx.emit(ScholarPaneEvent::SaveSettings {
-            s2_api_key,
-            default_import_dir,
-            snapshot_path: self.snapshot_path.clone(),
+    fn open_cite_modal(&mut self, paper: &Paper, cx: &mut Context<Self>) {
+        self.cite_scroll.set_offset(point(px(0.), px(0.)));
+        self.cite_modal = Some(CiteModalState {
+            paper_key: paper.paper_key.clone(),
+            paper_title: paper.title.clone(),
+            variants: bibtex_variants(paper),
+            use_arxiv_variant: false,
         });
-        cx.emit(ScholarPaneEvent::Notify("已保存学术检索设置".to_owned()));
         cx.notify();
+    }
+
+    fn close_cite_modal(&mut self, cx: &mut Context<Self>) {
+        if self.cite_modal.take().is_some() {
+            cx.notify();
+        }
     }
 }
 
@@ -863,7 +830,7 @@ impl Render for ScholarPane {
             .text_color(accent)
             .bg(chip_active_bg)
             .label(mode_label)
-            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, {
+            .folio_dropdown_menu({
                 let entity = pane_entity.clone();
                 let current_mode = self.mode;
                 move |menu, _, _| {
@@ -1202,6 +1169,9 @@ impl Render for ScholarPane {
                     .inset_0()
                     .child(crate::ui::scrollbar_vertical(&self.scroll)),
             )
+            .when_some(self.cite_modal.clone(), |root, modal| {
+                root.child(self.render_cite_modal(&modal, palette, cx))
+            })
     }
 }
 
@@ -1249,9 +1219,18 @@ impl ScholarPane {
                 )
                 .child(
                     div()
+                        .id("scholar-open-s2-settings")
+                        .px(SPACING.inline_tight)
+                        .py(px(2.))
+                        .rounded(RADIUS.chip)
+                        .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(SPACING.inline)
+                        .hover(move |st| st.bg(hover_bg))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(ScholarPaneEvent::OpenApiSettings);
+                        }))
                         .child(
                             div()
                                 .size(px(6.))
@@ -1265,7 +1244,7 @@ impl ScholarPane {
                         .child(if s2_ready {
                             "S2 Key 已配置"
                         } else {
-                            "S2 未配置 Key"
+                            "前往「AI 与服务」配置 S2 Key"
                         }),
                 ),
         );
@@ -1375,7 +1354,7 @@ impl ScholarPane {
             })
             .text_size(px(12.))
             .label(format!("{cat_label} ▾"))
-            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, {
+            .folio_dropdown_menu({
                 let entity = pane_entity.clone();
                 let active_cat = self.filter.category.clone();
                 move |mut menu, _, _| {
@@ -1410,7 +1389,7 @@ impl ScholarPane {
             })
             .text_size(px(12.))
             .label(format!("{} ▾", self.year_preset.label()))
-            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, {
+            .folio_dropdown_menu({
                 let entity = pane_entity.clone();
                 let active = self.year_preset;
                 move |mut menu, _, _| {
@@ -1448,7 +1427,7 @@ impl ScholarPane {
             .bg(soft_bg)
             .text_size(px(12.))
             .label(format!("{sort_label} ▾"))
-            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, {
+            .folio_dropdown_menu({
                 let entity = pane_entity.clone();
                 let active = self.filter.sort_by;
                 move |menu, _, _| {
@@ -1593,103 +1572,8 @@ impl ScholarPane {
             .flex_col()
             .gap(SPACING.stack);
 
-        // Row 1: S2 API Key & Default Import Dir
+        // Cold-start arXiv snapshot import (S2 Key & default import folder live in Preferences -> AI & Services)
         panel = panel.child(
-            div()
-                .w_full()
-                .flex()
-                .items_end()
-                .gap(SPACING.stack)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(SPACING.inline_tight)
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_medium()
-                                .text_color(muted)
-                                .child(s::SETTINGS_S2_KEY_LABEL.get()),
-                        )
-                        .child(
-                            div()
-                                .h(px(30.))
-                                .px(SPACING.inline)
-                                .rounded(RADIUS.control)
-                                .bg(gpui_kit::rgb(palette.surface))
-                                .border_1()
-                                .border_color(border)
-                                .flex()
-                                .items_center()
-                                .child(
-                                    Input::new(&self.s2_key_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .w_full()
-                                        .px(SPACING.none)
-                                        .py(SPACING.none)
-                                        .text_size(px(12.5))
-                                        .text_color(text),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(180.))
-                        .flex()
-                        .flex_col()
-                        .gap(SPACING.inline_tight)
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_medium()
-                                .text_color(muted)
-                                .child(s::SETTINGS_IMPORT_DIR_LABEL.get()),
-                        )
-                        .child(
-                            div()
-                                .h(px(30.))
-                                .px(SPACING.inline)
-                                .rounded(RADIUS.control)
-                                .bg(gpui_kit::rgb(palette.surface))
-                                .border_1()
-                                .border_color(border)
-                                .flex()
-                                .items_center()
-                                .child(
-                                    Input::new(&self.import_dir_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .w_full()
-                                        .px(SPACING.none)
-                                        .py(SPACING.none)
-                                        .text_size(px(12.5))
-                                        .text_color(text),
-                                ),
-                        ),
-                )
-                .child(
-                    Button::new("scholar-save-settings")
-                        .ghost()
-                        .compact()
-                        .h(px(30.))
-                        .px(SPACING.inset)
-                        .rounded(RADIUS.control)
-                        .bg(chip_active_bg)
-                        .text_size(px(12.5))
-                        .text_color(accent)
-                        .label(s::BTN_SAVE.get())
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.save_inline_settings(cx);
-                        })),
-                ),
-        );
-
-        // Row 2: Cold-start arXiv snapshot import
-        panel = panel.child(div().h(px(1.)).w_full().bg(border)).child(
             div()
                 .w_full()
                 .flex()
@@ -1813,7 +1697,22 @@ impl ScholarPane {
                                         cx.emit(ScholarPaneEvent::PickSnapshotFile);
                                     })),
                             )
-                        }),
+                        })
+                        .child(
+                            Button::new("scholar-open-api-prefs")
+                                .ghost()
+                                .compact()
+                                .h(px(26.))
+                                .px(SPACING.inset_compact)
+                                .rounded(RADIUS.chip)
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .icon(crate::ui::icon(IconName::SlidersHorizontal).size(px(12.)))
+                                .label(s::BTN_OPEN_API_SETTINGS.get())
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(ScholarPaneEvent::OpenApiSettings);
+                                })),
+                        ),
                 ),
         );
 
@@ -1867,10 +1766,6 @@ impl ScholarPane {
         let authors_expanded = self.expanded_authors.contains(&key);
         let is_busy = self.busy_downloads.contains(&key);
         let is_refreshing = self.refreshing_papers.contains(&key);
-        let is_copied = self
-            .copied_bibtex
-            .as_ref()
-            .is_some_and(|(k, _)| k == &key);
 
         let imported_pdf_rel = self.imported_pdfs.get(&key).cloned().or_else(|| {
             paper
@@ -1927,12 +1822,6 @@ impl ScholarPane {
             meta_parts.push(id_label);
         }
         let meta_line = meta_parts.join("  ·  ");
-
-        // BibTeX variants
-        let bib = bibtex_variants(paper);
-        let bib_preferred = bib.preferred.clone();
-        let bib_arxiv = bib.arxiv_or_generated.clone();
-        let has_alt_bibtex = bib.preferred_is_official && bib.preferred != bib.arxiv_or_generated;
 
         let pane_entity = cx.entity();
 
@@ -2159,68 +2048,22 @@ impl ScholarPane {
             );
         }
 
-        // Quick action 1: Copy BibTeX (+ optional dropdown for arXiv BibTeX variant)
-        let copy_key = key.clone();
+        // Quick action 1: Cite (opens BibTeX preview modal)
+        let paper_for_cite = paper.clone();
         actions_left = actions_left.child(
-            div()
-                .flex()
-                .items_center()
+            Button::new(SharedString::from(format!("scholar-cite-{idx}")))
+                .ghost()
+                .compact()
+                .h(px(26.))
+                .px(SPACING.inline)
                 .rounded(RADIUS.chip)
                 .bg(soft_bg)
-                .child(
-                    Button::new(SharedString::from(format!("scholar-copy-bib-{idx}")))
-                        .ghost()
-                        .compact()
-                        .h(px(26.))
-                        .px(SPACING.inline)
-                        .rounded(RADIUS.chip)
-                        .text_size(px(12.))
-                        .when(is_copied, |b| b.text_color(gpui_kit::rgb(0x22c55e)))
-                        .icon(
-                            crate::ui::icon(if is_copied {
-                                IconName::Check
-                            } else {
-                                IconName::Copy
-                            })
-                            .size(px(12.5)),
-                        )
-                        .label(if is_copied {
-                            s::BTN_COPIED.get()
-                        } else {
-                            s::BTN_COPY_BIBTEX.get()
-                        })
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.copy_bibtex(copy_key.clone(), bib_preferred.clone(), cx);
-                        })),
-                )
-                .when(has_alt_bibtex, |wrap| {
-                    let e = pane_entity.clone();
-                    let k = key.clone();
-                    let arxiv_bib = bib_arxiv.clone();
-                    wrap.child(
-                        Button::new(SharedString::from(format!("scholar-bib-menu-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .w(px(20.))
-                            .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
-                            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                                let e1 = e.clone();
-                                let k1 = k.clone();
-                                let b1 = arxiv_bib.clone();
-                                menu.min_w(px(156.)).item(
-                                    FolioMenuItem::new(s::BTN_COPY_ARXIV_BIBTEX.get())
-                                        .icon(IconName::Copy)
-                                        .on_click(move |_, _, cx| {
-                                            e1.update(cx, |pane, cx| {
-                                                pane.copy_bibtex(k1.clone(), b1.clone(), cx);
-                                            });
-                                        }),
-                                )
-                            }),
-                    )
-                }),
+                .text_size(px(12.))
+                .icon(crate::ui::icon(IconName::TextQuote).size(px(12.5)))
+                .label(s::BTN_CITE.get())
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.open_cite_modal(&paper_for_cite, cx);
+                })),
         );
 
         // Quick action 2: Import / Open PDF
@@ -2311,7 +2154,7 @@ impl ScholarPane {
                             .w(px(20.))
                             .rounded(RADIUS.chip)
                             .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
-                            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();
                                 let p1 = p_custom.clone();
                                 menu.min_w(px(156.)).item(
@@ -2396,7 +2239,7 @@ impl ScholarPane {
                             .w(px(20.))
                             .rounded(RADIUS.chip)
                             .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
-                            .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();
                                 let e2 = e.clone();
                                 let p1 = p_proj.clone();
@@ -2481,5 +2324,228 @@ impl ScholarPane {
         );
 
         card.into_any_element()
+    }
+
+    fn render_cite_modal(
+        &self,
+        modal: &CiteModalState,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let accent = gpui_kit::rgb(palette.accent);
+        let border = fg_alpha(palette.border, if palette.is_dark() { 0.8 } else { 0.9 });
+        let code_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.035 });
+        let chip_active_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.2 } else { 0.12 });
+        let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.07 } else { 0.05 });
+
+        let has_alt = modal.variants.preferred_is_official
+            && modal.variants.preferred != modal.variants.arxiv_or_generated;
+        let bibtex_text = if has_alt && modal.use_arxiv_variant {
+            modal.variants.arxiv_or_generated.clone()
+        } else {
+            modal.variants.preferred.clone()
+        };
+        let is_copied = self
+            .copied_bibtex
+            .as_ref()
+            .is_some_and(|(k, _)| k == &modal.paper_key);
+
+        let copy_key = modal.paper_key.clone();
+        let copy_content = bibtex_text.clone();
+
+        div()
+            .id("scholar-cite-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0., 0., 0., if palette.is_dark() { 0.55 } else { 0.32 }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(SPACING.group)
+            .on_click(cx.listener(|pane, _, _, cx| {
+                pane.close_cite_modal(cx);
+            }))
+            .child(
+                div()
+                    .id("scholar-cite-dialog")
+                    .w_full()
+                    .max_w(px(620.))
+                    .p(SPACING.inset_surface)
+                    .rounded(RADIUS.card)
+                    .bg(gpui_kit::rgb(palette.surface))
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACING.stack)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(SPACING.stack)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_semibold()
+                                            .text_color(text)
+                                            .child(s::CITE_MODAL_TITLE.get()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(muted)
+                                            .text_ellipsis()
+                                            .child(modal.paper_title.clone()),
+                                    ),
+                            )
+                            .child(
+                                Button::new("scholar-cite-close")
+                                    .ghost()
+                                    .compact()
+                                    .size(px(26.))
+                                    .rounded(RADIUS.chip)
+                                    .icon(crate::ui::icon(IconName::Close).size(px(14.)))
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.close_cite_modal(cx);
+                                    })),
+                            ),
+                    )
+                    .when(has_alt, |col| {
+                        col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .child(
+                                    Button::new("scholar-cite-var-official")
+                                        .ghost()
+                                        .compact()
+                                        .h(px(26.))
+                                        .px(SPACING.inset_compact)
+                                        .rounded(RADIUS.chip)
+                                        .bg(if !modal.use_arxiv_variant {
+                                            chip_active_bg
+                                        } else {
+                                            soft_bg
+                                        })
+                                        .when(!modal.use_arxiv_variant, |b| b.text_color(accent))
+                                        .text_size(px(12.))
+                                        .label(s::CITE_VARIANT_OFFICIAL.get())
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            if let Some(m) = pane.cite_modal.as_mut() {
+                                                m.use_arxiv_variant = false;
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("scholar-cite-var-arxiv")
+                                        .ghost()
+                                        .compact()
+                                        .h(px(26.))
+                                        .px(SPACING.inset_compact)
+                                        .rounded(RADIUS.chip)
+                                        .bg(if modal.use_arxiv_variant {
+                                            chip_active_bg
+                                        } else {
+                                            soft_bg
+                                        })
+                                        .when(modal.use_arxiv_variant, |b| b.text_color(accent))
+                                        .text_size(px(12.))
+                                        .label(s::CITE_VARIANT_ARXIV.get())
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            if let Some(m) = pane.cite_modal.as_mut() {
+                                                m.use_arxiv_variant = true;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_h(px(280.))
+                            .rounded(RADIUS.control)
+                            .bg(code_bg)
+                            .border_1()
+                            .border_color(border)
+                            .child(
+                                div()
+                                    .id("scholar-cite-bibtex-scroll")
+                                    .w_full()
+                                    .max_h(px(280.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.cite_scroll)
+                                    .p(SPACING.inset)
+                                    .text_size(px(12.5))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_color(text)
+                                    .child(bibtex_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                Button::new("scholar-cite-copy")
+                                    .ghost()
+                                    .compact()
+                                    .h(px(30.))
+                                    .px(SPACING.inset)
+                                    .rounded(RADIUS.control)
+                                    .bg(if is_copied {
+                                        fg_alpha(0x22c55e, 0.14)
+                                    } else {
+                                        chip_active_bg
+                                    })
+                                    .text_size(px(12.5))
+                                    .text_color(if is_copied {
+                                        gpui_kit::rgb(0x22c55e)
+                                    } else {
+                                        accent
+                                    })
+                                    .icon(
+                                        crate::ui::icon(if is_copied {
+                                            IconName::Check
+                                        } else {
+                                            IconName::Copy
+                                        })
+                                        .size(px(13.)),
+                                    )
+                                    .label(if is_copied {
+                                        s::BTN_COPIED.get()
+                                    } else {
+                                        s::BTN_COPY_BIBTEX.get()
+                                    })
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.copy_bibtex(
+                                            copy_key.clone(),
+                                            copy_content.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }

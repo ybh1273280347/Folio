@@ -217,6 +217,13 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "ai magpie gateway base url model exa qianfan 网关 模型 密钥",
     },
     SearchEntry {
+        id: "scholar-service",
+        tab: PreferencesTab::Api,
+        scroll_hint_px: 260.,
+        title: p::SCHOLAR_SERVICE_TITLE,
+        keywords: "scholar semantic s2 api key papers import arxiv 学术 论文 检索 密钥 导入目录",
+    },
+    SearchEntry {
         id: "rag-ocr",
         tab: PreferencesTab::Api,
         scroll_hint_px: 340.,
