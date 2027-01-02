@@ -524,7 +524,7 @@ pub fn parse_bib_entries(rel_path: &str, text: &str) -> Vec<CitationEntry> {
                     entry.arxiv_id = crate::bib::normalize_arxiv_key(&value)
                         .or_else(|| (!value.is_empty()).then_some(value));
                 }
-                "url" | "note" | "howpublished" => {
+                "url" | "note" | "howpublished" | "volume" => {
                     if entry.arxiv_id.is_none()
                         && let Some(id) = crate::bib::extract_arxiv_id_from_text(&value)
                     {

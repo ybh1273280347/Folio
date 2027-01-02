@@ -88,6 +88,7 @@ pub fn extract_arxiv_id_from_text(raw: &str) -> Option<String> {
     let lower = trimmed.to_ascii_lowercase();
     let mentions_arxiv = lower.contains("arxiv")
         || lower.contains("10.48550/")
+        || lower.starts_with("abs/")
         || looks_like_bare_arxiv(trimmed);
     if !mentions_arxiv {
         return None;
@@ -398,6 +399,14 @@ mod tests {
             }
             other => panic!("expected Append, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn extracts_arxiv_from_s2_abs_volume() {
+        let bib = "@Article{Brown2020LanguageMA,\n  journal = {ArXiv},\n  volume = {abs/2005.14165},\n  title = {Language Models are Few-Shot Learners}\n}\n";
+        let entries = parse_bib_entries("references.bib", bib);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].arxiv_id.as_deref(), Some("2005.14165"));
     }
 
     #[test]

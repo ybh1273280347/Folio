@@ -1385,35 +1385,52 @@ impl Workspace {
         ))
     }
 
-    /// Return the project-relative imported PDF path when the `.tex` editor cursor sits
-    /// on a `\cite{key}` that matches an imported PDF in the active project.
-    pub(super) fn cited_pdf_at_editor_cursor(
+    /// Return the project-relative imported PDF path when the mouse click position
+    /// (preferred) or editor caret sits on a `\cite{key}` that matches an imported PDF
+    /// in the active project.
+    pub(super) fn cited_pdf_at_editor_position(
         &self,
         editor: &Entity<EditorState>,
+        mouse_pos: Option<Point<Pixels>>,
         cx: &gpui_kit::App,
     ) -> Option<String> {
         let root = self.canonical_project_root()?;
         let ed = editor.read(cx);
         let rope = ed.text();
-        let offset = ed.selected_range().start.min(rope.len());
-        let pos = rope.offset_to_position(offset);
-        let line_start = rope.line_start_offset(pos.line as usize);
-        let line_text = rope.slice_line(pos.line as usize).to_string();
-        let local_offset = offset.saturating_sub(line_start).min(line_text.len());
-        let SymbolAtCursor::Citation { key, .. } =
-            folio_latex_core::navigation::symbol_at_offset(&line_text, local_offset)?
-        else {
-            return None;
+        let len = rope.len();
+
+        let hit_offset = mouse_pos.and_then(|pos| {
+            ed.hit_test(pos).and_then(|h| match h.area {
+                InputHitArea::Text { offset, .. } => Some(offset.min(len)),
+                _ => None,
+            })
+        });
+        let caret_offset = ed.selected_range().start.min(len);
+
+        let resolve_at = |offset: usize| -> Option<String> {
+            let pos = rope.offset_to_position(offset);
+            let line_start = rope.line_start_offset(pos.line as usize);
+            let line_text = rope.slice_line(pos.line as usize).to_string();
+            let local_offset = offset.saturating_sub(line_start).min(line_text.len());
+            let SymbolAtCursor::Citation { key, .. } =
+                folio_latex_core::navigation::symbol_at_offset(&line_text, local_offset)?
+            else {
+                return None;
+            };
+            let rel = self
+                .latex
+                .cite_scholar_meta
+                .read()
+                .ok()?
+                .get(&key)?
+                .imported_pdf_rel
+                .clone()?;
+            root.join(&rel).is_file().then_some(rel)
         };
-        let rel = self
-            .latex
-            .cite_scholar_meta
-            .read()
-            .ok()?
-            .get(&key)?
-            .imported_pdf_rel
-            .clone()?;
-        root.join(&rel).is_file().then_some(rel)
+
+        hit_offset
+            .and_then(resolve_at)
+            .or_else(|| resolve_at(caret_offset))
     }
 
     pub(super) fn open_cited_pdf_in_split(

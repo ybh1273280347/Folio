@@ -2497,7 +2497,7 @@ impl Workspace {
                 zoom_hud_id.and_then(|hud_id| self.editor_zoom_hud.render(hud_id)),
                 |area, hud| area.child(hud),
             )
-            .folio_context_menu(move |menu, _, cx| {
+            .folio_context_menu(move |menu, window, cx| {
                 let ask_editor = menu_editor.clone();
                 let ask_path = ask_path.clone();
                 let ask_source = ask_source.clone();
@@ -2509,7 +2509,11 @@ impl Workspace {
                         .unwrap_or(false);
                 if is_tex_source
                     && let Ok(Some(cited_pdf_rel)) = workspace.read_with(cx, |app, cx| {
-                        app.cited_pdf_at_editor_cursor(&menu_editor, cx)
+                        app.cited_pdf_at_editor_position(
+                            &menu_editor,
+                            Some(window.mouse_position()),
+                            cx,
+                        )
                     })
                 {
                     let pdf_workspace = workspace.clone();
