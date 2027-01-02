@@ -407,17 +407,24 @@ impl FolioMenu {
                     if menu.submenu_hovered || trigger_still_hovered {
                         return;
                     }
+                    let now = std::time::Instant::now();
                     let still_protected = menu.submenu_safe_triangle.is_some_and(|tri| {
                         menu.last_pointer.is_some_and(|pos| {
                             tri.protects(pos, menu.pointer_velocity.last_position())
                         })
-                    });
+                    }) && menu.pointer_velocity.is_fast(now);
                     if still_protected {
                         menu.submenu_safe_triangle = None;
                         menu.schedule_submenu_close(window, cx);
                         return;
                     }
                     menu.submenu_safe_triangle = None;
+                    if let Some(next_ix) = menu.submenu_trigger_hovered
+                        && menu.open_submenu != Some(next_ix)
+                    {
+                        menu.open_submenu_now(next_ix, cx);
+                        return;
+                    }
                     if let Some(closed_ix) = menu.open_submenu.take() {
                         menu.submenu_selected_index = None;
                         if menu.selected_index == Some(closed_ix) {
@@ -936,16 +943,26 @@ impl Render for FolioMenu {
                                             }
                                         }
                                         if menu.open_submenu == Some(ix) {
-                                            if !menu.submenu_hovered
-                                                && let (Some(pos), Some(bounds)) =
-                                                    (menu.last_pointer, menu.submenu_bounds.get())
-                                            {
-                                                menu.submenu_safe_triangle =
-                                                    super::SafeTriangle::from_panel(
-                                                        pos, bounds, 12.0,
-                                                    );
+                                            // If hover-enter already fired for another submenu
+                                            // trigger, preserve its pending open timer instead
+                                            // of clobbering it with a close timer.
+                                            let switched_to_other_trigger = menu
+                                                .submenu_trigger_hovered
+                                                .is_some_and(|other| other != ix);
+                                            if !switched_to_other_trigger {
+                                                if !menu.submenu_hovered
+                                                    && let (Some(pos), Some(bounds)) = (
+                                                        menu.last_pointer,
+                                                        menu.submenu_bounds.get(),
+                                                    )
+                                                {
+                                                    menu.submenu_safe_triangle =
+                                                        super::SafeTriangle::from_panel(
+                                                            pos, bounds, 12.0,
+                                                        );
+                                                }
+                                                menu.schedule_submenu_close(window, cx);
                                             }
-                                            menu.schedule_submenu_close(window, cx);
                                         } else if menu.selected_index == Some(ix)
                                             && !window.last_input_was_keyboard()
                                         {
@@ -1365,7 +1382,12 @@ impl Render for FolioMenu {
                                 menu.submenu_selected_index = None;
                                 cx.notify();
                             }
-                            menu.schedule_submenu_close(window, cx);
+                            let switched_to_other_trigger = menu
+                                .submenu_trigger_hovered
+                                .is_some_and(|other| Some(other) != menu.open_submenu);
+                            if !switched_to_other_trigger {
+                                menu.schedule_submenu_close(window, cx);
+                            }
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

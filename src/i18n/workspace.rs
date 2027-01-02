@@ -655,3 +655,98 @@ pub fn report_duplicated_tree_items(count: usize, single_name: Option<&str>) -> 
         (Locale::En, _, _) => format!("Duplicated {count} items"),
     }
 }
+
+// Unified create & import menu / dialogs
+pub const MENU_IMPORT_SECTION: BiText = BiText::new("导入", "Import");
+pub const MENU_IMPORT_LOCAL: BiText = BiText::new("从本地文件导入…", "Import Local Files…");
+pub const MENU_IMPORT_URL: BiText = BiText::new("从 URL 导入…", "Import from URL…");
+pub const MENU_IMPORT_SCHOLAR: BiText = BiText::new("从学术资源库导入…", "Import from Scholar…");
+pub const DIALOG_IMPORT_LOCAL_TITLE: BiText = BiText::new("选择要导入的文件", "Select Files to Import");
+pub const IMPORT_TARGET_ROOT: BiText = BiText::new("项目根目录", "Project Root");
+pub const IMPORT_BTN: BiText = BiText::new("导入", "Import");
+pub const IMPORT_IMPORTING: BiText = BiText::new("导入中…", "Importing…");
+
+// URL import modal & errors
+pub const MODAL_IMPORT_URL_TITLE: BiText = BiText::new("从 URL 导入", "Import from URL");
+pub const IMPORT_URL_PLACEHOLDER: BiText = BiText::new(
+    "https://example.com/paper.pdf 或可下载的 HTML 链接",
+    "https://example.com/paper.pdf or downloadable HTML URL",
+);
+pub const IMPORT_URL_FILENAME_PLACEHOLDER: BiText = BiText::new(
+    "文件名（留空自动识别）",
+    "File name (auto-detect if empty)",
+);
+pub const ERR_IMPORT_URL_INVALID: BiText = BiText::new(
+    "请输入有效的 http:// 或 https:// 链接。",
+    "Please enter a valid http:// or https:// URL.",
+);
+pub const ERR_IMPORT_URL_EMPTY: BiText = BiText::new(
+    "远程返回内容为空，未导入。",
+    "Remote response was empty; nothing imported.",
+);
+pub const ERR_IMPORT_URL_WRITE_FAILED: BiText = BiText::new(
+    "保存下载文件失败",
+    "Failed to save downloaded file",
+);
+
+pub fn err_import_url_failed(detail: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("下载失败：{detail}"),
+        Locale::En => format!("Download failed: {detail}"),
+    }
+}
+
+pub fn err_import_url_http_status(status: u16) -> String {
+    match locale() {
+        Locale::ZhCn => format!("链接返回 HTTP {status}，无法下载。"),
+        Locale::En => format!("URL returned HTTP {status}; cannot download."),
+    }
+}
+
+pub fn err_import_url_unsupported_type(mime: &str) -> String {
+    match (locale(), mime.is_empty()) {
+        (Locale::ZhCn, true) => "该链接指向的文件类型不受 Folio 支持。".to_owned(),
+        (Locale::ZhCn, false) => format!("不支持的文件类型（{mime}），仅支持 Folio 可打开的资料格式。"),
+        (Locale::En, true) => "The file type at this URL is not supported by Folio.".to_owned(),
+        (Locale::En, false) => format!("Unsupported file type ({mime}); only Folio-supported formats can be imported."),
+    }
+}
+
+pub fn err_import_url_content_mismatch(expected: &str, actual: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("下载内容与 .{expected} 格式不匹配（实际返回 {actual}）。"),
+        Locale::En => format!("Downloaded content does not match .{expected} (got {actual})."),
+    }
+}
+
+pub fn report_imported_url(path: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已从 URL 导入：{path}"),
+        Locale::En => format!("Imported from URL: {path}"),
+    }
+}
+
+// Scholar quick-import modal
+pub const MODAL_IMPORT_SCHOLAR_TITLE: BiText = BiText::new("从学术资源库导入", "Import from Scholar");
+pub const IMPORT_SCHOLAR_ID_PLACEHOLDER: BiText = BiText::new(
+    "输入 arXiv ID、DOI、Semantic Scholar ID 或链接",
+    "arXiv ID, DOI, Semantic Scholar ID, or URL",
+);
+pub const IMPORT_SCHOLAR_LOOKUP: BiText = BiText::new("定位", "Locate");
+pub const IMPORT_SCHOLAR_LOOKING_UP: BiText = BiText::new("定位中…", "Locating…");
+pub const IMPORT_SCHOLAR_EXACT_ID_HINT: BiText = BiText::new(
+    "请输入精确论文 ID（如 1706.03762、10.1145/... 或论文链接）。",
+    "Enter an exact paper ID (e.g. 1706.03762, 10.1145/..., or paper URL).",
+);
+pub const IMPORT_SCHOLAR_OPEN_SEARCH: BiText = BiText::new("打开学术检索", "Open Scholar Search");
+pub const IMPORT_SCHOLAR_NOT_FOUND: BiText = BiText::new(
+    "未找到匹配的论文，请核对论文 ID。",
+    "No matching paper found. Please check the paper ID.",
+);
+pub const IMPORT_SCHOLAR_FORMAT_PDF: BiText = BiText::new("PDF 文档", "PDF Document");
+pub const IMPORT_SCHOLAR_FORMAT_LATEX: BiText = BiText::new("LaTeX 源码", "LaTeX Source");
+pub const IMPORT_SCHOLAR_NO_PDF: BiText = BiText::new("暂无开放获取 PDF", "No open-access PDF");
+pub const IMPORT_SCHOLAR_LATEX_ARXIV_ONLY: BiText = BiText::new("仅 arXiv 论文支持", "arXiv papers only");
+pub const IMPORT_SCHOLAR_LATEX_PDF_ONLY: BiText = BiText::new("该论文仅提供 PDF", "PDF-only submission");
+pub const IMPORT_SCHOLAR_ALREADY_IN_PROJECT: BiText = BiText::new("项目中已存在", "In project");
+

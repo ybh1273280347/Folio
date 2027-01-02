@@ -293,18 +293,22 @@ impl Focusable for ScholarPane {
 impl ScholarPane {
     pub fn new(
         initial_settings: &ScholarSettings,
+        shared_service: Option<Arc<ScholarService>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (service, init_error) = match storage::scholar_db_path()
-            .map_err(|e| e.to_string())
-            .and_then(|path| {
-                let key = (!initial_settings.s2_api_key.trim().is_empty())
-                    .then(|| initial_settings.s2_api_key.clone());
-                ScholarService::open(path, key).map(Arc::new)
-            }) {
-            Ok(svc) => (Some(svc), None),
-            Err(err) => (None, Some(err)),
+        let (service, init_error) = match shared_service {
+            Some(svc) => (Some(svc), None),
+            None => match storage::scholar_db_path()
+                .map_err(|e| e.to_string())
+                .and_then(|path| {
+                    let key = (!initial_settings.s2_api_key.trim().is_empty())
+                        .then(|| initial_settings.s2_api_key.clone());
+                    ScholarService::open(path, key).map(Arc::new)
+                }) {
+                Ok(svc) => (Some(svc), None),
+                Err(err) => (None, Some(err)),
+            },
         };
 
         let recent_queries = service
@@ -379,12 +383,17 @@ impl ScholarPane {
         }
     }
 
-    pub fn service(&self) -> Option<Arc<ScholarService>> {
-        self.service.clone()
-    }
-
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn search_for(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_value(query.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        self.autocomplete_open = false;
+        self.execute_search(query, false, cx);
     }
 
     pub fn refresh_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {

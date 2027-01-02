@@ -516,6 +516,7 @@ impl Render for Workspace {
                 if app.show_preferences
                     || app.dialogs.blocks_workspace()
                     || app.tree.name_dialog_open()
+                    || app.tree.import_modal_open()
                 {
                     cx.propagate();
                     return;
@@ -533,6 +534,7 @@ impl Render for Workspace {
                 if app.show_preferences
                     || app.dialogs.blocks_workspace()
                     || app.tree.name_dialog_open()
+                    || app.tree.import_modal_open()
                     || app.image_lightbox.is_some()
                     || app.table_lightbox.is_some()
                     || app.database.is_fullscreen()
@@ -1241,6 +1243,9 @@ impl Render for Workspace {
             })
             .when_some(self.render_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))
+            })
+            .when_some(self.render_import_modal(window, cx), |app, modal| {
+                app.child(deferred(modal).with_priority(10))
             })
             .when_some(self.render_pdf_tools_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))

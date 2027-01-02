@@ -154,6 +154,7 @@ impl HttpTransport for MockBatchTransport {
             status: 200,
             final_url: req.url.to_owned(),
             content_type: "application/json".to_owned(),
+            content_disposition: None,
             body: self.batch_json.clone(),
         })
     }
