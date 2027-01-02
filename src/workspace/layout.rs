@@ -36,11 +36,9 @@ impl Render for Workspace {
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
         let scholar_open = self.scholar.is_open();
-        let modal_open = trash_open
-            || cards_open
-            || graph_open
-            || database_open
-            || scholar_open
+        let special_tab_open = cards_open || graph_open || database_open || scholar_open;
+        let full_overlay_open = self.database.is_fullscreen();
+        let window_overlay_open = trash_open
             || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
             || self.show_preferences
             || self.is_project_menu_open()
@@ -51,7 +49,8 @@ impl Render for Workspace {
             || self.latex.bib_add.is_some()
             || self.image_lightbox.is_some()
             || self.table_lightbox.is_some()
-            || self.database.is_fullscreen();
+            || full_overlay_open;
+        let modal_open = special_tab_open || window_overlay_open;
         let right_panel_visible = self.right_panel.is_open();
         let maximized = right_panel_visible && self.right_panel.is_maximized();
         let has_active_drag = cx.has_active_drag();
@@ -63,9 +62,14 @@ impl Render for Workspace {
         }
         // Native WebView2 child windows sit above GPUI and would intercept the drop.
         self.documents.sync_pane_visibility(
-            self.zen_mode, cards_open || graph_open || database_open || scholar_open, modal_open || show_work_area_drop, window, cx,
+            self.zen_mode,
+            special_tab_open,
+            full_overlay_open,
+            window_overlay_open || show_work_area_drop,
+            window,
+            cx,
         );
-        self.build.sync_preview_visibility(!self.zen_mode && !cards_open && !graph_open && !database_open && !scholar_open, window, cx);
+        self.build.sync_preview_visibility(!self.zen_mode && !full_overlay_open, window, cx);
         let resolved_target = self.compile_target();
         let engine = self.projects.directory().map(|project| {
             resolved_target

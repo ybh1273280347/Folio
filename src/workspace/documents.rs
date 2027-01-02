@@ -777,23 +777,49 @@ impl Documents {
         }
     }
 
+    /// Compute whether a document pane is currently visible on screen.
+    /// Special primary-slot views (Scholar / Cards / Graph / Database) only occlude
+    /// `PaneRole::Tab` panes; side-by-side `PaneRole::Reading` panes remain visible
+    /// unless zen mode or a full-workspace overlay hides them.
+    fn pane_is_visible(&self, key: &PaneKey, zen: bool, tab_occluded: bool, full_occluded: bool) -> bool {
+        if full_occluded {
+            return false;
+        }
+        match key.role {
+            PaneRole::Reading => !zen,
+            PaneRole::Tab => !tab_occluded && key.path == self.active,
+        }
+    }
+
     /// Native web surfaces must be hidden behind in-window overlays.
-    pub(super) fn sync_pane_visibility(&self, zen: bool, trash_open: bool, modal_open: bool, window: &mut Window, cx: &mut App) {
-        let visible = |key: &PaneKey| (!zen && key.role == PaneRole::Reading) || key.path == self.active;
+    pub(super) fn sync_pane_visibility(
+        &self,
+        zen: bool,
+        tab_occluded: bool,
+        full_occluded: bool,
+        web_overlay_open: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         for (key, pane) in &self.markdown_panes {
-            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), cx));
+            let show = self.pane_is_visible(key, zen, tab_occluded, full_occluded);
+            pane.update(cx, |pane, cx| pane.set_visible(show, cx));
         }
         for (key, pane) in &self.image_panes {
-            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
+            let show = self.pane_is_visible(key, zen, tab_occluded, full_occluded);
+            pane.update(cx, |pane, cx| pane.set_visible(show, window, cx));
         }
         for (key, pane) in &self.pdf_panes {
-            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
+            let show = self.pane_is_visible(key, zen, tab_occluded, full_occluded);
+            pane.update(cx, |pane, cx| pane.set_visible(show, window, cx));
         }
         for (key, pane) in &self.html_panes {
-            pane.update(cx, |pane, cx| pane.set_visible(!modal_open && visible(key), window, cx));
+            let show = !web_overlay_open && self.pane_is_visible(key, zen, tab_occluded, full_occluded);
+            pane.update(cx, |pane, cx| pane.set_visible(show, window, cx));
         }
         for (key, pane) in &self.drawio_panes {
-            pane.update(cx, |pane, cx| pane.set_visible(!modal_open && visible(key), window, cx));
+            let show = !web_overlay_open && self.pane_is_visible(key, zen, tab_occluded, full_occluded);
+            pane.update(cx, |pane, cx| pane.set_visible(show, window, cx));
         }
     }
 
@@ -2063,5 +2089,26 @@ mod tab_reorder_tests {
         let docs = docs_with(&["a.md", "b.md", "c.md"], &["a.md", "b.md", "c.md"]);
         assert_eq!(docs.other_tabs("b.md"), vec!["a.md", "c.md"]);
         assert!(docs_with(&["a.md"], &["a.md"]).other_tabs("a.md").is_empty());
+    }
+
+    #[test]
+    fn special_primary_tab_keeps_side_by_side_reading_pane_visible() {
+        let mut docs = docs_with(&["a.pdf"], &["a.pdf"]);
+        docs.active = "a.pdf".to_owned();
+        let tab_key = super::PaneKey::tab("a.pdf");
+        let reading_key = super::PaneKey::reading("papers/ref.pdf");
+
+        // When Scholar/Cards/Graph/Database occupies the primary tab slot, the primary tab is
+        // hidden while the side-by-side reading pane stays visible.
+        assert!(!docs.pane_is_visible(&tab_key, false, true, false));
+        assert!(docs.pane_is_visible(&reading_key, false, true, false));
+
+        // Zen mode or full-workspace occlusion hides the reading pane.
+        assert!(!docs.pane_is_visible(&reading_key, true, true, false));
+        assert!(!docs.pane_is_visible(&reading_key, false, true, true));
+
+        // Normal mode shows both active tab and reading pane.
+        assert!(docs.pane_is_visible(&tab_key, false, false, false));
+        assert!(docs.pane_is_visible(&reading_key, false, false, false));
     }
 }
