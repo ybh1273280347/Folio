@@ -1005,6 +1005,7 @@ impl Render for DatabasePane {
             .child(toolbar)
             .child(
                 div()
+                    .id("db-table-drop-area")
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -1012,6 +1013,40 @@ impl Render for DatabasePane {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .when(!is_instant && is_manual, |area| {
+                        area.drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+                            style
+                                .border_2()
+                                .border_color(accent)
+                                .bg(palette.accent_alpha(0.06))
+                        })
+                        .on_drop(cx.listener(
+                            |_, dragged: &crate::terminal::DraggedPaths, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DatabaseEvent::DropProjectPaths {
+                                    paths: dragged.0.clone(),
+                                    source_project: dragged.1.clone(),
+                                });
+                            },
+                        ))
+                    })
+                    .when(!is_instant, |area| {
+                        area.drag_over::<crate::terminal::DraggedFolder>(move |style, _, _, _| {
+                            style
+                                .border_2()
+                                .border_color(accent)
+                                .bg(palette.accent_alpha(0.06))
+                        })
+                        .on_drop(cx.listener(
+                            |_, dragged: &crate::terminal::DraggedFolder, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DatabaseEvent::DropProjectFolder {
+                                    folder: dragged.0.clone(),
+                                    source_project: dragged.1.clone(),
+                                });
+                            },
+                        ))
+                    })
                     .child(table_content)
                     .when_some(find_bar, |container, bar| container.child(bar))
                     .when_some(batch_bar, |container, bar| container.child(bar)),

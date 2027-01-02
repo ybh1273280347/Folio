@@ -573,6 +573,14 @@ impl Documents {
         !self.base_panes.is_empty()
     }
 
+    pub(super) fn active_base_pane(&self) -> Option<&Entity<DatabasePane>> {
+        self.base_panes.get(&PaneKey::tab(&self.active))
+    }
+
+    pub(super) fn reading_base_pane(&self, path: &str) -> Option<&Entity<DatabasePane>> {
+        self.base_panes.get(&PaneKey::reading(path))
+    }
+
     pub(super) fn apply_base_schema(&self, schema: &folio_properties::PropertySchema, cx: &mut App) {
         for pane in self.base_panes.values() {
             pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));

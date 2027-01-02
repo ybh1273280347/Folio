@@ -41,8 +41,9 @@ pub const ROW_MENU_UNTRACK: BiText = BiText::new("移出此表", "Remove from Vi
 pub const ROW_UNTRACK_TOOLTIP: BiText = BiText::new("移出此表（保留原文件）", "Remove from View (keeps file)");
 pub const BTN_BATCH_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
 pub const EMPTY_MANUAL_HINT: BiText = BiText::new("暂无跟踪文件，可添加或从左侧拖入", "No tracked files yet — add or drop files here");
-pub const DROP_ADD_FILES_HINT: BiText = BiText::new("松开以加入当前数据库（不移动原文件）", "Drop to track in this database (keeps original paths)");
-pub const DROP_SET_FOLDER_HINT: BiText = BiText::new("松开以切换数据源目录", "Drop to set source folder");
+pub const MENU_ADD_TO_DATABASE: BiText = BiText::new("添加到数据库", "Add to Database");
+pub const MENU_NEW_MANUAL_BASE: BiText = BiText::new("新建自选数据库…", "New Manual Database…");
+pub const DEFAULT_MANUAL_BASE_NAME: BiText = BiText::new("自选追踪", "Tracked Files");
 
 pub const LOGIC_ALL: BiText = BiText::new("所有", "all");
 pub const LOGIC_ANY: BiText = BiText::new("任一", "any");

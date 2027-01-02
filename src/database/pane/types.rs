@@ -131,6 +131,14 @@ pub enum DatabaseEvent {
         title: String,
         focus_table: bool,
     },
+    DropProjectPaths {
+        paths: Vec<PathBuf>,
+        source_project: Option<String>,
+    },
+    DropProjectFolder {
+        folder: String,
+        source_project: String,
+    },
     RequestRefresh,
     ToggleFullscreen,
     Focus,

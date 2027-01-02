@@ -56,7 +56,9 @@ impl Render for Workspace {
         let has_active_drag = cx.has_active_drag();
         self.tree.sync_drag_state(has_active_drag);
         let dragging_files = self.tree.is_dragging_files(has_active_drag);
-        let show_work_area_drop = dragging_files && !modal_open && !maximized;
+        let manual_base_accepts_drop = self.has_visible_manual_base_pane(cx);
+        let show_work_area_drop =
+            dragging_files && !modal_open && !maximized && !manual_base_accepts_drop;
         if dragging_files && !show_work_area_drop {
             self.tree.clear_work_area_drop_bounds();
         }

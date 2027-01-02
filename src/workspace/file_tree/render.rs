@@ -882,7 +882,7 @@ impl Workspace {
                         let rename = rename.clone();
                         let name = name.clone();
                         let delete = delete.clone();
-                        let (batch_selected, selected_count, has_selected_tex, selected_pdfs, build_busy, build_running) = {
+                        let (batch_selected, selected_count, has_selected_tex, selected_pdfs, selected_non_base, manual_bases, build_busy, build_running) = {
                             let app_ref = app.read(cx);
                             let count = app_ref.tree.selected_files.len();
                             let is_sel = app_ref.tree.selected_files.contains(&rename);
@@ -891,6 +891,13 @@ impl Workspace {
                                 .selected_files
                                 .iter()
                                 .any(|path| files::is_tex(Path::new(path)));
+                            let non_base: Vec<String> = app_ref
+                                .tree
+                                .selected_files
+                                .iter()
+                                .filter(|path| !files::is_base(path))
+                                .cloned()
+                                .collect();
                             let pdfs: Vec<PathBuf> = app_ref
                                 .projects
                                 .directory()
@@ -905,11 +912,14 @@ impl Workspace {
                                         .collect()
                                 })
                                 .unwrap_or_default();
+                            let manual_bases = app_ref.manual_base_files_in_project();
                             (
                                 is_sel && count > 1,
                                 count,
                                 has_tex,
                                 pdfs,
+                                non_base,
+                                manual_bases,
                                 app_ref.build.is_busy(),
                                 app_ref.build.is_running(),
                             )
@@ -1000,6 +1010,13 @@ impl Workspace {
                                             });
                                         }),
                                 )
+                                .when(!selected_non_base.is_empty(), |menu| {
+                                    menu.item(Workspace::add_to_database_submenu(
+                                        app.clone(),
+                                        selected_non_base.clone(),
+                                        manual_bases.clone(),
+                                    ))
+                                })
                                 .when(has_selected_tex, |menu| {
                                     menu.item(
                                         FolioMenuItem::new(
@@ -1175,6 +1192,13 @@ impl Workspace {
                                             })
                                         }),
                                 )
+                            })
+                            .when(!files::is_base(&rename), |menu| {
+                                menu.item(Workspace::add_to_database_submenu(
+                                    app.clone(),
+                                    vec![rename.clone()],
+                                    manual_bases.clone(),
+                                ))
                             })
                             .item(
                                 FolioMenuItem::new(
