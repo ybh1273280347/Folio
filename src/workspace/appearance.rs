@@ -237,9 +237,14 @@ impl Workspace {
         if palette_changed || fallback_changed || latin_scale_changed
             || previous.interface_font != settings.interface_font
             || previous.interface_font_size != settings.interface_font_size
+            || previous.handwritten_font != settings.handwritten_font
+            || previous.card_use_handwritten_font != settings.card_use_handwritten_font
+            || previous.markdown_font != settings.markdown_font
             || crate::theme::tool_typography(&previous) != crate::theme::tool_typography(settings)
         {
             crate::theme::apply_settings(settings, cx);
+            self.cards.apply_settings(settings, cx);
+            self.cards.notify(cx);
         }
         if previous.terminal != settings.terminal || palette_changed {
             self.terminal.update(cx, |pane, cx| pane.sync(&settings.terminal, settings.theme.palette, cx));
@@ -296,6 +301,7 @@ impl Workspace {
             self.documents.refresh_locale(window, cx);
             self.build.refresh_locale(window, cx);
             self.graph.refresh_locale(window, cx);
+            self.cards.refresh_locale(window, cx);
             self.database.refresh_locale(window, cx);
         }
         if locale_changed || fallback_changed || latin_scale_changed {

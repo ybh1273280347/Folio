@@ -379,6 +379,9 @@ impl Workspace {
                         self.refresh_active_markdown_backlinks(cx);
                     }
                     self.mark_database_file_dirty(path, cx);
+                    if files::is_card_markdown_path(path) {
+                        self.mark_cards_dirty(cx);
+                    }
                     self.schedule_rag_sync();
                     cx.notify();
                     Ok(RestoreOutcome::Restored)
@@ -419,6 +422,9 @@ impl Workspace {
                         self.refresh_active_markdown_backlinks(cx);
                     }
                     self.mark_database_file_dirty(path, cx);
+                    if files::is_card_markdown_path(path) {
+                        self.mark_cards_dirty(cx);
+                    }
                     self.schedule_rag_sync();
                     Ok(RestoreOutcome::Restored)
                 }

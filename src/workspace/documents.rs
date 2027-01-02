@@ -148,7 +148,7 @@ fn overwrite_base_at(
 /// A prepared Markdown edit uses the current draft and the revision it was based on.
 pub(super) struct MarkdownSnapshot {
     pub(super) text: String,
-    target: MarkdownWriteTarget,
+    pub(super) target: MarkdownWriteTarget,
 }
 
 pub(super) struct MarkdownWriteTarget {
@@ -675,6 +675,25 @@ impl Documents {
         }
     }
 
+    /// Notify all open Markdown panes (embedded sticky cards) and Canvas panes (sticky nodes)
+    /// that one or more `.card.md` notes changed. Optionally skips `skip_path` so live typing
+    /// inside a `.card.md` tab does not invalidate its own projection cache.
+    pub(super) fn notify_card_consumers(&self, cx: &mut App) {
+        self.notify_card_consumers_except(None, cx);
+    }
+
+    pub(super) fn notify_card_consumers_except(&self, skip_path: Option<&str>, cx: &mut App) {
+        for (key, pane) in &self.markdown_panes {
+            if skip_path.is_some_and(|p| key.path == p) {
+                continue;
+            }
+            pane.update(cx, |pane, cx| pane.notify_card_embeds_changed(cx));
+        }
+        for pane in self.canvas_panes.values() {
+            pane.update(cx, |pane, cx| pane.notify_cards_changed(cx));
+        }
+    }
+
     pub(super) fn apply_editor_appearance(&self, previous: &AppSettings, settings: &AppSettings, window: &mut Window, cx: &mut App) {
         if previous.show_line_numbers != settings.show_line_numbers {
             for document in self.open.values() {
@@ -694,6 +713,9 @@ impl Documents {
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
             // Open panes keep their code fills in the editor's style refinements.
             || previous.theme.palette.code_background != settings.theme.palette.code_background
+            || previous.theme.palette != settings.theme.palette
+            || previous.handwritten_font != settings.handwritten_font
+            || previous.card_use_handwritten_font != settings.card_use_handwritten_font
             || previous.text_color_presets != settings.text_color_presets
         {
             for pane in self.markdown_panes.values() {
@@ -702,9 +724,23 @@ impl Documents {
         }
         if previous.interface_font != settings.interface_font
             || previous.cjk_fallback_font != settings.cjk_fallback_font
+            || previous.handwritten_font != settings.handwritten_font
         {
             for pane in self.canvas_panes.values() {
                 pane.update(cx, |pane, cx| pane.refresh_typography(cx));
+            }
+        }
+        if previous.card_use_handwritten_font != settings.card_use_handwritten_font
+            || previous.markdown_font != settings.markdown_font
+        {
+            for pane in self.canvas_panes.values() {
+                pane.update(cx, |pane, cx| {
+                    pane.apply_card_appearance(
+                        settings.card_use_handwritten_font,
+                        settings.markdown_font.clone(),
+                        cx,
+                    );
+                });
             }
         }
         if previous.pdf_default_two_page != settings.pdf_default_two_page {
@@ -868,12 +904,17 @@ impl Workspace {
         let properties_changed = files::is_markdown(path)
             && document.buffer.frontmatter_yaml().as_deref()
                 != markdown_editor::split_frontmatter(&text).map(|header| header.yaml);
-        if document.buffer.set_text(text) {
+        let changed = document.buffer.set_text(text);
+        if changed {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
         if properties_changed {
             self.mark_database_file_dirty(path, cx);
+        }
+        if changed && files::is_card_markdown_path(path) {
+            self.cards.mark_dirty_only();
+            self.documents.notify_card_consumers_except(Some(path), cx);
         }
     }
 
@@ -890,12 +931,17 @@ impl Workspace {
         let properties_changed = files::is_markdown(path)
             && document.buffer.frontmatter_yaml().as_deref()
                 != snapshot.frontmatter_yaml().as_deref();
-        if document.buffer.set_snapshot(snapshot) {
+        let changed = document.buffer.set_snapshot(snapshot);
+        if changed {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
         if properties_changed {
             self.mark_database_file_dirty(path, cx);
+        }
+        if changed && files::is_card_markdown_path(path) {
+            self.cards.mark_dirty_only();
+            self.documents.notify_card_consumers_except(Some(path), cx);
         }
     }
 
@@ -1087,6 +1133,9 @@ impl Workspace {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);
                     self.refresh_active_markdown_backlinks(cx);
+                    if files::is_card_markdown_path(path) {
+                        self.mark_cards_dirty(cx);
+                    }
                 }
                 self.mark_database_file_dirty(path, cx);
                 self.schedule_rag_sync();
@@ -1137,6 +1186,9 @@ impl Workspace {
         let result = write.outcome;
         if result.is_ok() {
             self.documents.record_local_write(&full);
+            if files::is_card_markdown_path(path) && self.documents.open_buffer(path).is_none() {
+                self.mark_cards_dirty(cx);
+            }
             self.schedule_rag_sync();
         }
         Ok(result)
@@ -1162,16 +1214,22 @@ impl Workspace {
         &self,
         path: &Path,
     ) -> Result<MarkdownSnapshot, Failure> {
+        self.try_markdown_snapshot(path)?.ok_or_else(|| {
+            Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
+        })
+    }
+
+    pub(super) fn try_markdown_snapshot(&self, path: &Path) -> io::Result<Option<MarkdownSnapshot>> {
         let (text, open_key, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-            let revision = buffer.replacement_revision(None).ok_or_else(|| {
-                Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
-            })?;
+            let Some(revision) = buffer.replacement_revision(None) else {
+                return Ok(None);
+            };
             (buffer.text().to_owned(), Some(key.to_owned()), revision.to_owned())
         } else {
             let disk = files::read_document_at(path)?;
             (disk.text, None, disk.revision)
         };
-        Ok(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } })
+        Ok(Some(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } }))
     }
 
     /// Recheck an edit prepared off-thread against the draft that is now open.
@@ -1220,6 +1278,9 @@ impl Workspace {
                 return Ok(false);
             }
             self.documents.source_changed(key);
+            if files::is_card_markdown_path(key) {
+                self.mark_cards_dirty(cx);
+            }
         } else if !saved {
             return Ok(false);
         }
@@ -1398,6 +1459,7 @@ impl Workspace {
     }
 
     pub(super) fn select_tab_from_tree(&mut self, path: &str, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.record_tab_switch(path);
@@ -1419,6 +1481,7 @@ impl Workspace {
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.cancel_pending_selection(cx);
         if self.documents.active == path
+            && !self.cards.is_open()
             && !self.graph.is_open()
             && !self.database.is_open()
         {
@@ -1426,6 +1489,7 @@ impl Workspace {
             return;
         }
         self.trash.dismiss();
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.clear_reading_focus();
@@ -1655,14 +1719,14 @@ impl Workspace {
             let active = self.documents.active.clone();
             self.documents.touch_recent_tab(&active);
             self.sync_graph_active_document(&active, cx);
-            if !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
+            if !self.cards.is_open() && !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
                 self.focus_document_tab(&active, window, cx);
             }
         }
         if role == PaneRole::Tab && self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
         }
-        if self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
+        if self.cards.is_open() || self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             self.refresh_active_backlinks(cx);
         }
         if let Err(error) = self.remember_session() {
@@ -1688,6 +1752,9 @@ impl Workspace {
                 }
                 self.documents.source_changed(path);
                 self.sync_markdown_panes(path, window, cx);
+                if files::is_card_markdown_path(path) {
+                    self.mark_cards_dirty(cx);
+                }
                 cx.notify();
             }
             Err(error) => self.report(error, cx),
@@ -1757,6 +1824,8 @@ impl Workspace {
                 self.mark_graph_dirty(cx);
             }
         }
+        let mut card_changed = (refresh_tree && changed.is_empty())
+            || changed_link_sources.iter().any(|key| files::is_card_markdown_path(key));
         let mut refresh_markdown_backlinks = false;
         let mut indexed_open_documents = BTreeMap::new();
         for key in changed_link_sources {
@@ -1863,7 +1932,13 @@ impl Workspace {
             self.documents.source_changed(&path);
             if files::is_markdown(&path) {
                 self.sync_markdown_panes(&path, window, cx);
+                if files::is_card_markdown_path(&path) {
+                    card_changed = true;
+                }
             }
+        }
+        if card_changed {
+            self.mark_cards_dirty(cx);
         }
         let pdf_keys: Vec<_> = self.documents.pdf_panes
             .keys()

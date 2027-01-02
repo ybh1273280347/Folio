@@ -696,6 +696,8 @@ pub struct BlockEditorState {
     heading_blocks: RefCell<Option<(u64, Vec<HeadingBlock>)>>,
     pub(crate) code_previews: Vec<Registration>,
     pub(crate) frontmatter_preview: Option<super::code_preview::Renderer>,
+    pub(crate) standalone_image_embed:
+        Option<(super::code_preview::ImageEmbedMatcher, super::code_preview::ImageEmbedRenderer)>,
     pub(crate) code_preview_source: Option<BlockId>,
     /// Last complete frame, written by the element after prepaint.
     pub(crate) frame: Rc<RefCell<FrameLayout>>,
@@ -915,6 +917,7 @@ impl BlockEditorState {
             callout_styles: Default::default(),
             code_previews: Vec::new(),
             frontmatter_preview: None,
+            standalone_image_embed: None,
             code_preview_source: None,
             projection: ProjectionCache::default(),
             heading_blocks: RefCell::default(),
@@ -1219,6 +1222,39 @@ impl BlockEditorState {
 
     pub(crate) fn frontmatter_preview_registration(&self) -> Option<super::code_preview::Renderer> {
         self.frontmatter_preview.clone()
+    }
+
+    /// Register a custom block renderer for standalone image syntax targeting non-raster
+    /// resources (e.g. `![](Cards/note.card.md)` sticky card embeds).
+    pub fn set_standalone_image_embed(
+        &mut self,
+        matcher: impl Fn(&ImageNode) -> bool + Send + Sync + 'static,
+        renderer: impl Fn(BlockId, &ImageNode, bool, &mut Window, &mut App) -> AnyElement
+            + Send
+            + Sync
+            + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.standalone_image_embed = Some((Arc::new(matcher), Arc::new(renderer)));
+        self.clear_projection_cache();
+        cx.notify();
+    }
+
+    pub(crate) fn standalone_image_embed_for(
+        &self,
+        block: BlockId,
+    ) -> Option<(ImageNode, super::code_preview::ImageEmbedRenderer)> {
+        let (matcher, renderer) = self.standalone_image_embed.as_ref()?;
+        let image = self.standalone_image_node(block)?;
+        matcher(&image).then(|| (image, renderer.clone()))
+    }
+
+    pub(crate) fn is_standalone_image_embed(&self, block: BlockId) -> bool {
+        let Some((matcher, _)) = self.standalone_image_embed.as_ref() else {
+            return false;
+        };
+        self.standalone_image_node(block)
+            .is_some_and(|image| matcher(&image))
     }
 
     pub fn replace_plain_block_text(

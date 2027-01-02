@@ -108,6 +108,10 @@ icon_assets!(
         GitBranch,
         Paperclip,
         ArrowUp,
+        ArrowDown,
+        Hash,
+        StickyNote,
+        StickyNotes,
         CircleDot,
         Bookmark,
         ReplaceAll
@@ -238,6 +242,13 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
     let lower = filename.to_ascii_lowercase();
     let kind = crate::files::document_kind(std::path::Path::new(filename));
     use crate::files::FileKind;
+    if crate::files::is_card_markdown(std::path::Path::new(filename)) {
+        return div()
+            .flex_shrink_0()
+            .text_color(rgb(0xd48b28))
+            .child(icon(IconName::StickyNote))
+            .into_any_element();
+    }
     if kind == Some(FileKind::Pdf) {
         return Icon::default()
             .data(include_bytes!("../../resources/icons/file-pdf.svg"))

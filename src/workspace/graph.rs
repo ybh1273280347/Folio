@@ -55,6 +55,7 @@ impl GraphViews {
 impl Workspace {
     pub(super) fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash.dismiss();
+        self.cards.dismiss();
         self.database.dismiss();
         self.graph.open = true;
         let active = self.documents.active().to_owned();
@@ -376,11 +377,9 @@ impl Workspace {
             }
         };
         let next_text = append_entry(&disk.text);
-        match files::save_document(&root, source_rel, &next_text, &disk.revision) {
+        match self.save_workspace_document(source_rel, &next_text, &disk.revision, cx) {
             Ok(Ok(saved)) => {
-                self.documents.record_local_write(&root.join(source_rel));
                 self.sync_markdown_links_from_text(source_rel, &saved.text, cx);
-                self.schedule_rag_sync();
                 self.report(
                     crate::i18n::graph::appended_link_notice(&source_name, target_title, true),
                     cx,

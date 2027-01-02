@@ -5,6 +5,7 @@ mod icons;
 mod input;
 mod link_dialog;
 mod note_card;
+mod sticky_edit;
 mod paint;
 mod preview;
 
@@ -17,7 +18,9 @@ use std::time::Instant;
 use super::CanvasDraft;
 
 use folio_canvas::assets::{ImageCache, probe_image_dimensions};
-use folio_canvas::export::{ExportFormat, ExportOptions, collect_export_elements, export_to_file};
+use folio_canvas::export::{
+    ExportFormat, ExportOptions, StickyCardExport, collect_export_elements, export_to_file,
+};
 use folio_canvas::platform::{init_pen_input, refresh_cursor};
 use folio_canvas::render::cache::{RenderCache, TextCache};
 use folio_canvas::render::{CanvasFontConfig, HANDWRITTEN_FONT, Handle, measure_text};
@@ -164,6 +167,10 @@ pub enum CanvasEvent {
     RequestNotePicker {
         world_pos: (f32, f32),
     },
+    RequestNewCard {
+        world_pos: (f32, f32),
+    },
+    SaveCardNote(crate::cards::CardEdit),
     RequestDocumentLinkPicker {
         element_id: ElementId,
     },
@@ -181,6 +188,19 @@ pub(super) struct EditingState {
     pub(super) min_height: Option<f64>,
     pub(super) text_align: TextAlign,
     pub(super) is_new: bool,
+}
+
+pub(super) struct StickyCardEditSession {
+    revision: String,
+    pub(super) element_id: ElementId,
+    pub(super) rel_path: String,
+    pub(super) color: crate::cards::CardColor,
+    pub(super) timestamp: i64,
+    pub(super) topics: Vec<String>,
+    pub(super) editor: Entity<markdown_editor::BlockEditorState>,
+    pub(super) topic_input: Entity<InputState>,
+    _sub: Subscription,
+    _topic_sub: Subscription,
 }
 
 pub struct CanvasPane {
@@ -211,6 +231,7 @@ pub struct CanvasPane {
     pub(super) selecting_text: bool,
     pub(super) note_card_editor: Option<(ElementId, Entity<InputState>)>,
     note_card_editor_sub: Option<Subscription>,
+    pub(super) sticky_card_editor: Option<StickyCardEditSession>,
     link_dialog: Option<LinkDialogState>,
     pub(super) context_menu: Option<(Point<Pixels>, WPoint)>,
     pub(super) more_menu_open: bool,
@@ -239,8 +260,12 @@ pub struct CanvasPane {
     pub(super) image_cache: ImageCache,
 
     pub(super) md_extensions: MarkdownExtensions,
+    math: Entity<MathRenderer>,
     _math_sub: Subscription,
     pub(super) normalized_md_cache: RefCell<HashMap<String, SharedString>>,
+    card_resolver: Option<crate::cards::CardContentResolver>,
+    pub(super) card_use_handwritten: bool,
+    pub(super) markdown_font: String,
     pub(super) pointer_velocity: crate::ui::PointerVelocityTracker,
     pub(super) last_mouse_pos: Option<Point<Pixels>>,
     excerpt_preview: Option<ExcerptPreviewState>,
@@ -333,6 +358,7 @@ impl CanvasPane {
             selecting_text: false,
             note_card_editor: None,
             note_card_editor_sub: None,
+            sticky_card_editor: None,
             link_dialog: None,
             context_menu: None,
             more_menu_open: false,
@@ -358,8 +384,12 @@ impl CanvasPane {
             text_cache: TextCache::new(),
             image_cache: ImageCache::new(),
             md_extensions,
+            math,
             _math_sub: math_sub,
             normalized_md_cache: RefCell::new(HashMap::new()),
+            card_resolver: None,
+            card_use_handwritten: true,
+            markdown_font: String::new(),
             pointer_velocity: crate::ui::PointerVelocityTracker::new(),
             last_mouse_pos: None,
             excerpt_preview: None,
@@ -374,6 +404,43 @@ impl CanvasPane {
 
     pub fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    pub fn with_card_resolver(mut self, resolver: crate::cards::CardContentResolver) -> Self {
+        self.card_resolver = Some(resolver);
+        self
+    }
+
+    pub fn with_card_appearance(mut self, use_handwritten: bool, markdown_font: String) -> Self {
+        self.card_use_handwritten = use_handwritten;
+        self.markdown_font = markdown_font;
+        self
+    }
+
+    pub fn apply_card_appearance(
+        &mut self,
+        use_handwritten: bool,
+        markdown_font: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.card_use_handwritten != use_handwritten || self.markdown_font != markdown_font {
+            self.card_use_handwritten = use_handwritten;
+            self.markdown_font = markdown_font;
+            cx.notify();
+        }
+    }
+
+    pub fn notify_cards_changed(&mut self, cx: &mut Context<Self>) {
+        self.normalized_md_cache.borrow_mut().clear();
+        cx.notify();
+    }
+
+    pub(super) fn resolve_card_doc(
+        &self,
+        rel_path: &str,
+        cx: &App,
+    ) -> Option<crate::cards::CardDocument> {
+        self.card_resolver.as_ref()?(rel_path, cx)
     }
 
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -391,8 +458,16 @@ impl CanvasPane {
     pub fn is_editing(&self) -> bool {
         self.editing.is_some()
             || self.note_card_editor.is_some()
+            || self.sticky_card_editor.is_some()
             || self.link_dialog.is_some()
             || !self.drag.is_idle()
+    }
+
+    fn has_active_overlay_editor(&self) -> bool {
+        self.editing.is_some()
+            || self.note_card_editor.is_some()
+            || self.sticky_card_editor.is_some()
+            || self.link_dialog.is_some()
     }
 
     pub fn canvas_font_config(&self) -> CanvasFontConfig {
@@ -400,6 +475,7 @@ impl CanvasPane {
         CanvasFontConfig {
             ui_font,
             cjk_fallback,
+            handwritten_font: crate::theme::handwritten_font(),
         }
     }
 
@@ -467,6 +543,7 @@ impl CanvasPane {
                 self.selecting_text = false;
                 self.note_card_editor = None;
                 self.note_card_editor_sub = None;
+                self.sticky_card_editor = None;
             }
             Err(err) => {
                 self.parse_error = Some(i18n_canvas::err_json_parse(&err));
@@ -492,12 +569,57 @@ impl CanvasPane {
         };
         let mut style = ElementStyle::default();
         style.background = None;
-        let el = Element::new_note_card(origin, anchor, Some(note), style);
+        let is_card = crate::files::is_card_markdown_path(anchor.target_path());
+        let mut el = Element::new_note_card(origin, anchor, Some(note), style);
+        if is_card {
+            el.bounds.w = 264.0;
+            el.bounds.h = 176.0;
+        }
         let id = self.scene.add(el);
         self.selection = vec![id];
         self.pending_focus_id = Some(id);
         self.emit_change(cx);
         cx.notify();
+        Ok(id.to_string())
+    }
+
+    /// Add a `.card.md` sticky node using a pre-resolved `CardDocument` (avoiding re-entrant
+    /// `Workspace` reads during `Workspace::update`) and optionally enter in-place editing.
+    pub fn add_card_node(
+        &mut self,
+        card: crate::cards::CardDocument,
+        world_pos: (f32, f32),
+        edit_immediately: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if let Some(error) = &self.parse_error {
+            return Err(error.clone());
+        }
+        self.history.record(&self.scene);
+        let origin = WPoint::new(f64::from(world_pos.0), f64::from(world_pos.1));
+        let mut style = ElementStyle::default();
+        style.background = None;
+        let anchor = KnowledgeAnchor::MarkdownFile {
+            path: card.rel_path.clone(),
+        };
+        let mut el = Element::new_note_card(origin, anchor, None, style);
+        el.bounds.w = 264.0;
+        let chars = card.metrics.effective_chars;
+        let lines = card.body.lines().count().max(1);
+        let est_lines = ((chars as f64 / 18.0).ceil()).max(lines as f64);
+        let topics_h = if card.topics.is_empty() { 0.0 } else { 26.0 };
+        el.bounds.h = (64.0 + est_lines * 23.0 + topics_h).clamp(144.0, 300.0);
+        let id = self.scene.add(el);
+        self.selection = vec![id];
+        self.pending_focus_id = Some(id);
+        self.emit_change(cx);
+        if edit_immediately {
+            let rel_path = card.rel_path.clone();
+            self.begin_sticky_card_edit(id, rel_path, Some(card), window, cx);
+        } else {
+            cx.notify();
+        }
         Ok(id.to_string())
     }
 
@@ -576,6 +698,33 @@ impl CanvasPane {
         let default_bg = if palette.is_dark() { 0x1e1d1b } else { 0xf7f7f5 };
         let dark_mode = palette.is_dark();
         let font_cfg = self.canvas_font_config();
+        let mut sticky_cards: HashMap<String, StickyCardExport> = HashMap::new();
+        for el in scene.elements() {
+            if let ElementKind::NoteCard { anchor, .. } = &el.kind
+                && crate::files::is_card_markdown_path(anchor.target_path())
+            {
+                let key = anchor.target_path().replace('\\', "/");
+                if sticky_cards.contains_key(&key) {
+                    continue;
+                }
+                if let Some(doc) = self.resolve_card_doc(&key, cx) {
+                    let paper = doc.color.paper(dark_mode);
+                    sticky_cards.insert(
+                        key,
+                        StickyCardExport {
+                            badge: crate::i18n::cards::EMBED_BADGE.get().to_owned(),
+                            bg: paper.bg,
+                            border: paper.border,
+                            text: paper.text,
+                            muted: paper.muted,
+                            lines: crate::cards::card_plain_lines(&doc.body),
+                            topics: doc.topics.clone(),
+                            use_handwritten: self.card_use_handwritten,
+                        },
+                    );
+                }
+            }
+        }
         let pane = cx.entity();
 
         cx.spawn_in(window, async move |_, cx| {
@@ -593,6 +742,7 @@ impl CanvasPane {
                         dark_mode,
                         selected: &selected,
                         font_cfg: &font_cfg,
+                        sticky_cards: (!sticky_cards.is_empty()).then_some(&sticky_cards),
                     };
                     export_to_file(&scene, bg, &opts, format, &dest, &usvg_opts)
                         .map(|_| dest)
@@ -984,6 +1134,17 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(rel_path) = self.scene.get(id).and_then(|e| match &e.kind {
+            ElementKind::NoteCard { anchor, .. }
+                if crate::files::is_card_markdown_path(anchor.target_path()) =>
+            {
+                Some(anchor.target_path().to_owned())
+            }
+            _ => None,
+        }) {
+            self.begin_sticky_card_edit(id, rel_path, None, window, cx);
+            return;
+        }
         let initial = match self.scene.get(id).map(|e| &e.kind) {
             Some(ElementKind::NoteCard { note, .. })
             | Some(ElementKind::LinkCard { note, .. }) => note.clone().unwrap_or_default(),
@@ -1287,6 +1448,17 @@ impl CanvasPane {
                 )),
             )
             .child(
+                item("ctx-new-card", i18n_canvas::CTX_NEW_CARD.get(), false).on_click(
+                    cx.listener(move |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        cx.emit(CanvasEvent::RequestNewCard {
+                            world_pos: (world.x as f32, world.y as f32),
+                        });
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
                 item("ctx-link-card", i18n_canvas::CTX_LINK_CARD.get(), false).on_click(
                     cx.listener(move |pane, _, window, cx| {
                         pane.open_create_link_card_dialog(world, window, cx);
@@ -1492,89 +1664,63 @@ impl Render for CanvasPane {
             .overflow_hidden()
             .bg(palette.island_canvas())
             .cursor(cursor)
-            .key_context(
-                if is_editing || self.note_card_editor.is_some() || self.link_dialog.is_some() {
-                    "FolioCanvasEditing"
-                } else {
-                    "FolioCanvas"
-                },
-            )
+            .key_context(if self.has_active_overlay_editor() {
+                "FolioCanvasEditing"
+            } else {
+                "FolioCanvas"
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|pane, _: &CanvasUndo, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.undo(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasRedo, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.redo(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasDelete, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.delete_selection(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasSelectAll, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.select_all(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasCopy, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.copy_selection(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasPaste, window, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.paste_clipboard(window, cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasDuplicate, _, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
                 pane.duplicate_selection(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasEditLink, window, cx| {
-                if pane.editing.is_some()
-                    || pane.note_card_editor.is_some()
-                    || pane.link_dialog.is_some()
-                {
+                if pane.has_active_overlay_editor() {
                     cx.propagate();
                     return;
                 }
@@ -1600,6 +1746,8 @@ impl Render for CanvasPane {
                     pane.drag = DragState::Idle;
                     refresh_cursor(window, pane.cursor_style());
                     cx.notify();
+                } else if pane.sticky_card_editor.is_some() {
+                    pane.commit_sticky_card_edit(false, window, cx);
                 } else if pane.note_card_editor.is_some() {
                     pane.commit_note_card_edit(true, window, cx);
                 } else if pane.editing.is_some() {

@@ -114,6 +114,13 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         title: p::CJK_FALLBACK_LABEL,
         keywords: "cjk fallback chinese latin scale 回退 中文字体 中英文比例 中西文比例 西文比例",
     },
+    SearchEntry {
+        id: "font-handwritten",
+        tab: PreferencesTab::Fonts,
+        scroll_hint_px: 1040.,
+        title: p::HANDWRITTEN_FONT_LABEL,
+        keywords: "handwritten hand drawn excalifont xiaolai card canvas 手绘 手写 字体 小赖 卡片 画布",
+    },
     // Editor
     SearchEntry {
         id: "show-line-numbers",
@@ -128,6 +135,13 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         scroll_hint_px: 80.,
         title: p::RECYCLE_UNUSED,
         keywords: "trash unused empty new documents 自动清理 空白 未命名 废纸篓",
+    },
+    SearchEntry {
+        id: "cards-directory",
+        tab: PreferencesTab::Editor,
+        scroll_hint_px: 420.,
+        title: p::CARDS_DIRECTORY,
+        keywords: "cards card notes folder directory 卡片 卡片笔记 目录 文件夹 灵感集",
     },
     SearchEntry {
         id: "limit-line-width",

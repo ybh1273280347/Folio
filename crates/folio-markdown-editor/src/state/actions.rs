@@ -203,7 +203,10 @@ impl BlockEditorState {
         false
     }
 
-    pub(crate) fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         self.end_composition();
         if let Some(caret) = self.model.caret()
             && caret.offset == 0
@@ -215,14 +218,17 @@ impl BlockEditorState {
         if self.try_armed_delete(false, cx) { return; }
         self.edit(EditOrigin::Backspace, |m| m.delete(false), cx);
     }
-    pub(crate) fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         self.end_composition();
         if self.reveal_delete_neighbour(true) { cx.notify(); return; }
         if self.try_armed_delete(true, cx) { return; }
         self.edit(EditOrigin::DeleteForward, |m| m.delete(true), cx);
     }
     pub(crate) fn on_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        if self.readonly || self.is_composing() {
+        if !self.focus_handle.is_focused(window) || self.readonly || self.is_composing() {
             return;
         }
         if let Some(block) = self.model.selected_blocks().and_then(|(parent, range)| {
@@ -271,10 +277,10 @@ impl BlockEditorState {
     pub(crate) fn on_structural_enter(
         &mut self,
         _: &StructuralEnter,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.readonly || self.is_composing() {
+        if !self.focus_handle.is_focused(window) || self.readonly || self.is_composing() {
             return;
         }
         self.newline(cx);

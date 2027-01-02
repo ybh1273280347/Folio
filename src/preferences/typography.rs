@@ -4,7 +4,7 @@ use super::{
     Preferences,
     components::{
         RowSpec, TypeScale, reset_icon_btn, settings_group, settings_section,
-        settings_select, stepper,
+        settings_select, stepper, toggle_switch,
     },
 };
 use crate::i18n::preferences as p;
@@ -525,6 +525,55 @@ impl Preferences {
             )
             .render(palette, scale);
 
+        let handwritten_modified = settings.handwritten_font != defaults.handwritten_font
+            || settings.card_use_handwritten_font != defaults.card_use_handwritten_font;
+        let handwritten_row = RowSpec::new(p::HANDWRITTEN_FONT_LABEL.get())
+            .desc(p::HANDWRITTEN_FONT_DESC.get())
+            .highlighted(self.is_highlighted("font-handwritten"))
+            .reset(handwritten_modified.then(|| {
+                reset_icon_btn("reset-handwritten-font", palette)
+                    .on_click(cx.listener(|panel, _, window, cx| {
+                        let def = AppSettings::default();
+                        panel.settings.handwritten_font = def.handwritten_font;
+                        panel.settings.card_use_handwritten_font = def.card_use_handwritten_font;
+                        panel.changed(cx);
+                        let next = panel.settings.clone();
+                        panel.sync(&next, window, cx);
+                    }))
+                    .into_any_element()
+            }))
+            .control(
+                div()
+                    .w(px(228.))
+                    .child(settings_select(&self.handwritten_font, palette, scale)),
+            )
+            .body(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.group)
+                    .child(
+                        div()
+                            .text_size(scale.base)
+                            .text_color(rgb(palette.muted))
+                            .child(p::CARD_USE_HANDWRITTEN.get()),
+                    )
+                    .child(
+                        toggle_switch(
+                            "card-use-handwritten-font",
+                            settings.card_use_handwritten_font,
+                            palette,
+                        )
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.settings.card_use_handwritten_font =
+                                !panel.settings.card_use_handwritten_font;
+                            panel.changed(cx);
+                        })),
+                    ),
+            )
+            .render(palette, scale);
+
         div()
             .flex()
             .flex_col()
@@ -545,7 +594,7 @@ impl Preferences {
                 Some(p::SECTION_SHARED_TYPOGRAPHY_DESC.get()),
                 None,
                 settings_group(
-                    vec![inline_code_row, block_code_row, math_row, cjk_row],
+                    vec![inline_code_row, block_code_row, math_row, cjk_row, handwritten_row],
                     palette,
                 ),
                 palette,

@@ -684,6 +684,7 @@ impl Workspace {
     ) -> io::Result<()> {
         self.tree.cancel_pending_selection(cx);
         self.trash.dismiss();
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.clear_reading_focus();
@@ -1239,7 +1240,14 @@ impl Workspace {
         let draft = self.documents.open.get_mut(path).unwrap().buffer.canvas_draft();
         let full = self.documents.open[path].path.clone();
         let math = self.math.clone();
-        let pane = cx.new(|cx| CanvasPane::new(draft, full, math, window, cx));
+        let card_resolver = Self::card_content_resolver(cx.weak_entity());
+        let use_handwritten = self.settings.card_use_handwritten_font;
+        let markdown_font = self.settings.markdown_font.clone();
+        let pane = cx.new(|cx| {
+            CanvasPane::new(draft, full, math, window, cx)
+                .with_card_resolver(card_resolver)
+                .with_card_appearance(use_handwritten, markdown_font)
+        });
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app
@@ -1316,6 +1324,15 @@ impl Workspace {
                 CanvasEvent::RequestNotePicker { world_pos } => {
                     app.open_canvas_note_picker(&file, *world_pos, window, cx);
                 }
+                CanvasEvent::RequestNewCard { world_pos } => {
+                    app.create_and_insert_card_in_canvas(&file, *world_pos, window, cx);
+                }
+                CanvasEvent::SaveCardNote(edit) => {
+                    match app.save_card_edit(edit, window, cx) {
+                        Ok(()) => pane.update(cx, |pane, cx| pane.commit_sticky_card_edit(false, window, cx)),
+                        Err(error) => app.report(error, cx),
+                    }
+                }
                 CanvasEvent::RequestDocumentLinkPicker { element_id } => {
                     app.open_canvas_document_link_picker(&file, *element_id, window, cx);
                 }
@@ -1366,6 +1383,7 @@ impl Workspace {
         let settings = self.settings.clone();
         let math = self.math.clone();
         let workspace = cx.weak_entity();
+        let card_resolver = Self::card_content_resolver(cx.weak_entity());
         let tag_workspace = cx.weak_entity();
         let schema_list_ws = cx.weak_entity();
         let schema_upsert_ws = cx.weak_entity();
@@ -1375,6 +1393,7 @@ impl Workspace {
                     // Completion uses the same file listing as the sidebar.
                     workspace.upgrade().map_or(&[], |app| app.read(cx).tree.files())
                 }))
+                .with_card_resolver(card_resolver)
                 .with_tag_colors(std::sync::Arc::new(move |tag_name, cx| {
                     let app = tag_workspace.upgrade()?;
                     let key = crate::tags::name_key(tag_name);
@@ -1570,6 +1589,15 @@ impl Workspace {
                 }
                 MarkdownEvent::RunCodeBlock(code) => {
                     app.run_code_in_terminal(code.as_ref(), window, cx);
+                }
+                MarkdownEvent::SaveCardNote(edit) => {
+                    match app.save_card_edit(edit, window, cx) {
+                        Ok(()) => pane.update(cx, |pane, cx| pane.commit_card_embed_edit(false, window, cx)),
+                        Err(error) => app.report(error, cx),
+                    }
+                }
+                MarkdownEvent::CreateCardEmbed { initial_text } => {
+                    app.create_and_embed_card_in_markdown(&pane, initial_text, window, cx);
                 }
             }
             cx.notify();

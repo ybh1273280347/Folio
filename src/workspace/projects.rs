@@ -579,6 +579,7 @@ impl Workspace {
         self.refresh_active_backlinks(cx);
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
+        self.cards = super::CardViews::new(self.math.clone(), &self.settings, window, cx);
         self.reset_database_after_project_switch(cx);
         self.reset_latex_on_project_switch();
         cx.notify();
@@ -682,6 +683,7 @@ impl Workspace {
         self.refresh_active_canvas_backlinks();
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
+        self.cards = super::CardViews::new(self.math.clone(), &self.settings, window, cx);
         self.reset_database_after_project_switch(cx);
         self.reset_latex_on_project_switch();
         self.refresh_latex_index(cx);
@@ -717,6 +719,7 @@ impl Workspace {
                     if app.tree.files() != listing.files || app.tree.folders() != listing.folders {
                         let previous = app.tree.files().iter().map(|f| f.path.clone()).collect();
                         app.tree.replace_listing(listing.files, listing.folders);
+                        app.mark_cards_dirty(cx);
                         app.refresh_tags(cx);
                         app.refresh_active_markdown_backlinks(cx);
                         app.mark_graph_dirty(cx);

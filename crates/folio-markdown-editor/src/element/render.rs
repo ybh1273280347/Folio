@@ -608,11 +608,21 @@ impl RenderOnce for BlockEditor {
         let html_tables: super::html_table::Layouts = Arc::default();
         let code_preview_bounds: BoundsMap = Arc::default();
         let surface_highlights: SurfaceHighlights = Arc::default();
-        let (has_html_table, has_code, has_table, has_atom, has_fold, has_alert, has_styled) = {
+        let (
+            has_html_table,
+            has_code,
+            has_image_embed,
+            has_table,
+            has_atom,
+            has_fold,
+            has_alert,
+            has_styled,
+        ) = {
             let state = self.state.read(cx);
             let doc = &state.model.doc;
             let mut html = false;
             let mut code = false;
+            let mut image_embed = false;
             let mut table = false;
             let mut atom = false;
             let mut fold = false;
@@ -630,8 +640,15 @@ impl RenderOnce for BlockEditor {
                 }
                 match &entry.kind {
                     BlockKindData::HtmlTable(_) => html = true,
-                    BlockKindData::CodeBlock { .. } | BlockKindData::FrontMatter { .. } => code = true,
-                    BlockKindData::Table { .. } if state.content_folding && doc.children(id).len() > 1 => {
+                    BlockKindData::CodeBlock { .. } | BlockKindData::FrontMatter { .. } => {
+                        code = true;
+                    }
+                    BlockKindData::Paragraph if state.is_standalone_image_embed(id) => {
+                        image_embed = true;
+                    }
+                    BlockKindData::Table { .. }
+                        if state.content_folding && doc.children(id).len() > 1 =>
+                    {
                         table = true;
                     }
                     BlockKindData::Fold { .. } => fold = true,
@@ -639,9 +656,17 @@ impl RenderOnce for BlockEditor {
                     _ => {}
                 }
             }
-            (html, code, table, atom, fold, alert, styled)
+            (html, code, image_embed, table, atom, fold, alert, styled)
         };
-        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold || has_alert || has_styled {
+        let effective_extensions = if has_html_table
+            || has_code
+            || has_image_embed
+            || has_table
+            || has_atom
+            || has_fold
+            || has_alert
+            || has_styled
+        {
             let mut extensions = (*extensions).clone();
             if has_html_table {
                 let measured_html = html_tables.clone();
@@ -660,8 +685,10 @@ impl RenderOnce for BlockEditor {
                     div().w_full().flex_shrink_0()
                 });
             }
-            if has_code {
+            if has_code || has_image_embed {
                 code_preview::register_renderer(&mut extensions);
+            }
+            if has_code {
                 register_code_surfaces(
                     &mut extensions,
                     &self.state,
@@ -1082,6 +1109,7 @@ impl RenderOnce for BlockEditor {
                                             let caption = {
                                                 let st = self.state.read(cx);
                                                 if st.image_policy() != super::ImagePolicy::Placeholder
+                                                    && !st.is_standalone_image_embed(child_id)
                                                     && let Some(image) = st.standalone_image_node(child_id)
                                                 {
                                                     let title = image
@@ -1693,8 +1721,7 @@ impl RenderOnce for BlockEditor {
                         let standalone_image = self
                             .state
                             .read(cx)
-                            .standalone_image_node(unit.id)
-                            .is_some();
+                            .is_standalone_image_block(unit.id);
                         let rendered = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
                         let rendered = if standalone_image {
                             div()
@@ -1710,6 +1737,7 @@ impl RenderOnce for BlockEditor {
                         let caption = {
                             let state = self.state.read(cx);
                             if state.image_policy() != super::ImagePolicy::Placeholder
+                                && !state.is_standalone_image_embed(unit.id)
                                 && let Some(image) = state.standalone_image_node(unit.id)
                             {
                                 let title = image.title.filter(|t| !t.trim().is_empty());

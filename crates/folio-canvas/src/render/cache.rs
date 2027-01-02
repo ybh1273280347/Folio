@@ -230,6 +230,7 @@ fn text_fingerprint(
     h.write_str(font_family);
     h.write_str(&font_cfg.ui_font);
     h.write_str(&font_cfg.cjk_fallback);
+    h.write_str(&font_cfg.handwritten_font);
     h.write_opt_f64(wrap_width_world);
     let layout = h.0.finish();
     h.write_f64(f64::from(color.h));

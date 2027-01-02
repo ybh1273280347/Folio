@@ -480,10 +480,12 @@ impl BlockEditorState {
     }
 
     pub(super) fn is_standalone_image(&self, pos: BlockPosition) -> bool {
-        self.model
-            .doc
-            .inline(pos.block)
-            .is_some_and(|inline| inline.len() == ATOM_LEN && pos.offset == 0)
+        !self.is_standalone_image_embed(pos.block)
+            && self
+                .model
+                .doc
+                .inline(pos.block)
+                .is_some_and(|inline| inline.len() == ATOM_LEN && pos.offset == 0)
     }
 
     pub(crate) fn active_image_override(&self) -> Option<super::direct::ImageResizeOverride> {
@@ -686,7 +688,7 @@ impl BlockEditorState {
     }
 
     pub fn is_standalone_image_block(&self, block: BlockId) -> bool {
-        self.standalone_image_node(block).is_some()
+        self.standalone_image_node(block).is_some() && !self.is_standalone_image_embed(block)
     }
 
     pub(crate) fn standalone_image_node(

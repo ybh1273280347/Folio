@@ -23,6 +23,8 @@ pub const SYSTEM_FONT: &str = ".SystemUIFont";
 pub struct CanvasFontConfig {
     pub ui_font: String,
     pub cjk_fallback: String,
+    /// Custom hand-drawn font family. Empty uses the bundled Excalifont + Xiaolai pair.
+    pub handwritten_font: String,
 }
 
 impl Default for CanvasFontConfig {
@@ -30,6 +32,7 @@ impl Default for CanvasFontConfig {
         Self {
             ui_font: "Segoe UI".to_string(),
             cjk_fallback: String::new(),
+            handwritten_font: String::new(),
         }
     }
 }
@@ -49,13 +52,27 @@ pub fn resolve_font_family(alias: &str) -> String {
 
 pub fn canvas_font_with(family: &str, font_cfg: &CanvasFontConfig) -> Font {
     if family == HANDWRITTEN_FONT {
-        let mut f = gpui::font(HANDWRITTEN_FONT);
-        let mut fallbacks = vec![HANDWRITTEN_CJK_FONT.to_string(), "KaiTi".to_string()];
+        let custom = font_cfg.handwritten_font.trim();
+        let (primary, mut fallbacks) = if custom.is_empty() {
+            (
+                HANDWRITTEN_FONT.to_string(),
+                vec![HANDWRITTEN_CJK_FONT.to_string(), "KaiTi".to_string()],
+            )
+        } else {
+            (
+                custom.to_string(),
+                vec![
+                    HANDWRITTEN_FONT.to_string(),
+                    HANDWRITTEN_CJK_FONT.to_string(),
+                ],
+            )
+        };
         if !font_cfg.cjk_fallback.trim().is_empty() {
             fallbacks.push(font_cfg.cjk_fallback.trim().to_string());
         } else {
             fallbacks.push("Microsoft YaHei".to_string());
         }
+        let mut f = gpui::font(primary);
         f.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks));
         return f;
     }
@@ -184,9 +201,9 @@ fn shape_with_breaks(
     let wrap_px = wrap_width_world.map(|w| px(w as f32).max(px(1.0)));
     let font = canvas_font_with(font_family, font_cfg);
     // On Windows DirectWrite, embedded fonts do not participate in system fallback chains,
-    // so split CJK runs onto Xiaolai explicitly when the handwritten style is selected.
-    let cjk_font =
-        (font_family == HANDWRITTEN_FONT).then(|| canvas_font_with(HANDWRITTEN_CJK_FONT, font_cfg));
+    // so split CJK runs onto Xiaolai explicitly when the default bundled handwritten pair is active.
+    let cjk_font = (font_family == HANDWRITTEN_FONT && font_cfg.handwritten_font.trim().is_empty())
+        .then(|| canvas_font_with(HANDWRITTEN_CJK_FONT, font_cfg));
     let text_system = window.text_system();
 
     let shape_one = |s: &str, font_size| {

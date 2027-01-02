@@ -295,6 +295,7 @@ pub(super) fn block_needs_live_surface(
         BlockKindData::CodeBlock { .. }
         | BlockKindData::FrontMatter { .. }
         | BlockKindData::Fold { .. } => true,
+        BlockKindData::Paragraph if state.is_standalone_image_embed(id) => true,
         BlockKindData::Alert { .. } if !force_preview => true,
         BlockKindData::Table { .. } if !force_preview && state.content_folding => {
             doc.children(id).len() > 1
@@ -371,6 +372,21 @@ fn with_live_surfaces_inner<'a>(
             name: format!("editor-atom-{}", id.as_u64()).into(),
             children: vec![node.clone()],
             span: None,
+        });
+    }
+    if matches!(node, BlockNode::Paragraph(_))
+        && let Some((image, renderer)) = state.standalone_image_embed_for(id)
+    {
+        return Cow::Owned(BlockNode::Custom {
+            node: code_preview::image_embed_node(
+                editor.clone(),
+                id,
+                image,
+                renderer,
+                live.map(|live| live.code_previews.clone()),
+                !force_preview,
+            ),
+            state: BlockState::default(),
         });
     }
     if let BlockNode::CodeBlock(code) = node {

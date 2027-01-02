@@ -1,6 +1,7 @@
 //! Window composition, actions and orchestration across Workspace submodules.
 mod appearance;
 mod build;
+mod cards;
 mod chrome;
 mod database;
 mod dialogs;
@@ -20,6 +21,7 @@ pub use chrome::bind_shortcuts;
 use chrome::{BuildLogResizeDrag, RightPanelResizeDrag, SidebarResizeDrag, card_resize_handle};
 
 use build::{Build, BuildPanelVisibility};
+use cards::CardViews;
 use database::DatabaseViews;
 use dialogs::{Dialog, DialogButtons, Dialogs};
 use documents::{Documents, QuestionPopover};
@@ -139,6 +141,7 @@ pub struct Workspace {
     tags: tags::TagPanel,
     tree: FileTree,
     trash: TrashView,
+    cards: CardViews,
     graph: GraphViews,
     database: DatabaseViews,
     documents: Documents,
@@ -309,6 +312,7 @@ impl Workspace {
         .detach();
         let tree = FileTree::new(window, cx);
         let trash = TrashView::new(window, cx);
+        let cards = CardViews::new(math.clone(), &settings, window, cx);
         let graph = GraphViews::new(window, cx);
         let database = DatabaseViews::default();
         let project_menu = ProjectMenu::new(window, cx);
@@ -447,6 +451,7 @@ impl Workspace {
             tags,
             tree,
             trash,
+            cards,
             graph,
             database,
             documents: Documents::default(),
