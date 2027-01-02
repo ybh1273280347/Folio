@@ -687,6 +687,7 @@ impl Workspace {
         self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
+        self.scholar.dismiss();
         self.documents.clear_reading_focus();
         let tab = PaneKey::tab(&file.path);
         self.mount_document_pane(&tab, window, cx)?;

@@ -75,6 +75,7 @@ portable-pty = "0.9"
 folio-pdf = { path = "crates/folio-pdf" }
 folio-pdf-viewer = { path = "crates/folio-pdf-viewer" }
 folio-rag = { path = "crates/folio-rag" }
+folio-scholar = { path = "crates/folio-scholar" }
 folio-graph = { path = "crates/folio-graph" }
 folio-properties = { path = "crates/folio-properties" }
 folio-svg = { path = "crates/folio-svg" }

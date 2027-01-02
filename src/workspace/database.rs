@@ -463,6 +463,7 @@ impl Workspace {
         self.trash.dismiss();
         self.cards.dismiss();
         self.graph.dismiss();
+        self.scholar.dismiss();
         self.database.open = true;
         self.database.scope_key = scope_key.clone();
 

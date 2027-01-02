@@ -124,6 +124,23 @@ impl Default for AiSettings {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScholarSettings {
+    pub s2_api_key: String,
+    /// Project-relative directory for imported PDFs and LaTeX source bundles.
+    pub default_import_dir: String,
+}
+
+impl Default for ScholarSettings {
+    fn default() -> Self {
+        Self {
+            s2_api_key: String::new(),
+            default_import_dir: "papers".to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -184,6 +201,7 @@ pub struct AppSettings {
     pub translate: TranslateSettings,
     pub ai: AiSettings,
     pub rag: RagConfig,
+    pub scholar: ScholarSettings,
     pub keybindings: BTreeMap<String, String>,
     /// User-editable foreground text color presets for the Markdown floating toolbar.
     pub text_color_presets: Vec<String>,
@@ -211,7 +229,7 @@ impl AppSettings {
             internal_link_open_target, tool_execution_view, show_line_numbers, recycle_unused_documents,
             pdf_default_two_page,
             terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
-            translate, ai, rag, keybindings, text_color_presets,
+            translate, ai, rag, scholar, keybindings, text_color_presets,
         );
     }
 
@@ -261,6 +279,18 @@ impl AppSettings {
         } else {
             cleaned_cards_dir
         };
+        let cleaned_scholar_dir = self
+            .scholar
+            .default_import_dir
+            .trim()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_owned();
+        self.scholar.default_import_dir = if cleaned_scholar_dir.is_empty() {
+            "papers".to_owned()
+        } else {
+            cleaned_scholar_dir
+        };
     }
 }
 
@@ -308,6 +338,7 @@ impl Default for AppSettings {
             translate: TranslateSettings::default(),
             ai: AiSettings::default(),
             rag: RagConfig::default(),
+            scholar: ScholarSettings::default(),
             keybindings: BTreeMap::new(),
             text_color_presets: default_text_color_presets(),
         }

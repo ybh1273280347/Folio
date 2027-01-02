@@ -26,6 +26,7 @@ mod ocr;
 mod pdf;
 mod preferences;
 mod rag;
+mod scholar;
 mod storage;
 mod svg;
 mod tags;

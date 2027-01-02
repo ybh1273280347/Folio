@@ -226,3 +226,19 @@ pub const SC_MD_CODE: BiText = BiText::new("行内代码", "Inline code");
 pub const SC_MD_HIGHLIGHT: BiText = BiText::new("荧光笔高亮", "Highlight");
 pub const SC_MD_LINK: BiText = BiText::new("插入 / 编辑链接", "Insert / edit link");
 pub const SC_MD_FIND: BiText = BiText::new("文档内查找", "Find in document");
+
+pub const SCHOLAR_SERVICE_TITLE: BiText = BiText::new("学术检索", "Scholar Search");
+pub const SCHOLAR_SERVICE_DESC: BiText = BiText::new(
+    "Semantic Scholar API 密钥与论文导入默认路径",
+    "Semantic Scholar API key and default paper import folder",
+);
+pub const SCHOLAR_S2_KEY: BiText = BiText::new("Semantic Scholar API Key", "Semantic Scholar API Key");
+pub const SCHOLAR_S2_KEY_PLACEHOLDER: BiText = BiText::new(
+    "选填；配置后享受专属检索与引用量配额",
+    "Optional; unlocks dedicated search & citation quota",
+);
+pub const SCHOLAR_IMPORT_DIR: BiText = BiText::new("默认导入目录", "Default Import Folder");
+pub const SCHOLAR_IMPORT_DIR_DESC: BiText = BiText::new(
+    "导入 PDF 与 LaTeX 源码时相对于当前项目根目录的默认子目录",
+    "Default subfolder relative to the active project root for imported PDFs and LaTeX sources",
+);

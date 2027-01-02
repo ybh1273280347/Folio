@@ -13,6 +13,7 @@
 | [documents.md](documents.md) | 文档替换写入、共享正文与磁盘版本同步 |
 | [latex.md](latex.md) | 子目录资源定位、修订稿表格标记与 Windows 日志 |
 | [canvas.md](canvas.md) | 画布分屏同步、重命名与撤销快照 |
+| [scholar.md](scholar.md) | 学术检索并发合流、取消与限流 |
 
 > 后续遇到新模块（如 `markdown.md`、`math.md`、`canvas.md`、`rag.md`、`pdf.md`）的典型隐蔽故障时，按 `src/` 与 [ARCHITECTURE.md](../../ARCHITECTURE.md) 的模块名新增文件并登记到上表。
 

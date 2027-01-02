@@ -37,6 +37,8 @@ fn ensure_tables(conn: &mut Connection) -> Result<(), String> {
              updated_at INTEGER NOT NULL,
              PRIMARY KEY (path, prop_key)
          );
+         CREATE INDEX IF NOT EXISTS idx_doc_custom_props_key
+             ON document_custom_properties(prop_key);
          DROP INDEX IF EXISTS idx_doc_custom_props_path;
          CREATE TABLE IF NOT EXISTS instant_base_views (
              scope_key TEXT PRIMARY KEY,
@@ -609,6 +611,48 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
         }
     }
     Some(map)
+}
+
+/// Load only the requested custom document property keys for non-trashed files,
+/// keyed by project-relative path. Uses `idx_doc_custom_props_key` to avoid scanning
+/// and deserializing unrelated database properties across the whole project.
+pub(crate) fn load_custom_properties_by_keys(
+    db_path: &Path,
+    keys: &[&str],
+) -> Result<HashMap<String, BTreeMap<String, CellValue>>, String> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let keys_json = serde_json::to_string(keys).map_err(|e| e.to_string())?;
+    with_db(db_path, false, |conn| {
+        let mut out: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT path, prop_key, value_json \
+                 FROM document_custom_properties \
+                 WHERE prop_key IN (SELECT value FROM json_each(?1)) \
+                   AND path NOT LIKE ':trash/%'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![keys_json], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for item in rows {
+            let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
+            let val = serde_json::from_str::<CellValue>(&value_json).map_err(|e| e.to_string())?;
+            if !val.is_empty() {
+                out.entry(path).or_default().insert(prop_key, val);
+            }
+        }
+        Ok(out)
+    })
+    .map(Option::unwrap_or_default)
 }
 
 /// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,

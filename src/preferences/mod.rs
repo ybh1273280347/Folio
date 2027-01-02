@@ -194,6 +194,8 @@ pub struct Preferences {
     pub(super) rag_embed_model_path: Entity<InputState>,
     pub(super) rag_rerank_url: Entity<InputState>,
     pub(super) rag_rerank_model_path: Entity<InputState>,
+    pub(super) scholar_s2_key: Entity<InputState>,
+    pub(super) scholar_import_dir: Entity<InputState>,
     pub(super) copied_api_field: Option<&'static str>,
     copied_api_task: Task<()>,
     pub(super) editing_theme: bool,
@@ -767,6 +769,70 @@ impl Preferences {
         })
         .detach();
 
+        let scholar_s2_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(p::SCHOLAR_S2_KEY_PLACEHOLDER.get())
+                .masked(true)
+        });
+        scholar_s2_key.update(cx, |input, cx| {
+            input.set_value(settings.scholar.s2_api_key.clone(), window, cx)
+        });
+        cx.subscribe(&scholar_s2_key, |panel, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                panel.settings.scholar.s2_api_key = input.read(cx).value().trim().to_owned();
+                panel.changed(cx);
+            }
+        })
+        .detach();
+
+        let scholar_import_dir = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("papers");
+            input.set_value(settings.scholar.default_import_dir.clone(), window, cx);
+            input
+        });
+        cx.subscribe_in(
+            &scholar_import_dir,
+            window,
+            |panel, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let value = input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_owned();
+                    if !value.is_empty() && panel.settings.scholar.default_import_dir != value {
+                        panel.settings.scholar.default_import_dir = value;
+                        panel.changed(cx);
+                    }
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let value = input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_owned();
+                    let next = if value.is_empty() {
+                        crate::model::ScholarSettings::default().default_import_dir
+                    } else {
+                        value
+                    };
+                    if input.read(cx).value().as_str() != next {
+                        input.update(cx, |state, cx| state.set_value(next.clone(), window, cx));
+                    }
+                    if panel.settings.scholar.default_import_dir != next {
+                        panel.settings.scholar.default_import_dir = next;
+                        panel.changed(cx);
+                    }
+                }
+                _ => {}
+            },
+        )
+        .detach();
+
         let rag_server_bin =
             cx.new(|cx| InputState::new(window, cx).placeholder("llama-server"));
         rag_server_bin.update(cx, |input, cx| {
@@ -880,6 +946,8 @@ impl Preferences {
             rag_embed_model_path,
             rag_rerank_url,
             rag_rerank_model_path,
+            scholar_s2_key,
+            scholar_import_dir,
             copied_api_field: None,
             copied_api_task: Task::ready(()),
             editing_theme: false,
@@ -1070,6 +1138,14 @@ impl Preferences {
         });
         self.rag_rerank_model_path.update(cx, |input, cx| {
             input.set_value(settings.rag.rerank_model_path.clone(), window, cx)
+        });
+        self.scholar_s2_key.update(cx, |input, cx| {
+            input.set_value(settings.scholar.s2_api_key.clone(), window, cx)
+        });
+        self.scholar_import_dir.update(cx, |input, cx| {
+            if input.value().trim() != settings.scholar.default_import_dir {
+                input.set_value(settings.scholar.default_import_dir.clone(), window, cx);
+            }
         });
     }
 
@@ -1266,7 +1342,10 @@ impl Preferences {
             }
             PreferencesTab::Terminal => s.terminal != d.terminal,
             PreferencesTab::Shortcuts => !s.keybindings.is_empty(),
-            PreferencesTab::Api => s.tool_execution_view != d.tool_execution_view,
+            PreferencesTab::Api => {
+                s.tool_execution_view != d.tool_execution_view
+                    || s.scholar.default_import_dir != d.scholar.default_import_dir
+            }
         }
     }
 
@@ -1322,6 +1401,7 @@ impl Preferences {
             }
             PreferencesTab::Api => {
                 self.settings.tool_execution_view = d.tool_execution_view;
+                self.settings.scholar.default_import_dir = d.scholar.default_import_dir;
             }
         }
         self.changed(cx);

@@ -582,6 +582,7 @@ impl Workspace {
         self.cards = super::CardViews::new(self.math.clone(), &self.settings, window, cx);
         self.reset_database_after_project_switch(cx);
         self.reset_latex_on_project_switch();
+        self.refresh_scholar_imported_map(cx);
         cx.notify();
         Ok(())
     }
@@ -687,6 +688,7 @@ impl Workspace {
         self.reset_database_after_project_switch(cx);
         self.reset_latex_on_project_switch();
         self.refresh_latex_index(cx);
+        self.refresh_scholar_imported_map(cx);
         cx.notify();
         Ok(())
     }

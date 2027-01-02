@@ -303,6 +303,10 @@ impl Workspace {
             self.graph.refresh_locale(window, cx);
             self.cards.refresh_locale(window, cx);
             self.database.refresh_locale(window, cx);
+            self.scholar.refresh_locale(window, cx);
+        }
+        if previous.scholar != settings.scholar {
+            self.scholar.apply_settings(&settings.scholar, window, cx);
         }
         if locale_changed || fallback_changed || latin_scale_changed {
             window.refresh();

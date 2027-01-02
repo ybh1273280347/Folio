@@ -15,6 +15,7 @@ const INDEPENDENT_FEATURES: &[&str] = &[
     "math",
     "model",
     "rag",
+    "scholar",
     "storage",
     "tags",
     "translate",
