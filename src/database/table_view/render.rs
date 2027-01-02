@@ -877,6 +877,7 @@ impl DatabasePane {
                 let drag_group = group_key.clone();
                 let menu_group = group_key.clone();
                 let drag_title = row.title.clone();
+                let drag_untrack_bounds = self.batch_untrack_bounds.clone();
                 let drag_move_bounds = self.batch_move_bounds.clone();
                 let drag_trash_bounds = self.batch_trash_bounds.clone();
                 let pane_handle = cx.entity().downgrade();
@@ -902,6 +903,7 @@ impl DatabasePane {
                                 path: drag_path.clone(),
                                 title: drag_title.clone(),
                                 offset,
+                                untrack_bounds: drag_untrack_bounds.clone(),
                                 move_bounds: drag_move_bounds.clone(),
                                 trash_bounds: drag_trash_bounds.clone(),
                             })

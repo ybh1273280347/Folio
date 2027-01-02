@@ -236,6 +236,7 @@ pub(crate) struct DatabaseRowDragPreview {
     pub(crate) path: String,
     pub(crate) title: String,
     pub(crate) offset: Point<Pixels>,
+    pub(crate) untrack_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
 }
@@ -246,6 +247,11 @@ impl Render for DatabaseRowDragPreview {
         let ui_font = ComponentTheme::global(cx).font_family.clone();
         let db_type = DbType::from_cx(cx);
         let mouse = window.mouse_position();
+        let over_untrack = self
+            .untrack_bounds
+            .lock()
+            .expect("batch untrack bounds")
+            .is_some_and(|b| b.contains(&mouse));
         let over_move = self
             .move_bounds
             .lock()
@@ -258,6 +264,8 @@ impl Render for DatabaseRowDragPreview {
             .is_some_and(|b| b.contains(&mouse));
         let (hint, is_danger) = if over_trash {
             (Some(i18n_db::DRAG_TRASH.get()), true)
+        } else if over_untrack {
+            (Some(i18n_db::DRAG_UNTRACK.get()), false)
         } else if over_move {
             (Some(i18n_db::DRAG_MOVE_FOLDER.get()), false)
         } else {

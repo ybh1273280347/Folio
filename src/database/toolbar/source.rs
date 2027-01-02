@@ -153,7 +153,7 @@ impl DatabasePane {
                                     .child(div().size(px(6.)).rounded_full().bg(danger))
                                     .child(i18n_db::missing_files_prune_label(missing_count)),
                             )
-                            .child(crate::ui::icon(IconName::X).size(px(12.)).text_color(danger)),
+                            .child(crate::ui::icon(IconName::Close).size(px(12.)).text_color(danger)),
                     );
             }
         } else {

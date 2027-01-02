@@ -565,7 +565,7 @@ impl DatabasePane {
                                                 cx,
                                             );
                                         }))
-                                        .child(crate::ui::icon(IconName::X).size(px(12.))),
+                                        .child(crate::ui::icon(IconName::Close).size(px(12.))),
                                 )
                             })
                             .child(

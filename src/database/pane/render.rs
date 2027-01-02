@@ -642,6 +642,9 @@ impl Render for DatabasePane {
         // 3. Table Content + Floating Find Bar + Floating Batch Bar
         let table_content = self.render_table_view(window, cx);
         let find_bar = self.render_floating_find_bar(db_type, cx);
+        if !is_manual || self.selected_rows.is_empty() {
+            *self.batch_untrack_bounds.lock().expect("batch untrack bounds") = None;
+        }
         let batch_bar = (!self.selected_rows.is_empty()).then(|| {
             let count = self.selected_rows.len();
             let dark = palette.is_dark();
@@ -689,12 +692,25 @@ impl Render for DatabasePane {
                             bar.child(
                                 div()
                                     .id("db-batch-untrack")
-                                    .h(px(26.))
-                                    .px(SPACING.inset)
+                                    .relative()
+                                    .h(px(if is_dragging_rows { 38. } else { 26. }))
+                                    .px(if is_dragging_rows {
+                                        SPACING.inset_surface
+                                    } else {
+                                        SPACING.inset
+                                    })
                                     .rounded(RADIUS.chip)
-                                    .bg(palette.accent_alpha(0.12))
+                                    .bg(if is_dragging_rows {
+                                        palette.accent_alpha(0.14)
+                                    } else {
+                                        palette.accent_alpha(0.12)
+                                    })
                                     .border_1()
-                                    .border_color(palette.accent_alpha(0.24))
+                                    .border_color(if is_dragging_rows {
+                                        accent
+                                    } else {
+                                        palette.accent_alpha(0.24)
+                                    })
                                     .flex()
                                     .items_center()
                                     .gap(SPACING.inline)
@@ -702,14 +718,49 @@ impl Render for DatabasePane {
                                     .text_size(px(db_type.meta))
                                     .font_medium()
                                     .text_color(accent)
-                                    .hover(move |s| s.bg(palette.accent_alpha(0.18)))
+                                    .when(!is_dragging_rows, |d| {
+                                        d.hover(move |s| s.bg(palette.accent_alpha(0.18)))
+                                    })
+                                    .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
+                                        style.bg(palette.accent_alpha(0.24))
+                                    })
+                                    .child({
+                                        let bounds = self.batch_untrack_bounds.clone();
+                                        canvas(
+                                            move |area, _, _| {
+                                                *bounds.lock().expect("batch untrack bounds") =
+                                                    Some(area);
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         let paths = this.selected_paths_in_order();
                                         this.remove_tracked_files(&paths, cx);
                                         this.clear_row_selection(cx);
                                     }))
-                                    .child(crate::ui::icon(IconName::X).size(px(12.5)).text_color(accent))
+                                    .on_drop(cx.listener(
+                                        |this, dragged: &DatabaseRowDrag, _, cx| {
+                                            this.dragging_rows.store(false, Ordering::Relaxed);
+                                            let paths = if dragged.use_selection
+                                                && !this.selected_rows.is_empty()
+                                            {
+                                                this.selected_paths_in_order()
+                                            } else {
+                                                vec![dragged.anchor_path.clone()]
+                                            };
+                                            this.remove_tracked_files(&paths, cx);
+                                            this.clear_row_selection(cx);
+                                        },
+                                    ))
+                                    .child(
+                                        crate::ui::icon(IconName::Close)
+                                            .size(px(if is_dragging_rows { 14. } else { 12.5 }))
+                                            .text_color(accent),
+                                    )
                                     .child(i18n_db::BTN_BATCH_UNTRACK.get()),
                             )
                         })

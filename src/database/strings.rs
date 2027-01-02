@@ -78,6 +78,7 @@ pub const BTN_BATCH_MOVE: BiText = BiText::new("移动到目录…", "Move to Fo
 pub const BTN_BATCH_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…");
 pub const BTN_MANAGE_TAGS: BiText = BiText::new("管理标签", "Manage Tags");
 pub const BTN_BATCH_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
+pub const DRAG_UNTRACK: BiText = BiText::new("→ 移出此表", "→ Remove from View");
 pub const DRAG_MOVE_FOLDER: BiText = BiText::new("→ 移动到目录", "→ Move to Folder");
 pub const DRAG_TRASH: BiText = BiText::new("→ 移入回收站", "→ Move to Trash");
 pub const BTN_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");

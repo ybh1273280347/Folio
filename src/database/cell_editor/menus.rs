@@ -502,7 +502,7 @@ impl DatabasePane {
                     .when(is_manual, |menu| {
                         menu.child(self.menu_action_row(
                             "db-row-act-untrack",
-                            IconName::X,
+                            IconName::Close,
                             i18n_db::ROW_MENU_UNTRACK.get(),
                             db_type.header,
                             move |this, cx| {
