@@ -619,9 +619,8 @@ impl Render for DatabasePane {
                             MouseButton::Right,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.open_anchored_overlay(
+                                this.toggle_anchored_overlay(
                                     &trigger_for_rclick,
-                                    false,
                                     false,
                                     ActiveOverlay::ViewMenu {
                                         view_id: vid_menu.clone(),

@@ -148,6 +148,23 @@ impl DatabasePane {
         .into_any_element()
     }
 
+    pub(crate) fn close_if_same_overlay(
+        &mut self,
+        trigger_key: &str,
+        matches_overlay: impl FnOnce(&ActiveOverlay) -> bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.overlay_trigger_key.as_deref() == Some(trigger_key)
+            && matches_overlay(&self.overlay)
+        {
+            self.close_overlay(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn toggle_anchored_overlay(
         &mut self,
         trigger_key: &str,
@@ -155,10 +172,7 @@ impl DatabasePane {
         next: ActiveOverlay,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay != ActiveOverlay::None
-            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
-        {
-            self.close_overlay(None, cx);
+        if self.close_if_same_overlay(trigger_key, |o| *o != ActiveOverlay::None, None, cx) {
             return;
         }
         self.open_anchored_overlay(trigger_key, align_right, false, next, cx);
@@ -656,6 +670,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::SelectEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
@@ -684,6 +706,14 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
+            return;
+        }
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::TagsEditor { .. }),
+            Some(window),
+            cx,
+        ) {
             return;
         }
         self.prepare_tags_search_input(window, cx);
@@ -793,6 +823,14 @@ impl DatabasePane {
         if paths.is_empty() {
             return;
         }
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::FolderEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.prepare_folder_search_input(window, cx);
         self.open_anchored_overlay(
             trigger_key,
@@ -834,6 +872,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::DateEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         let current = self
             .rows
             .iter()
@@ -870,6 +916,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::AddProperty { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.prop_name_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
@@ -1104,10 +1158,12 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay == ActiveOverlay::AddFiles
-            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
-        {
-            self.close_overlay(Some(window), cx);
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| *o == ActiveOverlay::AddFiles,
+            Some(window),
+            cx,
+        ) {
             return;
         }
         self.file_picker_selected.clear();
@@ -1237,6 +1293,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| *o == ActiveOverlay::NewNote,
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.new_note_active = false;
         self.new_note_group = None;
         let default_folder = match &self.mode {

@@ -479,12 +479,21 @@ impl DatabasePane {
                     .child(i18n_db::BOARD_ADD_LANE_BTN.get())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
+                        if this.close_if_same_overlay(
+                            "db-board-add-lane-btn",
+                            |o| *o == ActiveOverlay::BoardAddLane,
+                            Some(window),
+                            cx,
+                        ) {
+                            return;
+                        }
                         this.board_add_option_input.update(cx, |input, cx| {
                             input.set_value(String::new(), window, cx);
                             input.focus(window, cx);
                         });
-                        this.toggle_anchored_overlay(
+                        this.open_anchored_overlay(
                             "db-board-add-lane-btn",
+                            false,
                             false,
                             ActiveOverlay::BoardAddLane,
                             cx,

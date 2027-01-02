@@ -1306,6 +1306,14 @@ impl DatabasePane {
                 .child(self.anchor_marker(stat_key.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
+                    if this.close_if_same_overlay(
+                        &stat_key,
+                        |o| matches!(o, ActiveOverlay::StatMenu(_)),
+                        None,
+                        cx,
+                    ) {
+                        return;
+                    }
                     this.open_anchored_overlay(
                         &stat_key,
                         false,
