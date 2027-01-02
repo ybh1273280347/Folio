@@ -28,7 +28,7 @@ use gpui_kit::{
 
 use folio_properties::{CellValue, PropertySchema};
 use super::{
-    model::{BaseDocument, BaseView, BuiltInColumn, ColumnKey, DocumentRow, FilterValue, ViewKind},
+    model::{BaseDocument, BaseView, ColumnKey, DocumentRow, FilterValue, ViewKind},
     query::{ColumnQuickFilter, GroupKey, MatchedRows, MultiFilterMode},
     table_view::TableViewState,
 };
@@ -788,8 +788,7 @@ impl DatabasePane {
             }
             ViewKind::Board => {
                 let group_by = self.document.default_board_group_column();
-                let card_fields = vec![ColumnKey::BuiltIn(BuiltInColumn::Tags)];
-                BaseView::new_board(id.clone(), name, group_by, card_fields)
+                BaseView::new_board(id.clone(), name, group_by, Vec::new())
             }
         };
         self.document.views.push(view);

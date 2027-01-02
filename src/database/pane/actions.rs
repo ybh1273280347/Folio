@@ -1421,6 +1421,10 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
+            if self.board_opt().is_some() && self.cancel_board_card_drag(cx) {
+                cx.stop_propagation();
+                return;
+            }
             if let Some(table) = self.table_opt_mut()
                 && table.editing_cell.is_some()
             {

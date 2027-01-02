@@ -36,7 +36,10 @@ impl Render for DatabasePane {
                 });
             }
         }
-        if !cx.has_active_drag() {
+        let board_dragging = self
+            .board_opt()
+            .is_some_and(|b| b.card_drag.as_ref().is_some_and(|d| d.active));
+        if !cx.has_active_drag() && !board_dragging {
             self.dragged_paths.clear();
             self.dragged_from_lane = None;
         }
