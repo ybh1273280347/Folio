@@ -289,7 +289,8 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
             .child(icon(IconName::Globe))
             .into_any_element();
     }
-    if !asset
+    let is_image = asset || kind == Some(FileKind::Image);
+    if !is_image
         && let Some((icon_path, color)) = file_type_icon(&lower)
     {
         // Asset paths let GPUI reuse the icon without copying or hashing SVG bytes per row.
@@ -301,7 +302,7 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
             .flex_shrink_0()
             .into_any_element();
     }
-    let name = if asset {
+    let name = if is_image {
         IconName::FileImage
     } else if lower.ends_with(".tex") || lower.ends_with(".ltx") {
         IconName::FileCode
@@ -314,7 +315,7 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
         .flex_shrink_0()
         .text_color(rgb(if main {
             MAIN_TEX_COLOR
-        } else if asset {
+        } else if is_image {
             0x0f766e
         } else if lower.ends_with(".tex") || lower.ends_with(".ltx") {
             0x2b7a78

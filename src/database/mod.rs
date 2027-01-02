@@ -1,8 +1,10 @@
 //! Document-centric database views (`.base` files and instant folder/tag views).
 
+pub mod board_view;
 pub mod cell_editor;
 pub use folio_database::{model, query};
 pub mod pane;
+mod scroll;
 pub mod store;
 pub(crate) mod strings;
 pub mod table_view;

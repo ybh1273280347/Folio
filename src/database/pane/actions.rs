@@ -14,7 +14,8 @@ use crate::{
     database::{
         model::{self, BuiltInColumn, ColumnKey},
         query::{
-            self, ColumnQuickFilter, default_properties_for_new_row, project_table, query_rows,
+            self, ColumnQuickFilter, default_properties_for_new_row_in_group, project_board, project_table,
+            query_rows,
         },
     },
     i18n::database as i18n_db,
@@ -88,7 +89,7 @@ impl DatabasePane {
         }
     }
 
-    pub(super) fn take_dragged_paths(
+    pub(crate) fn take_dragged_paths(
         &mut self,
         drag: &super::DatabaseRowDrag,
         cx: &Context<Self>,
@@ -147,6 +148,23 @@ impl DatabasePane {
         .into_any_element()
     }
 
+    pub(crate) fn close_if_same_overlay(
+        &mut self,
+        trigger_key: &str,
+        matches_overlay: impl FnOnce(&ActiveOverlay) -> bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.overlay_trigger_key.as_deref() == Some(trigger_key)
+            && matches_overlay(&self.overlay)
+        {
+            self.close_overlay(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn toggle_anchored_overlay(
         &mut self,
         trigger_key: &str,
@@ -154,10 +172,7 @@ impl DatabasePane {
         next: ActiveOverlay,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay != ActiveOverlay::None
-            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
-        {
-            self.close_overlay(None, cx);
+        if self.close_if_same_overlay(trigger_key, |o| *o != ActiveOverlay::None, None, cx) {
             return;
         }
         self.open_anchored_overlay(trigger_key, align_right, false, next, cx);
@@ -276,19 +291,25 @@ impl DatabasePane {
         } else {
             Vec::new()
         };
-        let view = self.document.active_view();
+        self.sync_view_state_for_current();
+        let view = self.current_view().clone();
         self.matched_rows = query_rows(
             &self.rows,
             &self.document,
-            view,
+            &view,
             &self.search_query,
             &self.quick_filters,
         );
         match &mut self.view_state {
             super::ViewState::Table(table) => {
                 table.projection =
-                    project_table(&self.rows, &self.document, view, &self.matched_rows);
+                    project_table(&self.rows, &self.document, &view, &self.matched_rows);
             }
+            super::ViewState::Board(board) => {
+                board.projection =
+                    project_board(&self.rows, &self.document, &view, &self.matched_rows);
+            }
+            super::ViewState::Unknown { .. } => {}
         }
     }
 
@@ -393,7 +414,7 @@ impl DatabasePane {
     }
 
     pub(crate) fn cell_anchor_key(&self, path: &str, col: &ColumnKey, group: &str) -> String {
-        let view_id = &self.document.active_view().id;
+        let view_id = &self.current_view().id;
         format!("cell:{view_id}:{group:?}:{path}:{}", col.as_str())
     }
 
@@ -448,15 +469,70 @@ impl DatabasePane {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_owned();
-        let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
-        let table = self.table_mut();
-        table.selected_cell = Some((path.to_owned(), col.clone(), group));
-        table.editing_cell = Some((path.to_owned(), col));
-        self.cell_input.update(cx, |input, cx| {
+        if let Some(table) = self.table_opt_mut() {
+            let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
+            table.selected_cell = Some((path.to_owned(), col.clone(), group));
+            table.editing_cell = Some((path.to_owned(), col));
+            self.cell_input.update(cx, |input, cx| {
+                input.set_value(initial, window, cx);
+                input.focus(window, cx);
+            });
+            cx.notify();
+            return;
+        }
+        let anchor_key = format!("card:{}:{}:{}", self.current_view().id, group.as_ref(), path);
+        self.rename_input.update(cx, |input, cx| {
             input.set_value(initial, window, cx);
             input.focus(window, cx);
         });
-        cx.notify();
+        self.open_anchored_overlay(
+            &anchor_key,
+            false,
+            false,
+            ActiveOverlay::RenameFile {
+                path: path.to_owned(),
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn commit_overlay_file_rename(
+        &mut self,
+        path: &str,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let orig_name = Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let orig_ext = Path::new(path).extension().and_then(|s| s.to_str());
+            let new_name = match orig_ext {
+                Some(ext) if !ext.is_empty() => {
+                    let suffix = format!(".{ext}");
+                    if trimmed.len() > suffix.len()
+                        && trimmed
+                            .get(trimmed.len() - suffix.len()..)
+                            .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+                    {
+                        trimmed.to_owned()
+                    } else {
+                        format!("{trimmed}.{ext}")
+                    }
+                }
+                _ => trimmed.to_owned(),
+            };
+            if new_name != orig_name {
+                cx.emit(DatabaseEvent::RenameFile {
+                    path: path.to_owned(),
+                    new_name,
+                });
+            }
+        }
+        self.close_overlay(Some(window), cx);
     }
 
     pub(crate) fn commit_cell_edit(
@@ -528,6 +604,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::SelectEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
@@ -556,6 +640,14 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
+            return;
+        }
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::TagsEditor { .. }),
+            Some(window),
+            cx,
+        ) {
             return;
         }
         self.prepare_tags_search_input(window, cx);
@@ -665,6 +757,14 @@ impl DatabasePane {
         if paths.is_empty() {
             return;
         }
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::FolderEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.prepare_folder_search_input(window, cx);
         self.open_anchored_overlay(
             trigger_key,
@@ -706,6 +806,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::DateEditor { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         let current = self
             .rows
             .iter()
@@ -742,6 +850,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| matches!(o, ActiveOverlay::AddProperty { .. }),
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.prop_name_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
@@ -853,7 +969,13 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         let trimmed = new_val.trim();
-        if !trimmed.is_empty()
+        if self.document.property_schema(key).is_some_and(|s| s.ty == PropertyType::Select) {
+            cx.emit(DatabaseEvent::RenameSelectOption {
+                key: key.to_owned(),
+                old: old_val.to_owned(),
+                new: trimmed.to_owned(),
+            });
+        } else if !trimmed.is_empty()
             && trimmed != old_val
             && let Some(schema) = self.document.property_schema_mut(key)
         {
@@ -937,7 +1059,10 @@ impl DatabasePane {
         delta: isize,
         cx: &mut Context<Self>,
     ) {
-        let cols = &mut self.document.active_view_mut().columns;
+        let Some(table) = self.current_view_mut().table_config_mut() else {
+            return;
+        };
+        let cols = &mut table.columns;
         let Some(idx) = cols.iter().position(|c| &c.key == col) else {
             return;
         };
@@ -958,7 +1083,7 @@ impl DatabasePane {
         descending: bool,
         cx: &mut Context<Self>,
     ) {
-        self.document.active_view_mut().sorts = vec![model::SortRule {
+        self.current_view_mut().sorts = vec![model::SortRule {
             column: col,
             descending,
         }];
@@ -973,10 +1098,12 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay == ActiveOverlay::AddFiles
-            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
-        {
-            self.close_overlay(Some(window), cx);
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| *o == ActiveOverlay::AddFiles,
+            Some(window),
+            cx,
+        ) {
             return;
         }
         self.file_picker_selected.clear();
@@ -987,7 +1114,7 @@ impl DatabasePane {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        self.open_anchored_overlay(trigger_key, false, false, ActiveOverlay::AddFiles, cx);
+        self.open_anchored_overlay(trigger_key, true, false, ActiveOverlay::AddFiles, cx);
     }
 
     pub(crate) fn add_tracked_files<I, S>(&mut self, paths: I, cx: &mut Context<Self>) -> usize
@@ -1017,13 +1144,21 @@ impl DatabasePane {
         if removed > 0 {
             for path in paths {
                 self.selected_rows.remove(path);
-                if self
-                    .table()
-                    .selected_cell
-                    .as_ref()
-                    .is_some_and(|(p, _, _)| p == path)
+                if let Some(table) = self.table_opt_mut()
+                    && table
+                        .selected_cell
+                        .as_ref()
+                        .is_some_and(|(p, _, _)| p == path)
                 {
-                    self.table_mut().selected_cell = None;
+                    table.selected_cell = None;
+                }
+                if let Some(board) = self.board_opt_mut()
+                    && board
+                        .focused_card
+                        .as_ref()
+                        .is_some_and(|(p, _)| p == path)
+                {
+                    board.focused_card = None;
                 }
             }
             self.recompute_query();
@@ -1098,8 +1233,18 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_if_same_overlay(
+            trigger_key,
+            |o| *o == ActiveOverlay::NewNote,
+            Some(window),
+            cx,
+        ) {
+            return;
+        }
         self.new_note_active = false;
-        self.new_note_group = None;
+        if let Some(board) = self.board_opt_mut() {
+            board.inline_new_lane = None;
+        }
         let default_folder = match &self.mode {
             PaneMode::Instant { default_folder, .. } => default_folder.clone(),
             PaneMode::File(_) => self.document.source.folder.clone(),
@@ -1119,22 +1264,21 @@ impl DatabasePane {
                 .borrow()
                 .get(trigger_key)
                 .is_some_and(|b| b.bottom() + px(260.) > view_h);
-        self.open_anchored_overlay(trigger_key, false, above, ActiveOverlay::NewNote, cx);
+        self.open_anchored_overlay(trigger_key, true, above, ActiveOverlay::NewNote, cx);
     }
 
     pub(crate) fn submit_new_note(&mut self, title: String, cx: &mut Context<Self>) {
         let from_overlay = matches!(self.overlay, ActiveOverlay::NewNote);
         self.new_note_active = false;
-        let group_val = self.new_note_group.take();
+        let group = self.board_opt_mut().and_then(|board| board.inline_new_lane.take());
         if title.trim().is_empty() {
             cx.notify();
             return;
         }
-        let view = self.document.active_view().clone();
-        let properties = default_properties_for_new_row(
+        let properties = default_properties_for_new_row_in_group(
             &self.document,
-            &view,
-            group_val.as_deref(),
+            self.current_view(),
+            group.as_ref(),
         );
         let folder = if from_overlay {
             let typed = self
@@ -1241,6 +1385,8 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         let key = ev.keystroke.key.as_str();
+        let table_editing = self.table_opt().is_some_and(|t| t.editing_cell.is_some());
+
         if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform) && key == "f" {
             cx.stop_propagation();
             self.find_open = true;
@@ -1253,7 +1399,7 @@ impl DatabasePane {
 
         if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
             && key == "a"
-            && self.table().editing_cell.is_none()
+            && !table_editing
             && self.overlay == ActiveOverlay::None
             && !self.new_note_active
             && !self.find_open
@@ -1263,7 +1409,7 @@ impl DatabasePane {
             return;
         }
 
-        if self.table().editing_cell.is_some() && key == "tab" {
+        if table_editing && key == "tab" {
             cx.stop_propagation();
             let val = self.cell_input.read(cx).value().to_string();
             self.commit_cell_edit(val, false, window, cx);
@@ -1273,12 +1419,18 @@ impl DatabasePane {
         }
 
         if key == "escape" {
-            if self.cancel_column_drag(cx) {
+            if self.table_opt().is_some() && self.cancel_column_drag(cx) {
                 cx.stop_propagation();
                 return;
             }
-            if self.table().editing_cell.is_some() {
-                self.table_mut().editing_cell = None;
+            if self.board_opt().is_some() && self.cancel_board_card_drag(cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(table) = self.table_opt_mut()
+                && table.editing_cell.is_some()
+            {
+                table.editing_cell = None;
                 self.focus_handle.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -1294,12 +1446,13 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
-            if self.new_note_active {
-                self.new_note_active = false;
-                self.new_note_group = None;
-                self.focus_handle.focus(window, cx);
+            if self.new_note_active
+                || self
+                    .board_opt()
+                    .is_some_and(|b| b.inline_new_lane.is_some())
+            {
+                self.cancel_inline_board_new_card(Some(window), cx);
                 cx.stop_propagation();
-                cx.notify();
                 return;
             }
             if self.find_open {
@@ -1312,17 +1465,65 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
-            if self.table_mut().selected_cell.take().is_some() {
+            if let Some(table) = self.table_opt_mut()
+                && table.selected_cell.take().is_some()
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if let Some(board) = self.board_opt_mut()
+                && board.focused_card.take().is_some()
+            {
                 cx.stop_propagation();
                 cx.notify();
                 return;
             }
         }
 
-        if self.table().editing_cell.is_some()
-            || self.overlay != ActiveOverlay::None
-            || self.new_note_active
-        {
+        if table_editing || self.overlay != ActiveOverlay::None || self.new_note_active {
+            return;
+        }
+
+        // Board-mode keyboard shortcuts
+        if let Some(focused) = self.board_opt().and_then(|b| b.focused_card.clone()) {
+            match key {
+                "delete" => {
+                    cx.stop_propagation();
+                    let paths = if !self.selected_rows.is_empty() {
+                        self.selected_paths_in_order()
+                    } else {
+                        vec![focused.0]
+                    };
+                    cx.emit(DatabaseEvent::DeleteFiles { paths });
+                    return;
+                }
+                "enter" | "space" => {
+                    cx.stop_propagation();
+                    cx.emit(DatabaseEvent::OpenDocument {
+                        path: focused.0,
+                        in_reading_pane: true,
+                    });
+                    return;
+                }
+                "f2" => {
+                    cx.stop_propagation();
+                    self.start_renaming_file(
+                        &focused.0,
+                        SharedString::from(focused.1.board_key()),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                _ => return,
+            }
+        } else if self.table_opt().is_none() {
+            if key == "delete" && !self.selected_rows.is_empty() {
+                cx.stop_propagation();
+                let paths = self.selected_paths_in_order();
+                cx.emit(DatabaseEvent::DeleteFiles { paths });
+            }
             return;
         }
 

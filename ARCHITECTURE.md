@@ -97,6 +97,12 @@ flowchart LR
 
 ## 数据由谁维护
 
+### 数据库视图与批量属性写入
+
+- [文档模型](crates/folio-database/src/model.rs)以唯一视图 ID 标识布局，文档默认视图和窗格当前视图分别维护。[查询内核](crates/folio-database/src/query.rs)将同一份匹配结果投影为表格或看板。表格与[看板](src/database/board_view/mod.rs)各自维护交互状态，共用[横向滚动](src/database/scroll.rs)和属性编辑器。
+- 拖卡和单选选项改名由[工作区](src/workspace/database/select_option.rs)统一协调。拖卡使用选中行的原始属性值，改名按当前数据源匹配，包含被视图筛选隐藏的行。项目属性定义仍由项目共享，其他数据源的文件保留原值。
+- Markdown 和 PDF 按旧值校验写入，SQLite 自定义属性、选项定义和即时视图在同一事务提交。失败时逆序恢复已修改的文件属性，恢复前再次核对值。文件型 `.base` 通过共享草稿发布，正常保存流程负责落盘。进程崩溃时没有跨文件恢复日志。
+
 ### 本地历史
 
 - [storage](src/storage.rs) 负责项目根目录到空间 ID、历史库路径的映射。Pi 原生写入按请求注册的项目根目录定位。独立文件共用 loose.sqlite3。

@@ -153,29 +153,25 @@ pub(crate) fn create_card_in(
             None => format!("{stem}.card.md"),
             Some(index) => format!("{stem}-{index}.card.md"),
         },
-        content,
+        |_| content,
     )
 }
 
-pub(crate) fn create_initialized_in(
+pub(crate) fn create_initialized_in<T: AsRef<str>>(
     root: &Path,
     folder: Option<&str>,
     make_name: impl Fn(Option<usize>) -> String,
-    content: &str,
+    content: impl Fn(&str) -> T,
 ) -> io::Result<ProjectFile> {
     let mut next_path = untitled_paths(folder, make_name);
-    let mut path = next_path();
-    let mut target = creation_path(root, &path)?;
-    let mut staged = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-    staged.write_all(content.as_bytes())?;
     loop {
+        let path = next_path();
+        let target = creation_path(root, &path)?;
+        let mut staged = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+        staged.write_all(content(&path).as_ref().as_bytes())?;
         match staged.persist_noclobber(&target) {
             Ok(_) => return Ok(created_file(path)),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                staged = error.file;
-                path = next_path();
-                target = creation_path(root, &path)?;
-            }
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.error),
         }
     }
@@ -201,7 +197,7 @@ pub fn create_unique_base_in(
     create_initialized_in(root, folder, |n| match n {
         None => format!("{base_stem}.base"),
         Some(num) => format!("{base_stem} {num}.base"),
-    }, json)
+    }, |_| json)
 }
 
 pub fn create_named_canvas_in(
@@ -767,6 +763,19 @@ mod tests {
             );
             assert!(!temp.path().join(readonly).exists());
         }
+    }
+
+    #[test]
+    fn initialized_file_uses_final_name_after_a_collision() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("Note.md"), "original").unwrap();
+        let file = create_initialized_in(
+            dir.path(), None,
+            |n| n.map_or_else(|| "Note.md".into(), |n| format!("Note {n}.md")),
+            |path| format!("# {path}"),
+        ).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("Note.md")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(dir.path().join(&file.path)).unwrap(), format!("# {}", file.path));
     }
 
     #[test]

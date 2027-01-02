@@ -1,11 +1,12 @@
 //! Anchored configuration popovers for Filter, Quick Filter, Sort, Group, Columns, Add Property, and New Note.
 
 mod columns_note;
+mod file_picker;
 mod filter;
 mod quick_filter;
 mod sort_group;
-mod file_picker;
 mod source;
+mod views;
 
 use gpui_kit::{component::input::Input, *};
 
@@ -42,6 +43,17 @@ impl DatabasePane {
         match self.overlay.clone() {
             ActiveOverlay::SourceConfig => self.render_source_config_overlay(cx),
             ActiveOverlay::AddFiles => self.render_add_files_overlay(cx),
+            ActiveOverlay::AddView => self.render_add_view_overlay(cx),
+            ActiveOverlay::ViewMenu { view_id, renaming } => {
+                self.render_view_menu_overlay(view_id, renaming, cx)
+            }
+            ActiveOverlay::BoardLaneMenu {
+                lane_key,
+                option_value,
+                renaming,
+            } => self.render_board_lane_menu_overlay(lane_key, option_value, renaming, cx),
+            ActiveOverlay::BoardAddLane => self.render_board_add_lane_overlay(cx),
+            ActiveOverlay::RenameFile { path } => self.render_rename_file_overlay(path, cx),
             ActiveOverlay::Filter => self.render_filter_overlay(window, cx),
             ActiveOverlay::Sort => self.render_sort_overlay(cx),
             ActiveOverlay::Group => self.render_group_overlay(window, cx),
@@ -121,28 +133,31 @@ impl DatabasePane {
         width: f32,
         visible_insert_at: Option<usize>,
     ) {
-        let active_id = self.document.active_view().id.clone();
+        let active_id = self.current_view().id.clone();
         for view in &mut self.document.views {
-            if view.id == active_id && let Some(vis_idx) = visible_insert_at {
-                let mut col_cfg = if let Some(pos) = view.columns.iter().position(|c| c.key == key) {
-                    let mut c = view.columns.remove(pos);
-                    c.hidden = false;
-                    c
-                } else {
-                    ColumnConfig::new(key.clone(), width)
-                };
-                col_cfg.hidden = false;
-                let phys_idx = view
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| !c.hidden)
-                    .nth(vis_idx)
-                    .map(|(i, _)| i)
-                    .unwrap_or(view.columns.len());
-                view.columns.insert(phys_idx, col_cfg);
-            } else if !view.columns.iter().any(|c| c.key == key) {
-                view.columns.push(ColumnConfig::new(key.clone(), width));
+            let is_active = view.id == active_id;
+            if let Some(table) = view.table_config_mut() {
+                if is_active && let Some(vis_idx) = visible_insert_at {
+                    let mut col_cfg = if let Some(pos) = table.columns.iter().position(|c| c.key == key) {
+                        let mut c = table.columns.remove(pos);
+                        c.hidden = false;
+                        c
+                    } else {
+                        ColumnConfig::new(key.clone(), width)
+                    };
+                    col_cfg.hidden = false;
+                    let phys_idx = table
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| !c.hidden)
+                        .nth(vis_idx)
+                        .map(|(i, _)| i)
+                        .unwrap_or(table.columns.len());
+                    table.columns.insert(phys_idx, col_cfg);
+                } else if !table.columns.iter().any(|c| c.key == key) {
+                    table.columns.push(ColumnConfig::new(key.clone(), width));
+                }
             }
         }
     }
@@ -166,6 +181,12 @@ impl DatabasePane {
                 .push(PropertySchema::new(key.to_owned(), ty));
         }
         self.insert_view_column(ColumnKey::Property(key.to_owned()), 140.0, insert_at);
+        if ty == PropertyType::Select
+            && let Some(board_cfg) = self.current_view_mut().board_config_mut()
+            && board_cfg.group_by.is_none()
+        {
+            board_cfg.group_by = Some(ColumnKey::Property(key.to_owned()));
+        }
         self.recompute_query();
         self.emit_schema_change(key, cx);
     }

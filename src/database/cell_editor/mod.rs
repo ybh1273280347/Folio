@@ -45,7 +45,7 @@ pub(crate) fn column_label(col: &ColumnKey, schema: Option<&PropertySchema>) -> 
     }
 }
 
-fn tag_color_swatches(
+pub(crate) fn tag_color_swatches(
     id_prefix: &'static str,
     selected: u8,
     dark: bool,

@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use folio_properties::{
-    CellValue, PropertySchema, PropertyType, coerce_cell_for_type, format_number,
+    CellValue, PropertySchema, PropertyType, SelectOption, coerce_cell_for_type, format_number,
     parse_finite_number,
 };
 
@@ -383,22 +383,306 @@ impl ColumnConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    Table,
+    Board,
+}
+
+impl ViewKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::Board => "board",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BaseView {
-    pub id: String,
-    pub name: String,
+pub struct TableConfig {
     #[serde(default)]
     pub columns: Vec<ColumnConfig>,
-    #[serde(default)]
-    pub filters: FilterGroup,
-    #[serde(default)]
-    pub sorts: Vec<SortRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<ColumnKey>,
     #[serde(default)]
     pub row_height: RowHeight,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_groups: Vec<String>,
+}
+
+impl Default for TableConfig {
+    fn default() -> Self {
+        Self {
+            columns: BaseView::default_columns(),
+            group_by: None,
+            row_height: RowHeight::default(),
+            collapsed_groups: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoardConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_by: Option<ColumnKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_fields: Vec<ColumnKey>,
+    #[serde(default = "default_true")]
+    pub show_unset_lane: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_lanes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_lanes: Vec<String>,
+}
+
+pub const UNSET_GROUP_KEY: &str = "__unset__";
+
+impl BoardConfig {
+    /// Keep legacy lane keys except where a literal option would alias the unset lane.
+    pub fn option_key(value: &str) -> String {
+        if value == UNSET_GROUP_KEY || value.starts_with("__value__:") {
+            format!("__value__:{value}")
+        } else {
+            value.to_owned()
+        }
+    }
+}
+
+impl Default for BoardConfig {
+    fn default() -> Self {
+        Self {
+            group_by: None,
+            card_fields: Vec::new(),
+            show_unset_lane: true,
+            collapsed_lanes: Vec::new(),
+            hidden_lanes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewLayout {
+    Table(TableConfig),
+    Board(BoardConfig),
+    /// Preserves forward-compatible unknown view kinds verbatim so saving `.base`
+    /// never silently overwrites configs written by newer versions of Folio.
+    Unknown {
+        kind: String,
+        raw: serde_json::Map<String, serde_json::Value>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseView {
+    pub id: String,
+    pub name: String,
+    pub filters: FilterGroup,
+    pub sorts: Vec<SortRule>,
+    pub layout: ViewLayout,
+}
+
+impl Serialize for BaseView {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error as _;
+        use serde_json::Value;
+
+        let mut map = match &self.layout {
+            ViewLayout::Unknown { kind, raw } => {
+                let mut m = raw.clone();
+                m.insert("id".to_owned(), Value::String(self.id.clone()));
+                m.insert("name".to_owned(), Value::String(self.name.clone()));
+                m.insert("kind".to_owned(), Value::String(kind.clone()));
+                return m.serialize(serializer);
+            }
+            _ => serde_json::Map::new(),
+        };
+
+        map.insert("id".to_owned(), Value::String(self.id.clone()));
+        map.insert("name".to_owned(), Value::String(self.name.clone()));
+
+        match &self.layout {
+            ViewLayout::Table(cfg) => {
+                map.insert(
+                    "columns".to_owned(),
+                    serde_json::to_value(&cfg.columns).map_err(S::Error::custom)?,
+                );
+                map.insert(
+                    "filters".to_owned(),
+                    serde_json::to_value(&self.filters).map_err(S::Error::custom)?,
+                );
+                map.insert(
+                    "sorts".to_owned(),
+                    serde_json::to_value(&self.sorts).map_err(S::Error::custom)?,
+                );
+                if let Some(group_by) = &cfg.group_by {
+                    map.insert(
+                        "group_by".to_owned(),
+                        serde_json::to_value(group_by).map_err(S::Error::custom)?,
+                    );
+                }
+                map.insert(
+                    "row_height".to_owned(),
+                    serde_json::to_value(cfg.row_height).map_err(S::Error::custom)?,
+                );
+                if !cfg.collapsed_groups.is_empty() {
+                    map.insert(
+                        "collapsed_groups".to_owned(),
+                        serde_json::to_value(&cfg.collapsed_groups).map_err(S::Error::custom)?,
+                    );
+                }
+            }
+            ViewLayout::Board(cfg) => {
+                map.insert("kind".to_owned(), Value::String("board".to_owned()));
+                map.insert(
+                    "filters".to_owned(),
+                    serde_json::to_value(&self.filters).map_err(S::Error::custom)?,
+                );
+                map.insert(
+                    "sorts".to_owned(),
+                    serde_json::to_value(&self.sorts).map_err(S::Error::custom)?,
+                );
+                if let Some(group_by) = &cfg.group_by {
+                    map.insert(
+                        "group_by".to_owned(),
+                        serde_json::to_value(group_by).map_err(S::Error::custom)?,
+                    );
+                }
+                if !cfg.card_fields.is_empty() {
+                    map.insert(
+                        "card_fields".to_owned(),
+                        serde_json::to_value(&cfg.card_fields).map_err(S::Error::custom)?,
+                    );
+                }
+                if !cfg.show_unset_lane {
+                    map.insert("show_unset_lane".to_owned(), Value::Bool(false));
+                }
+                if !cfg.collapsed_lanes.is_empty() {
+                    map.insert(
+                        "collapsed_lanes".to_owned(),
+                        serde_json::to_value(&cfg.collapsed_lanes).map_err(S::Error::custom)?,
+                    );
+                }
+                if !cfg.hidden_lanes.is_empty() {
+                    map.insert(
+                        "hidden_lanes".to_owned(),
+                        serde_json::to_value(&cfg.hidden_lanes).map_err(S::Error::custom)?,
+                    );
+                }
+            }
+            ViewLayout::Unknown { .. } => unreachable!(),
+        }
+
+        map.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BaseView {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        use serde_json::Value;
+
+        let map = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        let id = match map.get("id") {
+            Some(v) => String::deserialize(v).map_err(D::Error::custom)?,
+            None => return Err(D::Error::missing_field("id")),
+        };
+        let name = match map.get("name") {
+            Some(v) => String::deserialize(v).map_err(D::Error::custom)?,
+            None => return Err(D::Error::missing_field("name")),
+        };
+        // A future layout owns the shape of its filters and sorts as well.
+        if let Some(Value::String(kind)) = map.get("kind")
+            && !matches!(kind.as_str(), "table" | "board")
+        {
+            return Ok(Self {
+                id, name, filters: FilterGroup::default(), sorts: Vec::new(),
+                layout: ViewLayout::Unknown { kind: kind.clone(), raw: map },
+            });
+        }
+        let filters = match map.get("filters") {
+            Some(v) => FilterGroup::deserialize(v).map_err(D::Error::custom)?,
+            None => FilterGroup::default(),
+        };
+        let sorts = match map.get("sorts") {
+            Some(v) => Vec::<SortRule>::deserialize(v).map_err(D::Error::custom)?,
+            None => Vec::new(),
+        };
+
+        let kind = match map.get("kind") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(D::Error::custom("view field `kind` must be a string")),
+        };
+
+        let layout = match kind {
+            None | Some("table") => {
+                let columns = match map.get("columns") {
+                    Some(v) => Vec::<ColumnConfig>::deserialize(v).map_err(D::Error::custom)?,
+                    None => Vec::new(),
+                };
+                let group_by = match map.get("group_by") {
+                    Some(v) if !v.is_null() => {
+                        Some(ColumnKey::deserialize(v).map_err(D::Error::custom)?)
+                    }
+                    _ => None,
+                };
+                let row_height = match map.get("row_height") {
+                    Some(v) => RowHeight::deserialize(v).map_err(D::Error::custom)?,
+                    None => RowHeight::default(),
+                };
+                let collapsed_groups = match map.get("collapsed_groups") {
+                    Some(v) => Vec::<String>::deserialize(v).map_err(D::Error::custom)?,
+                    None => Vec::new(),
+                };
+                ViewLayout::Table(TableConfig {
+                    columns,
+                    group_by,
+                    row_height,
+                    collapsed_groups,
+                })
+            }
+            Some("board") => {
+                let group_by = match map.get("group_by") {
+                    Some(v) if !v.is_null() => {
+                        Some(ColumnKey::deserialize(v).map_err(D::Error::custom)?)
+                    }
+                    _ => None,
+                };
+                let card_fields = match map.get("card_fields") {
+                    Some(v) => Vec::<ColumnKey>::deserialize(v).map_err(D::Error::custom)?,
+                    None => Vec::new(),
+                };
+                let show_unset_lane = match map.get("show_unset_lane") {
+                    Some(v) => bool::deserialize(v).map_err(D::Error::custom)?,
+                    None => true,
+                };
+                let collapsed_lanes = match map.get("collapsed_lanes") {
+                    Some(v) => Vec::<String>::deserialize(v).map_err(D::Error::custom)?,
+                    None => Vec::new(),
+                };
+                let hidden_lanes = match map.get("hidden_lanes") {
+                    Some(v) => Vec::<String>::deserialize(v).map_err(D::Error::custom)?,
+                    None => Vec::new(),
+                };
+                ViewLayout::Board(BoardConfig {
+                    group_by,
+                    card_fields,
+                    show_unset_lane,
+                    collapsed_lanes,
+                    hidden_lanes,
+                })
+            }
+            Some(_) => unreachable!("unknown layouts are preserved before parsing filters"),
+        };
+
+        Ok(Self {
+            id,
+            name,
+            filters,
+            sorts,
+            layout,
+        })
+    }
 }
 
 impl BaseView {
@@ -416,24 +700,113 @@ impl BaseView {
         Self {
             id: id.into(),
             name: name.into(),
-            columns: Self::default_columns(),
             filters: FilterGroup::default(),
             sorts: vec![SortRule {
                 column: ColumnKey::BuiltIn(BuiltInColumn::Modified),
                 descending: true,
             }],
-            group_by: None,
-            row_height: RowHeight::default(),
-            collapsed_groups: Vec::new(),
+            layout: ViewLayout::Table(TableConfig::default()),
         }
     }
 
-    /// Ensure this table view contains column configs for every schema in `properties`.
+    pub fn new_board(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        group_by: Option<ColumnKey>,
+        card_fields: Vec<ColumnKey>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            filters: FilterGroup::default(),
+            sorts: vec![SortRule {
+                column: ColumnKey::BuiltIn(BuiltInColumn::Modified),
+                descending: true,
+            }],
+            layout: ViewLayout::Board(BoardConfig {
+                group_by,
+                card_fields,
+                show_unset_lane: true,
+                collapsed_lanes: Vec::new(),
+                hidden_lanes: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn kind(&self) -> Option<ViewKind> {
+        match &self.layout {
+            ViewLayout::Table(_) => Some(ViewKind::Table),
+            ViewLayout::Board(_) => Some(ViewKind::Board),
+            ViewLayout::Unknown { .. } => None,
+        }
+    }
+
+    pub fn kind_str(&self) -> &str {
+        match &self.layout {
+            ViewLayout::Table(_) => "table",
+            ViewLayout::Board(_) => "board",
+            ViewLayout::Unknown { kind, .. } => kind.as_str(),
+        }
+    }
+
+    pub fn is_table(&self) -> bool {
+        matches!(self.layout, ViewLayout::Table(_))
+    }
+
+    pub fn is_board(&self) -> bool {
+        matches!(self.layout, ViewLayout::Board(_))
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        matches!(self.layout, ViewLayout::Unknown { .. })
+    }
+
+    pub fn table_config(&self) -> Option<&TableConfig> {
+        match &self.layout {
+            ViewLayout::Table(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn table_config_mut(&mut self) -> Option<&mut TableConfig> {
+        match &mut self.layout {
+            ViewLayout::Table(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn board_config(&self) -> Option<&BoardConfig> {
+        match &self.layout {
+            ViewLayout::Board(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn board_config_mut(&mut self) -> Option<&mut BoardConfig> {
+        match &mut self.layout {
+            ViewLayout::Board(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn group_by(&self) -> Option<&ColumnKey> {
+        match &self.layout {
+            ViewLayout::Table(cfg) => cfg.group_by.as_ref(),
+            ViewLayout::Board(cfg) => cfg.group_by.as_ref(),
+            ViewLayout::Unknown { .. } => None,
+        }
+    }
+
+    /// Ensure table views contain column configs for every schema in `properties`.
+    /// Non-table views (Board, Unknown) are left untouched.
     pub fn sync_table_columns(&mut self, properties: &[PropertySchema]) {
+        let Some(table) = self.table_config_mut() else {
+            return;
+        };
         for schema in properties {
             let col_key = ColumnKey::Property(schema.key.clone());
-            if !self.columns.iter().any(|c| c.key == col_key) {
-                self.columns.push(ColumnConfig::new(
+            if !table.columns.iter().any(|c| c.key == col_key) {
+                table.columns.push(ColumnConfig::new(
                     col_key,
                     ColumnConfig::default_width_for_type(schema.ty),
                 ));
@@ -441,12 +814,20 @@ impl BaseView {
         }
     }
 
-    /// Returns whether this view references `col` in its columns, filters, sorts, or grouping.
+    /// Returns whether this view references `col` in its layout, filters, or sorts.
     pub fn references_column(&self, col: &ColumnKey) -> bool {
-        self.columns.iter().any(|c| c.key == *col)
+        let in_layout = match &self.layout {
+            ViewLayout::Table(cfg) => {
+                cfg.columns.iter().any(|c| c.key == *col) || cfg.group_by.as_ref() == Some(col)
+            }
+            ViewLayout::Board(cfg) => {
+                cfg.group_by.as_ref() == Some(col) || cfg.card_fields.iter().any(|f| f == col)
+            }
+            ViewLayout::Unknown { .. } => false,
+        };
+        in_layout
             || self.filters.conditions.iter().any(|f| f.column == *col)
             || self.sorts.iter().any(|s| s.column == *col)
-            || self.group_by.as_ref() == Some(col)
     }
 }
 
@@ -517,16 +898,32 @@ impl BaseDocument {
         if doc.views.is_empty() {
             doc.views.push(BaseView::new_table("table", "表格"));
         }
+        doc.validate_view_ids()?;
         for view in &mut doc.views {
-            view.columns
-                .retain(|c| c.key != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+            if view.is_unknown() {
+                continue;
+            }
             view.sorts
                 .retain(|s| s.column != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
             view.filters
                 .conditions
                 .retain(|f| f.column != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
-            if view.group_by == Some(ColumnKey::BuiltIn(BuiltInColumn::Backlinks)) {
-                view.group_by = None;
+            match &mut view.layout {
+                ViewLayout::Table(cfg) => {
+                    cfg.columns
+                        .retain(|c| c.key != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+                    if cfg.group_by == Some(ColumnKey::BuiltIn(BuiltInColumn::Backlinks)) {
+                        cfg.group_by = None;
+                    }
+                }
+                ViewLayout::Board(cfg) => {
+                    cfg.card_fields
+                        .retain(|c| *c != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+                    if cfg.group_by == Some(ColumnKey::BuiltIn(BuiltInColumn::Backlinks)) {
+                        cfg.group_by = None;
+                    }
+                }
+                ViewLayout::Unknown { .. } => {}
             }
         }
         if doc.active_view_id.is_none()
@@ -538,6 +935,63 @@ impl BaseDocument {
             doc.active_view_id = doc.views.first().map(|v| v.id.clone());
         }
         Ok(doc)
+    }
+
+    pub fn validate_view_ids(&self) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for view in &self.views {
+            if view.id.trim().is_empty() || !ids.insert(&view.id) {
+                return Err(format!("视图 ID 不能为空或重复：{}", view.id));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rename_select_option(&mut self, key: &str, old: &str, new: &str) -> bool {
+        let Some(schema) = self.property_schema_mut(key) else { return false };
+        if schema.ty != PropertyType::Select || old == new || new.trim().is_empty()
+            || schema.options.iter().any(|o| o.value != old && o.value.eq_ignore_ascii_case(new))
+        {
+            return false;
+        }
+        let Some(option) = schema.options.iter_mut().find(|o| o.value == old) else {
+            return false;
+        };
+        option.value = new.to_owned();
+        let column = ColumnKey::Property(key.to_owned());
+        for view in &mut self.views {
+            if view.is_unknown() {
+                continue;
+            }
+            for filter in &mut view.filters.conditions {
+                if filter.column == column && matches!(filter.op, FilterOp::Is | FilterOp::IsNot)
+                    && let FilterValue::Text(value) = &mut filter.value
+                    && value == old
+                {
+                    *value = new.to_owned();
+                }
+            }
+            if view.group_by() != Some(&column) {
+                continue;
+            }
+            let migrate = |list: &mut Vec<String>, old: &str, new: &str| {
+                if list.iter().any(|v| v == old) {
+                    list.retain(|v| v != old && v != new);
+                    list.push(new.to_owned());
+                }
+            };
+            match &mut view.layout {
+                ViewLayout::Table(cfg) => migrate(&mut cfg.collapsed_groups, old, new),
+                ViewLayout::Board(cfg) => {
+                    let old = BoardConfig::option_key(old);
+                    let new = BoardConfig::option_key(new);
+                    migrate(&mut cfg.hidden_lanes, &old, &new);
+                    migrate(&mut cfg.collapsed_lanes, &old, &new);
+                }
+                ViewLayout::Unknown { .. } => unreachable!(),
+            }
+        }
+        true
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -560,6 +1014,93 @@ impl BaseDocument {
             .and_then(|id| self.views.iter().position(|v| v.id == id))
             .unwrap_or(0);
         &mut self.views[idx]
+    }
+
+    pub fn view(&self, id: &str) -> Option<&BaseView> {
+        self.views.iter().find(|v| v.id == id)
+    }
+
+    pub fn view_mut(&mut self, id: &str) -> Option<&mut BaseView> {
+        self.views.iter_mut().find(|v| v.id == id)
+    }
+
+    pub fn next_view_id(&self, prefix: &str) -> String {
+        if !self.views.iter().any(|v| v.id == prefix) {
+            return prefix.to_owned();
+        }
+        let mut idx = 2usize;
+        loop {
+            let candidate = format!("{prefix}-{idx}");
+            if !self.views.iter().any(|v| v.id == candidate) {
+                return candidate;
+            }
+            idx += 1;
+        }
+    }
+
+    /// Pick the best existing `Select` property for a new Board view (preferring status-like fields).
+    pub fn default_board_group_column(&self) -> Option<ColumnKey> {
+        let is_status_like = |schema: &PropertySchema| {
+            let key_lower = schema.key.to_ascii_lowercase();
+            let label_lower = schema
+                .label
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(
+                key_lower.as_str(),
+                "status" | "state" | "stage" | "progress" | "状态" | "进度" | "阶段"
+            ) || matches!(
+                label_lower.as_str(),
+                "status" | "state" | "stage" | "progress" | "状态" | "进度" | "阶段"
+            )
+        };
+        let preferred = self
+            .properties
+            .iter()
+            .find(|s| s.ty == PropertyType::Select && is_status_like(s))
+            .or_else(|| {
+                self.properties
+                    .iter()
+                    .find(|s| s.ty == PropertyType::Select)
+            });
+        preferred.map(|s| ColumnKey::Property(s.key.clone()))
+    }
+
+    /// Ensure a default `Select` status property exists for Board cold-start, without
+    /// clobbering any existing non-Select property of the same key.
+    pub fn ensure_default_status_schema(
+        &mut self,
+        default_options: &[(&str, u8)],
+    ) -> PropertySchema {
+        if let Some(existing) = self
+            .properties
+            .iter()
+            .find(|s| s.ty == PropertyType::Select)
+            .cloned()
+        {
+            return existing;
+        }
+        let mut key = "status".to_owned();
+        let mut suffix = 2usize;
+        while self.properties.iter().any(|s| s.key == key) {
+            key = format!("status_{suffix}");
+            suffix += 1;
+        }
+        let schema = PropertySchema {
+            key,
+            label: None,
+            ty: PropertyType::Select,
+            options: default_options
+                .iter()
+                .map(|(value, color)| SelectOption {
+                    value: (*value).to_owned(),
+                    color: *color,
+                })
+                .collect(),
+        };
+        self.properties.push(schema.clone());
+        schema
     }
 
     pub fn property_schema(&self, key: &str) -> Option<&PropertySchema> {
@@ -1073,7 +1614,7 @@ mod tests {
     #[test]
     fn discover_properties_does_not_mutate_view_columns() {
         let mut doc = BaseDocument::default();
-        let initial_cols = doc.active_view().columns.clone();
+        let initial_cols = doc.active_view().table_config().unwrap().columns.clone();
         let mut r = row("a.md", DocumentKind::Markdown);
         r.properties
             .insert("status".into(), CellValue::Text("Done".into()));
@@ -1081,13 +1622,143 @@ mod tests {
         doc.discover_properties(&[r], &[]);
         assert_eq!(doc.properties.len(), 1);
         assert_eq!(doc.properties[0].key, "status");
-        assert_eq!(doc.active_view().columns, initial_cols);
+        assert_eq!(
+            doc.active_view().table_config().unwrap().columns,
+            initial_cols
+        );
 
         doc.sync_table_columns();
         assert!(doc
             .active_view()
+            .table_config()
+            .unwrap()
             .columns
             .iter()
             .any(|c| c.key == ColumnKey::Property("status".into())));
+    }
+
+    #[test]
+    fn select_rename_updates_related_views_once_and_preserves_other_columns() {
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.ensure_default_status_schema(&[("A", 1), ("B", 2)]);
+        let status = ColumnKey::Property("status".into());
+        let table = doc.active_view_mut().table_config_mut().unwrap();
+        table.group_by = Some(status.clone());
+        table.collapsed_groups.push("A".into());
+        let mut board = BaseView::new_board("b", "Board", Some(status), vec![]);
+        board.board_config_mut().unwrap().hidden_lanes.push("A".into());
+        let mut other = BaseView::new_board("c", "Other", Some(ColumnKey::Property("other".into())), vec![]);
+        other.board_config_mut().unwrap().collapsed_lanes.push("A".into());
+        doc.views.extend([board, other]);
+        assert!(!doc.rename_select_option("status", "A", "b"));
+        assert!(doc.rename_select_option("status", "A", "C"));
+        assert!(!doc.rename_select_option("status", "A", "C"));
+        let saved = BaseDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(saved.views[0].table_config().unwrap().collapsed_groups, ["C"]);
+        assert_eq!(saved.views[1].board_config().unwrap().hidden_lanes, ["C"]);
+        assert_eq!(saved.views[2].board_config().unwrap().collapsed_lanes, ["A"]);
+    }
+
+    #[test]
+    fn ambiguous_view_ids_are_rejected_before_editing() {
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.views.push(BaseView::new_board("table", "Board", None, vec![]));
+        assert!(BaseDocument::from_json(&doc.to_json().unwrap()).is_err());
+    }
+
+    #[test]
+    fn board_view_roundtrips_and_unknown_view_is_preserved_verbatim() {
+        let raw = r#"{
+            "version": 1,
+            "views": [
+                { "id": "t1", "name": "表格", "columns": [{"key": "$title", "width": 240}] },
+                {
+                    "id": "b1",
+                    "name": "看板",
+                    "kind": "board",
+                    "group_by": "status",
+                    "card_fields": ["$tags", "priority"],
+                    "show_unset_lane": false,
+                    "collapsed_lanes": ["已完成"],
+                    "hidden_lanes": ["已归档"]
+                },
+                {
+                    "id": "g1",
+                    "name": "画廊",
+                    "kind": "gallery",
+                    "filters": {"conditions": "future syntax"},
+                    "sorts": {"future": true},
+                    "cover_property": "thumbnail",
+                    "card_size": "large"
+                }
+            ],
+            "active_view_id": "b1"
+        }"#;
+        let mut doc = BaseDocument::from_json(raw).unwrap();
+        assert!(doc.views[0].is_table());
+        assert!(doc.views[1].is_board());
+        assert!(doc.views[2].is_unknown());
+        assert_eq!(doc.views[2].kind_str(), "gallery");
+
+        let board_cfg = doc.views[1].board_config().unwrap();
+        assert_eq!(board_cfg.group_by, Some(ColumnKey::Property("status".into())));
+        assert_eq!(
+            board_cfg.card_fields,
+            vec![
+                ColumnKey::BuiltIn(BuiltInColumn::Tags),
+                ColumnKey::Property("priority".into()),
+            ]
+        );
+        assert!(!board_cfg.show_unset_lane);
+        assert_eq!(board_cfg.collapsed_lanes, vec!["已完成"]);
+        assert_eq!(board_cfg.hidden_lanes, vec!["已归档"]);
+        assert!(doc.views[1].references_column(&ColumnKey::Property("priority".into())));
+        assert!(doc.views[1].references_column(&ColumnKey::Property("status".into())));
+
+        // Syncing table columns must not alter board or unknown views.
+        doc.properties
+            .push(PropertySchema::new("extra", PropertyType::Text));
+        doc.sync_table_columns();
+        assert!(doc.views[0]
+            .table_config()
+            .unwrap()
+            .columns
+            .iter()
+            .any(|c| c.key == ColumnKey::Property("extra".into())));
+        assert!(!doc.views[1]
+            .board_config()
+            .unwrap()
+            .card_fields
+            .contains(&ColumnKey::Property("extra".into())));
+
+        let saved = doc.to_json().unwrap();
+        let reparsed_val: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        // Legacy table omits `kind`.
+        assert!(reparsed_val["views"][0].get("kind").is_none());
+        assert_eq!(reparsed_val["views"][1]["kind"], "board");
+        assert_eq!(reparsed_val["views"][2]["kind"], "gallery");
+        assert_eq!(reparsed_val["views"][2]["cover_property"], "thumbnail");
+        assert_eq!(reparsed_val["views"][2]["card_size"], "large");
+
+        let roundtrip = BaseDocument::from_json(&saved).unwrap();
+        assert_eq!(roundtrip.views, doc.views);
+    }
+
+    #[test]
+    fn default_board_group_and_cold_start_status_schema() {
+        let mut doc = BaseDocument::default();
+        assert_eq!(doc.default_board_group_column(), None);
+
+        // Non-select "status" must not be clobbered.
+        doc.properties
+            .push(PropertySchema::new("status", PropertyType::Text));
+        let created = doc.ensure_default_status_schema(&[("未开始", 0), ("进行中", 1), ("已完成", 2)]);
+        assert_eq!(created.key, "status_2");
+        assert_eq!(created.ty, PropertyType::Select);
+        assert_eq!(created.options.len(), 3);
+        assert_eq!(
+            doc.default_board_group_column(),
+            Some(ColumnKey::Property("status_2".into()))
+        );
     }
 }

@@ -5,10 +5,6 @@ use std::collections::BTreeSet;
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
-    component::{
-        Sizable,
-        button::{Button, ButtonVariants},
-    },
     prelude::FluentBuilder,
     *,
 };
@@ -49,7 +45,7 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
         let subtle_border = palette.subtle_border();
 
-                let filters = self.document.active_view().filters.clone();
+                let filters = self.current_view().filters.clone();
                 let all_cols = self.all_available_columns();
 
                 let mut body = div().flex().flex_col().gap(SPACING.inline);
@@ -85,7 +81,7 @@ impl DatabasePane {
                                     .child(self.anchor_marker("db-filter-logic"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let cur_and = this.document.active_view().filters.logic
+                                        let cur_and = this.current_view().filters.logic
                                             == FilterLogic::And;
                                         let items = vec![
                                             DropdownItem {
@@ -109,7 +105,7 @@ impl DatabasePane {
                                             false,
                                             items,
                                             |this, ix, _, cx| {
-                                                this.document.active_view_mut().filters.logic =
+                                                this.current_view_mut().filters.logic =
                                                     if ix == 0 {
                                                         FilterLogic::And
                                                     } else {
@@ -177,8 +173,7 @@ impl DatabasePane {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let cur = this
-                                        .document
-                                        .active_view()
+                                        .current_view()
                                         .filters
                                         .conditions
                                         .get(idx)
@@ -207,8 +202,7 @@ impl DatabasePane {
                                         items,
                                         move |this, picked, _, cx| {
                                             if let Some(c) = this
-                                                .document
-                                                .active_view_mut()
+                                                .current_view_mut()
                                                 .filters
                                                 .conditions
                                                 .get_mut(idx)
@@ -337,8 +331,7 @@ impl DatabasePane {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         let cur_selected: Vec<String> = this
-                                            .document
-                                            .active_view()
+                                            .current_view()
                                             .filters
                                             .conditions
                                             .get(idx)
@@ -380,8 +373,7 @@ impl DatabasePane {
                                                     return;
                                                 };
                                                 if let Some(c) = this
-                                                    .document
-                                                    .active_view_mut()
+                                                    .current_view_mut()
                                                     .filters
                                                     .conditions
                                                     .get_mut(idx)
@@ -500,8 +492,7 @@ impl DatabasePane {
                                                     _ => FilterValue::Text(String::new()),
                                                 };
                                                 if let Some(c) = this
-                                                    .document
-                                                    .active_view_mut()
+                                                    .current_view_mut()
                                                     .filters
                                                     .conditions
                                                     .get_mut(idx)
@@ -590,8 +581,7 @@ impl DatabasePane {
                                                 move |this, picked_ix, _, cx| {
                                                     if let Some(&op) = ops.get(picked_ix)
                                                         && let Some(c) = this
-                                                            .document
-                                                            .active_view_mut()
+                                                            .current_view_mut()
                                                             .filters
                                                             .conditions
                                                             .get_mut(idx)
@@ -622,25 +612,79 @@ impl DatabasePane {
                                 )
                             })
                             .when_some(value_control, |row, ctrl| row.child(ctrl))
-                            .child(
-                                Button::new(SharedString::from(format!("db-f-rm-{idx}")))
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(13.))
-                                    .icon(crate::ui::icon(IconName::Close).size(px(13.)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dropdown = None;
-                                        this.document
-                                            .active_view_mut()
-                                            .filters
-                                            .conditions
-                                            .remove(idx);
-                                        this.filter_editing_idx = None;
-                                        this.recompute_query();
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child({
+                                let editing_this = self.filter_editing_idx == Some(idx);
+                                let danger = gpui_kit::rgb(palette.danger);
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("db-f-ok-{idx}")))
+                                            .size(px(24.))
+                                            .rounded(RADIUS.chip)
+                                            .when(editing_this, |d| {
+                                                d.bg(palette.accent_alpha(0.14))
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_color(if editing_this { accent } else { muted })
+                                            .hover(move |s| {
+                                                s.bg(palette.accent_alpha(0.14)).text_color(accent)
+                                            })
+                                            .folio_tooltip(
+                                                "db-popover",
+                                                i18n_db::FILTER_CONFIRM_TOOLTIP.get(),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.dropdown = None;
+                                                if this.filter_editing_idx == Some(idx) {
+                                                    this.filter_editing_idx = None;
+                                                    this.focus_handle.focus(window, cx);
+                                                    cx.notify();
+                                                } else {
+                                                    this.close_overlay(Some(window), cx);
+                                                }
+                                            }))
+                                            .child(crate::ui::icon(IconName::Check).size(px(13.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("db-f-rm-{idx}")))
+                                            .size(px(24.))
+                                            .rounded(RADIUS.chip)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_color(muted)
+                                            .hover(move |s| {
+                                                s.bg(palette.danger_surface()).text_color(danger)
+                                            })
+                                            .folio_tooltip(
+                                                "db-popover",
+                                                i18n_db::FILTER_DELETE_TOOLTIP.get(),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.dropdown = None;
+                                                this.current_view_mut()
+                                                    .filters
+                                                    .conditions
+                                                    .remove(idx);
+                                                this.filter_editing_idx = None;
+                                                this.recompute_query();
+                                                this.emit_document_change(cx);
+                                                cx.notify();
+                                            }))
+                                            .child(crate::ui::icon(IconName::Trash).size(px(12.5))),
+                                    )
+                            }),
                     );
                 }
 
@@ -685,8 +729,8 @@ impl DatabasePane {
                                         _ => FilterValue::Text(String::new()),
                                     };
                                     let idx =
-                                        this.document.active_view().filters.conditions.len();
-                                    this.document.active_view_mut().filters.conditions.push(
+                                        this.current_view().filters.conditions.len();
+                                    this.current_view_mut().filters.conditions.push(
                                         FilterCondition {
                                             column: ck.clone(),
                                             op: default_op,
@@ -790,13 +834,11 @@ impl DatabasePane {
                                                 _ => FilterValue::Text(String::new()),
                                             };
                                             let idx = this
-                                                .document
-                                                .active_view()
+                                                .current_view()
                                                 .filters
                                                 .conditions
                                                 .len();
-                                            this.document
-                                                .active_view_mut()
+                                            this.current_view_mut()
                                                 .filters
                                                 .conditions
                                                 .push(FilterCondition {
@@ -827,26 +869,42 @@ impl DatabasePane {
                                 }))
                                 .child(i18n_db::BTN_ADD_FILTER.get()),
                         )
-                        .child(
-                            crate::ui::control_sized("db-filter-clear", IconName::Trash, 24., 13.)
-                                .folio_tooltip("db-popover", i18n_db::BTN_CLEAR_FILTERS.get())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dropdown = None;
-                                    this.document
-                                        .active_view_mut()
-                                        .filters
-                                        .conditions
-                                        .clear();
-                                    this.filter_editing_idx = None;
-                                    this.recompute_query();
-                                    this.emit_document_change(cx);
-                                    cx.notify();
-                                })),
-                        ),
+                        .when(filters.conditions.len() >= 2, |footer| {
+                            let danger = gpui_kit::rgb(palette.danger);
+                            footer.child(
+                                div()
+                                    .id("db-filter-clear")
+                                    .h(px(24.))
+                                    .px(SPACING.inset_compact)
+                                    .rounded(RADIUS.chip)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .hover(move |s| {
+                                        s.bg(palette.danger_surface()).text_color(danger)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dropdown = None;
+                                        this.current_view_mut()
+                                            .filters
+                                            .conditions
+                                            .clear();
+                                        this.filter_editing_idx = None;
+                                        this.recompute_query();
+                                        this.emit_document_change(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(crate::ui::icon(IconName::Trash).size(px(11.5)))
+                                    .child(i18n_db::BTN_CLEAR_FILTERS.get()),
+                            )
+                        }),
                 );
 
                 let card = popover_card("db-filter-popover")
-                    .w(px(496.))
+                    .w(px(520.))
                     .p(SPACING.inset)
                     .child(body);
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
