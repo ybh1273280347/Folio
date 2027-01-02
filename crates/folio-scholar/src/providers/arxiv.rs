@@ -2,10 +2,10 @@
 
 use std::{
     sync::{
-        Mutex,
+        LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use roxmltree::Document;
@@ -15,7 +15,7 @@ use crate::{
     http::{HttpRequest, HttpTransport},
     identifiers::{extract_arxiv_id, normalize_arxiv_id, normalize_doi},
     model::{LatexSourceStatus, Paper, SearchFilter, SortBy},
-    store::unix_now,
+    unix_now,
     title_match::{collapse_whitespace, normalize_title, tokenize},
 };
 
@@ -23,10 +23,10 @@ const ARXIV_ENDPOINT: &str = "https://export.arxiv.org/api/query";
 const ARXIV_MIN_INTERVAL: Duration = Duration::from_millis(3000);
 const ARXIV_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
-const PACE_POLL_SLICE: Duration = Duration::from_millis(40);
+use super::{GateError, RequestGate};
+static GATE: LazyLock<Mutex<RequestGate>> = LazyLock::new(Mutex::default);
 
 pub struct ArxivClient {
-    last_request: Mutex<Option<Instant>>,
     enforce_pacing: bool,
 }
 
@@ -39,44 +39,23 @@ impl Default for ArxivClient {
 impl ArxivClient {
     pub fn new(enforce_pacing: bool) -> Self {
         Self {
-            last_request: Mutex::new(None),
             enforce_pacing,
         }
     }
 
-    /// Cooperative pacing that never holds the mutex across sleeps and aborts promptly
-    /// when `cancel` is triggered without consuming a rate-limit slot.
-    fn pace(&self, cancel: Option<&AtomicBool>) -> bool {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return false;
-        }
+    fn pace(&self, cancel: Option<&AtomicBool>) -> Result<Option<MutexGuard<'static, RequestGate>>, String> {
         if !self.enforce_pacing {
-            return true;
-        }
-        loop {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return false;
-            }
-            let wait = {
-                let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(prev) = *guard {
-                    let elapsed = prev.elapsed();
-                    if elapsed < ARXIV_MIN_INTERVAL {
-                        Some(ARXIV_MIN_INTERVAL - elapsed)
-                    } else {
-                        *guard = Some(Instant::now());
-                        None
-                    }
-                } else {
-                    *guard = Some(Instant::now());
-                    None
-                }
+            return if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                Err("cancelled".into())
+            } else {
+                Ok(None)
             };
-            match wait {
-                None => return true,
-                Some(rem) => std::thread::sleep(rem.min(PACE_POLL_SLICE)),
-            }
         }
+        let interval = ARXIV_MIN_INTERVAL;
+        RequestGate::enter(&GATE, interval, cancel).map(Some).map_err(|err| match err {
+            GateError::Cancelled => "cancelled".to_owned(),
+            GateError::CoolingDown => "arXiv API HTTP 429 cooldown".to_owned(),
+        })
     }
 
     /// Lookup one or more normalized arXiv IDs via `id_list=`.
@@ -97,9 +76,7 @@ impl ArxivClient {
         if arxiv_ids.is_empty() {
             return Ok(Vec::new());
         }
-        if !self.pace(cancel) {
-            return Err("cancelled".to_owned());
-        }
+        let permit = self.pace(cancel)?;
         let id_list = arxiv_ids.join(",");
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("id_list", &id_list)
@@ -116,6 +93,7 @@ impl ArxivClient {
                 max_response_bytes: MAX_XML_BYTES,
             })
             .map_err(|e| format!("arXiv lookup failed: {e}"))?;
+        RequestGate::finish(permit, resp.status);
         if resp.status != 200 {
             return Err(format!("arXiv API returned HTTP {}", resp.status));
         }
@@ -145,9 +123,7 @@ impl ArxivClient {
         if trimmed.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        if !self.pace(cancel) {
-            return Err("cancelled".to_owned());
-        }
+        let permit = self.pace(cancel)?;
 
         let search_expr = build_arxiv_search_query(trimmed, filter.category.as_deref());
         let sort_by = match filter.sort_by {
@@ -173,6 +149,7 @@ impl ArxivClient {
                 max_response_bytes: MAX_XML_BYTES,
             })
             .map_err(|e| format!("arXiv search failed: {e}"))?;
+        RequestGate::finish(permit, resp.status);
         if resp.status != 200 {
             return Err(format!("arXiv API returned HTTP {}", resp.status));
         }

@@ -33,7 +33,7 @@ pub struct DownloadedPdf {
 pub enum LatexDownloadOutcome {
     /// arXiv only hosts a compiled PDF for this paper (no LaTeX source).
     PdfOnly,
-    /// Extracted LaTeX source directory and detected main `.tex` file (relative to `dir`).
+    /// Extracted LaTeX source directory and detected main `.tex` path including `dir`.
     Extracted {
         dir: PathBuf,
         main_tex: Option<PathBuf>,
@@ -202,30 +202,26 @@ pub fn download_latex_source(
 
     fs::create_dir_all(dest_parent)
         .map_err(|e| format!("无法创建目标目录 {}: {e}", dest_parent.display()))?;
-    let target_dir = resolve_unique_dir_path(dest_parent, &suggest_latex_dirname(paper));
-    fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("无法创建源码目录 {}: {e}", target_dir.display()))?;
+    let staging = tempfile::tempdir_in(dest_parent).map_err(|e| format!("无法创建源码临时目录: {e}"))?;
 
     let file_count = if looks_like_tar(&payload) {
-        match unpack_tar_safely(&payload, &target_dir) {
-            Ok(n) if n > 0 => n,
-            Ok(_) => {
-                let _ = fs::remove_dir_all(&target_dir);
-                return Err("源码压缩包中未包含有效文件".to_owned());
-            }
-            Err(e) => {
-                let _ = fs::remove_dir_all(&target_dir);
-                return Err(e);
-            }
+        let count = unpack_tar_safely(&payload, staging.path())?;
+        if count == 0 {
+            return Err("源码压缩包中未包含有效文件".to_owned());
         }
+        count
     } else {
         // Single-file .tex submission.
         let safe_id = arxiv_id.replace('/', "_");
-        let single_tex = target_dir.join(format!("{safe_id}.tex"));
+        let single_tex = staging.path().join(format!("{safe_id}.tex"));
         write_atomic(&single_tex, &payload)?;
         1
     };
 
+    let target_dir = resolve_unique_dir_path(dest_parent, &suggest_latex_dirname(paper));
+    fs::rename(staging.path(), &target_dir)
+        .map_err(|e| format!("无法保存源码目录 {}: {e}", target_dir.display()))?;
+    let _ = staging.keep();
     let main_tex = detect_main_tex(&target_dir);
     Ok(LatexDownloadOutcome::Extracted {
         dir: target_dir,
@@ -351,7 +347,7 @@ fn unpack_tar_safely(tar_bytes: &[u8], dest_dir: &Path) -> Result<usize, String>
         if file_count > MAX_UNPACKED_FILES {
             return Err("源码包文件数超过安全上限".to_owned());
         }
-        let size = entry.header().size().unwrap_or(0);
+        let size = entry.size();
         total_bytes = total_bytes.saturating_add(size);
         if total_bytes > MAX_UNPACKED_BYTES {
             return Err("源码包解压体积超过安全上限".to_owned());
@@ -360,7 +356,7 @@ fn unpack_tar_safely(tar_bytes: &[u8], dest_dir: &Path) -> Result<usize, String>
             fs::create_dir_all(parent)
                 .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
         }
-        let mut out_file = File::create(&target)
+        let mut out_file = File::create_new(&target)
             .map_err(|e| format!("写入文件失败 {}: {e}", target.display()))?;
         std::io::copy(&mut entry, &mut out_file)
             .map_err(|e| format!("解压文件失败 {}: {e}", target.display()))?;
@@ -375,7 +371,7 @@ fn sanitize_archive_rel_path(path: &Path) -> Option<PathBuf> {
         match comp {
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s.is_empty() || s.contains('\0') {
+                if s.is_empty() || s.contains(['\0', ':']) {
                     return None;
                 }
                 clean.push(part);
@@ -471,7 +467,7 @@ fn resolve_unique_file_path(dir: &Path, filename: &str) -> PathBuf {
             return next;
         }
     }
-    dir.join(format!("{stem}-{}.{}", crate::store::unix_now(), ext))
+    dir.join(format!("{stem}-{}.{}", crate::unix_now(), ext))
 }
 
 fn resolve_unique_dir_path(parent: &Path, name: &str) -> PathBuf {
@@ -485,21 +481,16 @@ fn resolve_unique_dir_path(parent: &Path, name: &str) -> PathBuf {
             return next;
         }
     }
-    parent.join(format!("{name}-{}", crate::store::unix_now()))
+    parent.join(format!("{name}-{}", crate::unix_now()))
 }
 
 fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = target.with_extension("folio_dl_tmp");
-    let mut file =
-        File::create(&tmp).map_err(|e| format!("无法创建临时文件 {}: {e}", tmp.display()))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("写入文件失败 {}: {e}", tmp.display()))?;
-    file.flush().map_err(|e| e.to_string())?;
-    drop(file);
-    fs::rename(&tmp, target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("保存文件失败 {}: {e}", target.display())
-    })
+    let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap())
+        .map_err(|e| format!("无法创建临时文件: {e}"))?;
+    file.write_all(bytes).map_err(|e| format!("写入文件失败: {e}"))?;
+    file.persist_noclobber(target)
+        .map_err(|e| format!("保存文件失败 {}: {e}", target.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -542,6 +533,8 @@ mod tests {
         };
         let res = download_pdf(&transport, &paper, dir.path()).unwrap();
         assert!(res.path.is_file());
+        assert!(write_atomic(&res.path, b"second download").is_err());
+        assert_eq!(fs::read(&res.path).unwrap(), transport.body);
         assert!(
             res.path
                 .file_name()

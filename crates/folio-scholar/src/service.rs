@@ -2,10 +2,10 @@
 //! progressive S2 citation enrichment, and dual search modes (arXiv + Semantic Scholar).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::Path,
     sync::{
-        Arc, Condvar, Mutex, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -25,8 +25,10 @@ use crate::{
         s2::{S2Client, S2Error},
     },
     store::{CachedQuery, ScholarStore, matches_filter, unix_now},
-    title_match::normalize_title,
 };
+
+mod flight;
+use flight::{FlightError, Singleflight};
 
 /// Freshness TTLs (seconds).
 pub const QUERY_FRESH_TTL_SECS: i64 = 24 * 3600;
@@ -34,62 +36,8 @@ pub const QUERY_STALE_TTL_SECS: i64 = 7 * 24 * 3600;
 pub const META_FRESH_TTL_SECS: i64 = 30 * 24 * 3600;
 pub const METRICS_FRESH_TTL_SECS: i64 = 7 * 24 * 3600;
 pub const METRICS_RECENT_PAPER_TTL_SECS: i64 = 3 * 24 * 3600;
-pub const BACKOFF_RATE_LIMIT_SECS: i64 = 5 * 60;
+pub use crate::providers::BACKOFF_RATE_LIMIT_SECS;
 pub const BACKOFF_TRANSIENT_SECS: i64 = 2 * 60;
-
-/// Singleflight coalescer: concurrent callers for the same key share one in-flight execution.
-struct Singleflight<T> {
-    inflight: Mutex<HashMap<String, Arc<InFlightSlot<T>>>>,
-}
-
-struct InFlightSlot<T> {
-    state: Mutex<Option<Result<T, String>>>,
-    cvar: Condvar,
-}
-
-impl<T: Clone> Singleflight<T> {
-    fn new() -> Self {
-        Self {
-            inflight: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn execute(&self, key: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let (slot, is_leader) = {
-            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = map.get(key) {
-                (existing.clone(), false)
-            } else {
-                let slot = Arc::new(InFlightSlot {
-                    state: Mutex::new(None),
-                    cvar: Condvar::new(),
-                });
-                map.insert(key.to_owned(), slot.clone());
-                (slot, true)
-            }
-        };
-
-        if is_leader {
-            let outcome = work();
-            {
-                let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                *state = Some(outcome.clone());
-                slot.cvar.notify_all();
-            }
-            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(key);
-            outcome
-        } else {
-            let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            while state.is_none() {
-                state = slot.cvar.wait(state).unwrap_or_else(|e| e.into_inner());
-            }
-            state
-                .clone()
-                .expect("singleflight leader populated result")
-        }
-    }
-}
 
 /// Immediate search output returned to the UI along with background-work hints.
 #[derive(Clone, Debug, Default)]
@@ -134,7 +82,18 @@ impl ScholarService {
         let cleaned_key = s2_api_key
             .map(|k| k.trim().to_owned())
             .filter(|k| !k.is_empty());
-        let read_store = ScholarStore::open_readonly(store.path()).ok().map(Mutex::new);
+        // Opening :memory: twice would read an unrelated empty database.
+        let read_store = if store.path() == Path::new(":memory:") {
+            None
+        } else {
+            match ScholarStore::open_readonly(store.path()) {
+                Ok(reader) => Some(Mutex::new(reader)),
+                Err(err) => {
+                    eprintln!("Scholar: sharing the writer connection for reads: {err}");
+                    None
+                }
+            }
+        };
         Self {
             store: Mutex::new(store),
             read_store,
@@ -201,12 +160,11 @@ impl ScholarService {
         self.reader().list_recent_queries(limit)
     }
 
-    pub fn record_recent_query(&self, query: &str, mode: SearchMode) {
-        let _ = self
-            .store
+    pub fn record_recent_query(&self, query: &str, mode: SearchMode) -> Result<(), String> {
+        self.store
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .record_recent_query(query, mode, unix_now());
+            .record_recent_query(query, mode, unix_now())
     }
 
     /// Record a recent query and return the updated recent list in one background operation.
@@ -217,7 +175,7 @@ impl ScholarService {
         limit: usize,
     ) -> Result<Vec<RecentQuery>, String> {
         let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = store.record_recent_query(query, mode, unix_now());
+        store.record_recent_query(query, mode, unix_now())?;
         store.list_recent_queries(limit)
     }
 
@@ -301,7 +259,7 @@ impl ScholarService {
             && now <= cached.stale_until
         {
             let papers = store.get_many_by_keys(&cached.paper_keys)?;
-            if !papers.is_empty() {
+            if papers.len() == cached.paper_keys.len() {
                 let stale = query.force_refresh || now > cached.expires_at;
                 let enrich_keys = select_enrich_keys(&papers, now, query.force_refresh);
                 return Ok(ImmediateSearchOutcome {
@@ -373,7 +331,7 @@ impl ScholarService {
         }
         let qkey = make_query_key(query);
         self.query_flight
-            .execute(&qkey, || self.execute_online_search(query, &intent, &qkey, cancel))
+            .execute(&qkey, cancel, || self.execute_online_search(query, &intent, &qkey, cancel))
     }
 
     fn execute_online_search(
@@ -382,11 +340,10 @@ impl ScholarService {
         intent: &QueryIntent,
         qkey: &str,
         cancel: Option<&AtomicBool>,
-    ) -> Result<SearchResponse, String> {
+    ) -> Result<SearchResponse, FlightError> {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(SearchResponse::default());
+            return Err(FlightError::Cancelled);
         }
-        let now = unix_now();
         let api_key = self.current_s2_key();
 
         // Exact ID path: lookup directly from arXiv and/or S2.
@@ -402,7 +359,7 @@ impl ScholarService {
                         cancel,
                     ) {
                         Ok(mut list) => fetched.append(&mut list),
-                        Err(e) if e == "cancelled" => return Ok(SearchResponse::default()),
+                        Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Err(FlightError::Cancelled),
                         Err(e) => warning = Some(e),
                     }
                     // In S2 mode or when arXiv lookup missed, also query S2 directly for immediate metrics.
@@ -418,7 +375,7 @@ impl ScholarService {
                                     fetched.push(p);
                                 }
                             }
-                            Err(S2Error::Cancelled) => return Ok(SearchResponse::default()),
+                            Err(S2Error::Cancelled) => return Err(FlightError::Cancelled),
                             Err(e) => {
                                 if warning.is_none() {
                                     warning = Some(e.to_string());
@@ -439,7 +396,7 @@ impl ScholarService {
                                 fetched.push(p);
                             }
                         }
-                        Err(S2Error::Cancelled) => return Ok(SearchResponse::default()),
+                        Err(S2Error::Cancelled) => return Err(FlightError::Cancelled),
                         Err(e) => warning = Some(e.to_string()),
                     }
                 }
@@ -457,131 +414,69 @@ impl ScholarService {
             return Ok(SearchResponse {
                 total_hint: Some(merged.len()),
                 papers: merged,
-                stale: false,
+                stale: fetched.is_empty() && warning.is_some(),
                 needs_online_supplement: false,
                 warning,
             });
         }
 
-        // Title / keyword search path.
-        match query.mode {
-            SearchMode::Arxiv => {
-                let online_res = self.arxiv.search_cancellable(
-                    self.transport.as_ref(),
-                    &query.text,
-                    &query.filter,
-                    query.limit,
-                    cancel,
-                );
-                if matches!(&online_res, Err(e) if e == "cancelled") {
-                    return Ok(SearchResponse::default());
+        let online = match query.mode {
+            SearchMode::Arxiv => self.arxiv.search_cancellable(
+                self.transport.as_ref(), &query.text, &query.filter, query.limit, cancel,
+            ).map(|papers| (papers, None)),
+            SearchMode::SemanticScholar => self.s2.search_cancellable(
+                self.transport.as_ref(), &query.text, &query.filter,
+                api_key.as_deref(), query.limit, cancel,
+            ).map(|output| (output.papers, output.total)).map_err(|err| err.to_string()),
+        };
+        let (papers, total) = match online {
+            Ok(result) => result,
+            Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => {
+                return Err(FlightError::Cancelled);
+            }
+            Err(err) => {
+                let store = self.reader();
+                let fallback = if let Some(cached) = store.get_query_cache(qkey)? {
+                    store.get_many_by_keys(&cached.paper_keys)?
+                } else {
+                    store.search_local(&query.text, &query.filter, query.limit)?
+                };
+                return Ok(SearchResponse {
+                    total_hint: Some(fallback.len()),
+                    papers: fallback,
+                    stale: true,
+                    warning: Some(err),
+                    ..Default::default()
+                });
+            }
+        };
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let now = unix_now();
+        let entry = CachedQuery {
+            query_key: qkey.to_owned(),
+            paper_keys: Vec::new(),
+            total_hint: None,
+            fetched_at: now,
+            expires_at: now + QUERY_FRESH_TTL_SECS,
+            stale_until: now + QUERY_STALE_TTL_SECS,
+        };
+        Ok(store.publish_query(&papers, entry, |merged| {
+            if query.mode == SearchMode::SemanticScholar {
+                return Ok((merged, total));
+            }
+            let mut combined = store.search_local(&query.text, &query.filter, query.limit)?;
+            let mut seen: HashSet<_> = combined.iter().map(|p| p.paper_key.clone()).collect();
+            for paper in merged {
+                if combined.len() >= query.limit {
+                    break;
                 }
-                let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                match online_res {
-                    Ok(online_papers) => {
-                        let merged_online = store.upsert_papers(&online_papers)?;
-                        // Re-run local ranking so exact/near-exact title matches rise to the top.
-                        let mut combined =
-                            store.search_local(&query.text, &query.filter, query.limit)?;
-                        let mut seen: HashSet<String> =
-                            combined.iter().map(|p| p.paper_key.clone()).collect();
-                        for paper in merged_online {
-                            if combined.len() >= query.limit {
-                                break;
-                            }
-                            if matches_filter(&paper, &query.filter)
-                                && seen.insert(paper.paper_key.clone())
-                            {
-                                combined.push(paper);
-                            }
-                        }
-                        let keys: Vec<String> =
-                            combined.iter().map(|p| p.paper_key.clone()).collect();
-                        let _ = store.put_query_cache(&CachedQuery {
-                            query_key: qkey.to_owned(),
-                            paper_keys: keys,
-                            total_hint: Some(combined.len()),
-                            fetched_at: now,
-                            expires_at: now + QUERY_FRESH_TTL_SECS,
-                            stale_until: now + QUERY_STALE_TTL_SECS,
-                        });
-                        Ok(SearchResponse {
-                            total_hint: Some(combined.len()),
-                            papers: combined,
-                            stale: false,
-                            needs_online_supplement: false,
-                            warning: None,
-                        })
-                    }
-                    Err(err) => {
-                        // Preserve existing query cache or local matches on failure.
-                        let fallback = if let Some(cached) = store.get_query_cache(qkey)? {
-                            store.get_many_by_keys(&cached.paper_keys)?
-                        } else {
-                            store.search_local(&query.text, &query.filter, query.limit)?
-                        };
-                        Ok(SearchResponse {
-                            total_hint: Some(fallback.len()),
-                            papers: fallback,
-                            stale: true,
-                            needs_online_supplement: false,
-                            warning: Some(err),
-                        })
-                    }
+                if matches_filter(&paper, &query.filter) && seen.insert(paper.paper_key.clone()) {
+                    combined.push(paper);
                 }
             }
-            SearchMode::SemanticScholar => {
-                let s2_res = self.s2.search_cancellable(
-                    self.transport.as_ref(),
-                    &query.text,
-                    &query.filter,
-                    api_key.as_deref(),
-                    query.limit,
-                    cancel,
-                );
-                if matches!(s2_res, Err(S2Error::Cancelled)) {
-                    return Ok(SearchResponse::default());
-                }
-                let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                match s2_res {
-                    Ok(output) => {
-                        let merged = store.upsert_papers(&output.papers)?;
-                        let keys: Vec<String> =
-                            merged.iter().map(|p| p.paper_key.clone()).collect();
-                        let _ = store.put_query_cache(&CachedQuery {
-                            query_key: qkey.to_owned(),
-                            paper_keys: keys,
-                            total_hint: output.total,
-                            fetched_at: now,
-                            expires_at: now + QUERY_FRESH_TTL_SECS,
-                            stale_until: now + QUERY_STALE_TTL_SECS,
-                        });
-                        Ok(SearchResponse {
-                            papers: merged,
-                            stale: false,
-                            needs_online_supplement: false,
-                            total_hint: output.total,
-                            warning: None,
-                        })
-                    }
-                    Err(err) => {
-                        // Fall back to existing query cache or local matches on S2 failure/429.
-                        let fallback = if let Some(cached) = store.get_query_cache(qkey)? {
-                            store.get_many_by_keys(&cached.paper_keys)?
-                        } else {
-                            store.search_local(&query.text, &query.filter, query.limit)?
-                        };
-                        Ok(SearchResponse {
-                            total_hint: Some(fallback.len()),
-                            papers: fallback,
-                            stale: true,
-                            needs_online_supplement: false,
-                            warning: Some(err.to_string()),
-                        })
-                    }
-                }
-            }
-        }
+            let count = combined.len();
+            Ok((combined, Some(count)))
+        })?)
     }
 
     /// Batched progressive citation/venue enrichment for currently visible papers (max 100/call).
@@ -625,7 +520,7 @@ impl ScholarService {
         sorted_keys.sort();
         let flight_key = format!("s2-batch:{}", sha256_short(&sorted_keys.join(",")));
 
-        self.metrics_flight.execute(&flight_key, || {
+        self.metrics_flight.execute(&flight_key, cancel, || {
             let api_key = self.current_s2_key();
             let ids: Vec<PaperId> = targets.iter().map(|(_, id)| id.clone()).collect();
             let target_keys: Vec<String> = targets.iter().map(|(k, _)| k.clone()).collect();
@@ -640,25 +535,25 @@ impl ScholarService {
                     let entries: Vec<(String, Option<Paper>)> =
                         target_keys.into_iter().zip(rows).collect();
                     let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                    store.apply_metrics_enrichment_batch(
+                    Ok(store.apply_metrics_enrichment_batch(
                         &entries,
                         unix_now(),
                         MetricsSource::SemanticScholar,
-                    )
+                    )?)
                 }
-                Err(S2Error::Cancelled) => Ok(Vec::new()),
+                Err(S2Error::Cancelled) => Err(FlightError::Cancelled),
                 Err(err) => {
                     let backoff = match err {
                         S2Error::RateLimited(_) => BACKOFF_RATE_LIMIT_SECS,
                         _ => BACKOFF_TRANSIENT_SECS,
                     };
                     let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = store.record_metrics_backoff(
+                    store.record_metrics_backoff(
                         &target_keys,
                         unix_now() + backoff,
                         &err.to_string(),
-                    );
-                    Err(err.to_string())
+                    ).map_err(|db| format!("{err} (backoff: {db})"))?;
+                    Err(err.to_string().into())
                 }
             }
         })
@@ -676,17 +571,13 @@ impl ScholarService {
             return Ok(None);
         };
 
-        if let Some(arxiv_id) = paper.arxiv_id.as_deref()
-            && let Ok(list) = self
-                .arxiv
-                .lookup_ids(self.transport.as_ref(), &[arxiv_id.to_owned()])
-            && !list.is_empty()
-        {
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = store.upsert_papers(&list);
-        }
-
-        let _ = self.enrich_metrics_batch(&[paper_key.to_owned()], true);
+        let metadata = paper.arxiv_id.as_ref().map(|id| {
+            let list = self.arxiv.lookup_ids(self.transport.as_ref(), std::slice::from_ref(id))?;
+            self.store.lock().unwrap_or_else(|e| e.into_inner()).upsert_papers(&list)
+        }).transpose();
+        let metrics = self.enrich_metrics_batch(&[paper_key.to_owned()], true);
+        metadata?;
+        metrics?;
         self.get_paper(paper_key)
     }
 }
@@ -740,9 +631,10 @@ fn select_enrich_keys(papers: &[Paper], now: i64, force: bool) -> Vec<String> {
 }
 
 fn make_query_key(query: &SearchQuery) -> String {
-    let norm = normalize_title(&query.text);
+    // Punctuation is meaningful for provider queries and exact identifiers.
+    let norm = query.text.trim().to_lowercase();
     let raw = format!(
-        "{:?}|{}|{:?}|{:?}|{:?}|{}|{:?}|{}",
+        "v2|{:?}|{}|{:?}|{:?}|{:?}|{}|{:?}|{}",
         query.mode,
         norm,
         query.filter.category,
@@ -768,6 +660,7 @@ fn sha256_short(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::normalize_title;
     use crate::http::{HttpError, HttpRequest, HttpResponse};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
@@ -798,6 +691,70 @@ mod tests {
                 })
             }
         }
+    }
+
+    #[test]
+    fn empty_results_are_cached_without_colliding_with_other_queries() {
+        let store = ScholarStore::open(":memory:").unwrap();
+        let mock = Arc::new(MockTransport {
+            s2_calls: AtomicUsize::new(0),
+            s2_status: 200,
+            s2_body: br#"{"total":0,"data":[]}"#.to_vec(),
+            arxiv_body: Vec::new(),
+        });
+        let svc = ScholarService::with_transport(store, mock, None, false);
+        let mut query = SearchQuery {
+            mode: SearchMode::SemanticScholar,
+            text: "C++ libraries".into(),
+            ..Default::default()
+        };
+        svc.search_online(&query).unwrap();
+        let hit = svc.search_immediate(&query).unwrap();
+        assert_eq!(hit.response.total_hint, Some(0));
+        assert!(!hit.response.needs_online_supplement);
+        query.text = "C libraries".into();
+        assert!(svc.search_immediate(&query).unwrap().response.needs_online_supplement);
+    }
+
+    #[test]
+    fn cache_publish_failure_rolls_back_provider_updates() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("scholar.sqlite3");
+        let store = ScholarStore::open(&path).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_cache BEFORE INSERT ON query_cache
+            BEGIN SELECT RAISE(ABORT, 'cache full'); END;").unwrap();
+        let mock = Arc::new(MockTransport {
+            s2_calls: AtomicUsize::new(0),
+            s2_status: 200,
+            s2_body: br#"{"data":[{"paperId":"abc","title":"Cached title"}]}"#.to_vec(),
+            arxiv_body: Vec::new(),
+        });
+        let svc = ScholarService::with_transport(store, mock, None, false);
+        let q = SearchQuery { text: "Cached title".into(), mode: SearchMode::SemanticScholar, ..Default::default() };
+        assert!(svc.search_online(&q).unwrap_err().contains("cache full"));
+        assert_eq!(svc.stats().unwrap().paper_count, 0);
+        assert!(svc.search_immediate(&q).unwrap().response.needs_online_supplement);
+    }
+
+    #[test]
+    fn truncated_batch_does_not_mark_papers_as_checked() {
+        let dir = tempdir().unwrap();
+        let mut store = ScholarStore::open(dir.path().join("scholar.sqlite3")).unwrap();
+        let paper = store.upsert_paper(&Paper {
+            arxiv_id: Some("1706.03762".into()),
+            title: "Attention Is All You Need".into(),
+            ..Default::default()
+        }).unwrap();
+        let mock = Arc::new(MockTransport {
+            s2_calls: AtomicUsize::new(0), s2_status: 200,
+            s2_body: b"[]".to_vec(), arxiv_body: Vec::new(),
+        });
+        let svc = ScholarService::with_transport(store, mock, None, false);
+        assert!(svc.enrich_metrics_batch(std::slice::from_ref(&paper.paper_key), false).is_err());
+        let saved = svc.get_paper(&paper.paper_key).unwrap().unwrap();
+        assert_eq!(saved.metrics_fetched_at, 0);
+        assert!(saved.metrics_retry_after > unix_now());
     }
 
     #[test]

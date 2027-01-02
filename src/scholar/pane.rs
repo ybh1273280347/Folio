@@ -18,7 +18,6 @@ use gpui_kit::{
     assets::IconName,
     base::{ElementExt, SelectableText, StyledExt, TextSelection},
     component::{
-        ActiveTheme as _,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
     },
@@ -34,6 +33,9 @@ use crate::{
     translate::TranslatePopover,
     ui::{FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip},
 };
+
+mod card;
+mod overlays;
 
 #[derive(Clone, Debug)]
 pub enum ScholarPaneEvent {
@@ -449,14 +451,6 @@ impl ScholarPane {
 
     pub fn mark_latex_pdf_only(&mut self, paper_key: &str, cx: &mut Context<Self>) {
         self.busy_downloads.remove(paper_key);
-        if let Some(svc) = self.service.clone() {
-            let key_bg = paper_key.to_owned();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = svc.set_latex_source_status(&key_bg, LatexSourceStatus::PdfOnly);
-                })
-                .detach();
-        }
         for card in &mut self.results {
             if card.paper.paper_key == paper_key {
                 let mut updated = (*card.paper).clone();
@@ -472,6 +466,10 @@ impl ScholarPane {
             return;
         }
         self.mode = mode;
+        if let Some(prev) = self.autocomplete_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        self.autocomplete_items.clear();
         self.autocomplete_open = false;
         let placeholder = match mode {
             SearchMode::Arxiv => s::SEARCH_PLACEHOLDER_LOCAL.get(),
@@ -492,7 +490,7 @@ impl ScholarPane {
             prev.store(true, Ordering::Relaxed);
         }
         let trimmed = raw.trim().to_owned();
-        if trimmed.len() < 2 {
+        if trimmed.chars().count() < 2 {
             self.autocomplete_items.clear();
             self.autocomplete_open = false;
             cx.notify();
@@ -581,6 +579,8 @@ impl ScholarPane {
 
         let trimmed = raw.trim().to_owned();
         self.active_query = trimmed.clone();
+        self.enriching_metrics = false;
+        self.search_gen = self.search_gen.wrapping_add(1);
         self.autocomplete_open = false;
         self.warning = None;
         self.dismiss_selection_ui();
@@ -597,7 +597,6 @@ impl ScholarPane {
             return;
         };
 
-        self.search_gen = self.search_gen.wrapping_add(1);
         let seq = self.search_gen;
         let mode = self.mode;
         let query = SearchQuery {
@@ -614,6 +613,7 @@ impl ScholarPane {
         let imm_svc = svc.clone();
         let imm_q = query.clone();
         let recent_text = trimmed.clone();
+        let recent_cancel = Arc::clone(&cancel);
         self.search_task = cx.spawn(async move |this, cx| {
             let (immediate, recents) = cx
                 .background_executor()
@@ -634,7 +634,11 @@ impl ScholarPane {
                             out.enrich_keys,
                         )
                     });
-                    let recents = imm_svc.record_and_list_recent_queries(&recent_text, mode, 6).ok();
+                    let recents = if recent_cancel.load(Ordering::Relaxed) {
+                        None
+                    } else {
+                        Some(imm_svc.record_and_list_recent_queries(&recent_text, mode, 6))
+                    };
                     (imm, recents)
                 })
                 .await;
@@ -646,9 +650,6 @@ impl ScholarPane {
             let mut need_online = force_refresh;
             let mut enrich_keys = Vec::new();
             let _ = this.update(cx, |pane, cx| {
-                if let Some(recents) = recents {
-                    pane.recent_queries = recents;
-                }
                 if pane.search_gen != seq {
                     return;
                 }
@@ -662,9 +663,17 @@ impl ScholarPane {
                         pane.searching_online = need_online;
                     }
                     Err(err) => {
+                        pane.results.clear();
+                        pane.total_hint = None;
                         pane.warning = Some(err);
-                        pane.searching_online = false;
+                        need_online = true;
+                        pane.searching_online = true;
                     }
+                }
+                match recents {
+                    Some(Ok(rows)) => pane.recent_queries = rows,
+                    Some(Err(err)) => pane.warning = Some(err),
+                    None => {}
                 }
                 pane.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
@@ -717,7 +726,7 @@ impl ScholarPane {
                 pane.searching_online = false;
                 match online {
                     Ok((prepared, total_hint, warning, new_enrich)) => {
-                        if !prepared.is_empty() || pane.results.is_empty() {
+                        if warning.is_none() || !prepared.is_empty() || pane.results.is_empty() {
                             pane.results = prepared;
                             pane.total_hint = total_hint;
                             if !new_enrich.is_empty() {
@@ -792,14 +801,16 @@ impl ScholarPane {
                     return;
                 }
                 pane.enriching_metrics = false;
-                if let Ok(mut map) = result
-                    && !map.is_empty()
-                {
-                    for item in &mut pane.results {
-                        if let Some(fresh) = map.remove(item.paper.paper_key.as_str()) {
-                            *item = fresh;
+                match result {
+                    Ok(mut map) => {
+                        for item in &mut pane.results {
+                            if let Some(fresh) = map.remove(item.paper.paper_key.as_str()) {
+                                *item = fresh;
+                            }
                         }
                     }
+                    Err(err) if pane.warning.is_none() => pane.warning = Some(err),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -813,6 +824,7 @@ impl ScholarPane {
         if !self.refreshing_papers.insert(paper_key.clone()) {
             return;
         }
+        let seq = self.search_gen;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let key_bg = paper_key.clone();
@@ -825,11 +837,17 @@ impl ScholarPane {
                 .await;
             let _ = this.update(cx, |pane, cx| {
                 pane.refreshing_papers.remove(&paper_key);
-                if let Ok(Some(fresh)) = res {
-                    for item in &mut pane.results {
-                        if item.paper.paper_key == paper_key {
-                            *item = fresh.clone();
+                if pane.search_gen == seq {
+                    match res {
+                        Ok(Some(fresh)) => {
+                            for item in &mut pane.results {
+                                if item.paper.paper_key == paper_key {
+                                    *item = fresh.clone();
+                                }
+                            }
                         }
+                        Ok(None) => {}
+                        Err(err) => pane.warning = Some(err),
                     }
                 }
                 cx.notify();
@@ -1718,925 +1736,4 @@ impl ScholarPane {
             .into_any_element()
     }
 
-    fn render_paper_card(
-        &self,
-        idx: usize,
-        card_data: &PreparedPaperCard,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let paper = &card_data.paper;
-        let text = gpui_kit::rgb(palette.text);
-        let muted = gpui_kit::rgb(palette.muted);
-        let accent = gpui_kit::rgb(palette.accent);
-        let border = fg_alpha(palette.border, if palette.is_dark() { 0.55 } else { 0.72 });
-        let card_hover = fg_alpha(palette.text, if palette.is_dark() { 0.035 } else { 0.025 });
-        let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.045 });
-        let chip_accent_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.18 } else { 0.1 });
-        let hover_bg = gpui_kit::rgb(palette.hover);
-
-        let key = paper.paper_key.as_str();
-        let expanded = self.expanded_cards.contains(key);
-        let authors_expanded = self.expanded_authors.contains(key);
-        let is_busy = self.busy_downloads.contains(key);
-        let is_refreshing = self.refreshing_papers.contains(key);
-
-        let imported_pdf_rel = self.imported_pdfs.get(key).cloned().or_else(|| {
-            paper
-                .arxiv_id
-                .as_deref()
-                .and_then(|id| self.imported_pdfs.get(id).cloned())
-        });
-        let imported_latex_rel = self.imported_latex.get(key).cloned().or_else(|| {
-            paper
-                .arxiv_id
-                .as_deref()
-                .and_then(|id| self.imported_latex.get(id).cloned())
-        });
-        let has_imported = imported_pdf_rel.is_some() || imported_latex_rel.is_some();
-
-        let shown_authors = if authors_expanded {
-            card_data.authors_full.clone()
-        } else {
-            card_data.authors_short.clone()
-        };
-        let hidden_authors = if authors_expanded {
-            0
-        } else {
-            card_data.hidden_authors
-        };
-
-        let pane_entity = cx.entity();
-
-        let mut card = div()
-            .id(SharedString::from(format!("scholar-card-{idx}")))
-            .w_full()
-            .p(SPACING.inset_surface)
-            .rounded(RADIUS.card)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(SPACING.inline)
-            .hover(move |st| st.bg(card_hover));
-
-        // Row 1: Title (selectable) + imported status dot
-        let card_uid = format!("{}-{idx}-{}", self.search_gen, card_data.paper_key);
-        card = card.child(
-            div()
-                .w_full()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(SPACING.stack)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(15.))
-                        .line_height(relative(1.4))
-                        .font_semibold()
-                        .text_color(text)
-                        .cursor(CursorStyle::IBeam)
-                        .child(
-                            SelectableText::new(
-                                SharedString::from(format!("scholar-title-text-{card_uid}")),
-                                card_data.title.clone(),
-                            )
-                            .in_paint_order(),
-                        ),
-                )
-                .when(has_imported, |row| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .pt(px(3.))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .child(div().size(px(6.)).rounded_full().bg(gpui_kit::rgb(0x22c55e)))
-                            .child(s::BADGE_IMPORTED.get()),
-                    )
-                }),
-        );
-
-        // Row 2: Authors (selectable, expandable if >6)
-        if !shown_authors.is_empty() {
-            let auth_key = card_data.paper_key.clone();
-            card = card.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(SPACING.inline_tight)
-                    .text_size(px(12.5))
-                    .text_color(muted)
-                    .child(
-                        div()
-                            .cursor(CursorStyle::IBeam)
-                            .child(
-                                SelectableText::new(
-                                    SharedString::from(format!(
-                                        "scholar-authors-text-{card_uid}-{authors_expanded}"
-                                    )),
-                                    shown_authors,
-                                )
-                                .in_paint_order(),
-                            ),
-                    )
-                    .when(hidden_authors > 0, |row| {
-                        row.child(
-                            div()
-                                .id(SharedString::from(format!("scholar-more-auth-{idx}")))
-                                .px(px(5.))
-                                .rounded(RADIUS.chip)
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(accent)
-                                .hover(move |st| st.bg(hover_bg))
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.expanded_authors.insert(auth_key.to_string());
-                                    cx.notify();
-                                }))
-                                .child(format!("+{hidden_authors}")),
-                        )
-                    }),
-            );
-        }
-
-        // Row 3: Metadata line (selectable)
-        if !card_data.meta_line.is_empty() {
-            card = card.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .cursor(CursorStyle::IBeam)
-                    .child(
-                        SelectableText::new(
-                            SharedString::from(format!("scholar-meta-text-{card_uid}")),
-                            card_data.meta_line.clone(),
-                        )
-                        .in_paint_order(),
-                    ),
-            );
-        }
-
-        // Row 4: TLDR (selectable, rendered on demand only when present)
-        if let Some(tldr) = &card_data.tldr {
-            card = card.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(SPACING.inline)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .mt(px(2.))
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(chip_accent_bg)
-                            .text_size(px(10.5))
-                            .font_semibold()
-                            .text_color(accent)
-                            .child("TLDR"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .line_height(relative(1.48))
-                            .text_color(text)
-                            .cursor(CursorStyle::IBeam)
-                            .child(
-                                SelectableText::new(
-                                    SharedString::from(format!("scholar-tldr-text-{card_uid}")),
-                                    tldr.clone(),
-                                )
-                                .in_paint_order(),
-                            ),
-                    ),
-            );
-        }
-
-        // Row 5: Abstract (selectable, 3-line preview, click link to expand/collapse in place)
-        let has_extras = card_data.extras_line.is_some();
-        if let Some(display_abs) = if expanded {
-            card_data.abstract_full.clone()
-        } else {
-            card_data.abstract_preview.clone()
-        } {
-            let show_toggle = card_data.abstract_truncated || has_extras;
-            let exp_key = card_data.paper_key.clone();
-            card = card.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(12.5))
-                            .line_height(relative(1.52))
-                            .text_color(fg_alpha(palette.text, 0.86))
-                            .cursor(CursorStyle::IBeam)
-                            .child(
-                                SelectableText::new(
-                                    SharedString::from(format!(
-                                        "scholar-abs-text-{card_uid}-{expanded}"
-                                    )),
-                                    display_abs,
-                                )
-                                .in_paint_order(),
-                            ),
-                    )
-                    .when(show_toggle, |col| {
-                        col.child(
-                            div()
-                                .id(SharedString::from(format!("scholar-expand-{idx}")))
-                                .w(px(56.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(accent)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if !pane.expanded_cards.remove(exp_key.as_ref()) {
-                                        pane.expanded_cards.insert(exp_key.to_string());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(if expanded {
-                                    s::BTN_COLLAPSE.get()
-                                } else {
-                                    s::BTN_EXPAND.get()
-                                }),
-                        )
-                    }),
-            );
-        }
-
-        // Expanded extra metadata (DOI, comments)
-        if expanded
-            && let Some(extras) = &card_data.extras_line
-        {
-            card = card.child(
-                div()
-                    .pt(px(2.))
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .cursor(CursorStyle::IBeam)
-                    .child(
-                        SelectableText::new(
-                            SharedString::from(format!("scholar-extras-text-{card_uid}")),
-                            extras.clone(),
-                        )
-                        .in_paint_order(),
-                    ),
-            );
-        }
-
-        // Row 6: Quick action bar
-        let mut actions_left = div()
-            .flex()
-            .items_center()
-            .gap(SPACING.inline)
-            .flex_wrap();
-
-        // Citation badge ONLY when known (never show fake 0 before queried).
-        if let Some(cites_label) = &card_data.citations_label {
-            actions_left = actions_left.child(
-                div()
-                    .h(px(26.))
-                    .px(SPACING.inline)
-                    .rounded(RADIUS.chip)
-                    .bg(soft_bg)
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(12.))
-                    .font_medium()
-                    .text_color(text)
-                    .child(
-                        gpui_kit::component::Icon::empty()
-                            .path("icons/folio-quote.svg")
-                            .size(px(12.))
-                            .text_color(muted),
-                    )
-                    .child(cites_label.clone()),
-            );
-        }
-
-        // Quick action 1: Cite (opens BibTeX preview modal)
-        let paper_for_cite = Arc::clone(paper);
-        actions_left = actions_left.child(
-            Button::new(SharedString::from(format!("scholar-cite-{idx}")))
-                .ghost()
-                .compact()
-                .h(px(26.))
-                .px(SPACING.inline)
-                .rounded(RADIUS.chip)
-                .bg(soft_bg)
-                .text_size(px(12.))
-                .icon(
-                    gpui_kit::component::Icon::empty()
-                        .path("icons/folio-quote.svg")
-                        .size(px(12.)),
-                )
-                .label(s::BTN_CITE.get())
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.open_cite_modal(&paper_for_cite, window, cx);
-                })),
-        );
-
-        // Quick action 2: Import / Open PDF
-        if let Some(rel_pdf) = imported_pdf_rel {
-            let rel_open = rel_pdf.clone();
-            let rel_split = rel_pdf.clone();
-            actions_left = actions_left.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        Button::new(SharedString::from(format!("scholar-open-pdf-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .px(SPACING.inline)
-                            .rounded(RADIUS.chip)
-                            .bg(chip_accent_bg)
-                            .text_size(px(12.))
-                            .text_color(accent)
-                            .icon(crate::ui::icon(IconName::BookOpenText).size(px(12.5)))
-                            .label(s::BTN_OPEN_PDF.get())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ScholarPaneEvent::OpenImportedFile {
-                                    rel_path: rel_open.clone(),
-                                    split: false,
-                                });
-                            })),
-                    )
-                    .child(with_folio_tooltip(
-                        SharedString::from(format!("scholar-split-pdf-tip-{idx}")),
-                        "scholar-card",
-                        s::BTN_OPEN_SPLIT.get(),
-                        Button::new(SharedString::from(format!("scholar-split-pdf-{idx}")))
-                            .ghost()
-                            .compact()
-                            .size(px(26.))
-                            .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::Columns2).size(px(13.)))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ScholarPaneEvent::OpenImportedFile {
-                                    rel_path: rel_split.clone(),
-                                    split: true,
-                                });
-                            })),
-                    )),
-            );
-        } else if card_data.has_pdf {
-            let p_default = Arc::clone(paper);
-            let p_custom = Arc::clone(paper);
-            let e = pane_entity.clone();
-            actions_left = actions_left.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .rounded(RADIUS.chip)
-                    .bg(soft_bg)
-                    .child(
-                        Button::new(SharedString::from(format!("scholar-dl-pdf-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .px(SPACING.inline)
-                            .rounded(RADIUS.chip)
-                            .text_size(px(12.))
-                            .icon(crate::ui::icon(IconName::FileDown).size(px(12.5)))
-                            .label(if is_busy {
-                                s::BTN_DOWNLOADING.get()
-                            } else {
-                                s::BTN_IMPORT_PDF.get()
-                            })
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                if pane.busy_downloads.contains(&p_default.paper_key) {
-                                    return;
-                                }
-                                cx.emit(ScholarPaneEvent::ImportPdf {
-                                    paper: Arc::clone(&p_default),
-                                    custom_dir: false,
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("scholar-pdf-menu-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .w(px(20.))
-                            .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
-                            .folio_dropdown_menu(move |menu, _, _| {
-                                let e1 = e.clone();
-                                let p1 = Arc::clone(&p_custom);
-                                menu.min_w(px(156.)).item(
-                                    FolioMenuItem::new(s::BTN_IMPORT_PDF_TO.get())
-                                        .icon(IconName::FolderOpen)
-                                        .on_click(move |_, _, cx| {
-                                            e1.update(cx, |_, cx| {
-                                                cx.emit(ScholarPaneEvent::ImportPdf {
-                                                    paper: Arc::clone(&p1),
-                                                    custom_dir: true,
-                                                });
-                                            });
-                                        }),
-                                )
-                            }),
-                    ),
-            );
-        }
-
-        // Quick action 3: Import / Open LaTeX source (only when arXiv & not known pdf_only)
-        if let Some(rel_tex) = imported_latex_rel {
-            actions_left = actions_left.child(
-                Button::new(SharedString::from(format!("scholar-open-tex-{idx}")))
-                    .ghost()
-                    .compact()
-                    .h(px(26.))
-                    .px(SPACING.inline)
-                    .rounded(RADIUS.chip)
-                    .bg(chip_accent_bg)
-                    .text_size(px(12.))
-                    .text_color(accent)
-                    .icon(crate::ui::icon(IconName::FileCode).size(px(12.5)))
-                    .label(s::BTN_OPEN_LATEX.get())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(ScholarPaneEvent::OpenImportedFile {
-                            rel_path: rel_tex.clone(),
-                            split: false,
-                        });
-                    })),
-            );
-        } else if card_data.has_latex {
-            let p_default = Arc::clone(paper);
-            let p_proj = Arc::clone(paper);
-            let p_custom = Arc::clone(paper);
-            let e = pane_entity.clone();
-            actions_left = actions_left.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .rounded(RADIUS.chip)
-                    .bg(soft_bg)
-                    .child(
-                        Button::new(SharedString::from(format!("scholar-dl-tex-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .px(SPACING.inline)
-                            .rounded(RADIUS.chip)
-                            .text_size(px(12.))
-                            .icon(crate::ui::icon(IconName::FileCode).size(px(12.5)))
-                            .label(if is_busy {
-                                s::BTN_DOWNLOADING.get()
-                            } else {
-                                s::BTN_IMPORT_LATEX.get()
-                            })
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                if pane.busy_downloads.contains(&p_default.paper_key) {
-                                    return;
-                                }
-                                cx.emit(ScholarPaneEvent::ImportLatex {
-                                    paper: Arc::clone(&p_default),
-                                    as_new_project: false,
-                                    custom_dir: false,
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("scholar-tex-menu-{idx}")))
-                            .ghost()
-                            .compact()
-                            .h(px(26.))
-                            .w(px(20.))
-                            .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
-                            .folio_dropdown_menu(move |menu, _, _| {
-                                let e1 = e.clone();
-                                let e2 = e.clone();
-                                let p1 = Arc::clone(&p_proj);
-                                let p2 = Arc::clone(&p_custom);
-                                menu.min_w(px(196.))
-                                    .item(
-                                        FolioMenuItem::new(s::BTN_IMPORT_LATEX_PROJECT.get())
-                                            .icon(IconName::FolderPlus)
-                                            .on_click(move |_, _, cx| {
-                                                e1.update(cx, |_, cx| {
-                                                    cx.emit(ScholarPaneEvent::ImportLatex {
-                                                        paper: Arc::clone(&p1),
-                                                        as_new_project: true,
-                                                        custom_dir: true,
-                                                    });
-                                                });
-                                            }),
-                                    )
-                                    .item(
-                                        FolioMenuItem::new(s::BTN_IMPORT_LATEX_TO.get())
-                                            .icon(IconName::FolderOpen)
-                                            .on_click(move |_, _, cx| {
-                                                e2.update(cx, |_, cx| {
-                                                    cx.emit(ScholarPaneEvent::ImportLatex {
-                                                        paper: Arc::clone(&p2),
-                                                        as_new_project: false,
-                                                        custom_dir: true,
-                                                    });
-                                                });
-                                            }),
-                                    )
-                            }),
-                    ),
-            );
-        }
-
-        // Right-aligned pure icon buttons + Tooltips (UI_UX_DESIGN §4)
-        let mut actions_right = div().flex().items_center().gap(px(2.)).flex_shrink_0();
-        if let Some(web_url) = card_data.web_url.clone() {
-            actions_right = actions_right.child(with_folio_tooltip(
-                SharedString::from(format!("scholar-ext-tip-{idx}")),
-                "scholar-card",
-                s::TIP_OPEN_BROWSER.get(),
-                Button::new(SharedString::from(format!("scholar-ext-{idx}")))
-                    .ghost()
-                    .compact()
-                    .size(px(26.))
-                    .rounded(RADIUS.chip)
-                    .icon(crate::ui::icon(IconName::ExternalLink).size(px(13.)))
-                    .on_click(move |_, _, cx| {
-                        cx.open_url(&web_url);
-                    }),
-            ));
-        }
-        let refresh_key = card_data.paper_key.clone();
-        actions_right = actions_right.child(with_folio_tooltip(
-            SharedString::from(format!("scholar-refresh-tip-{idx}")),
-            "scholar-card",
-            s::TIP_REFRESH_PAPER.get(),
-            Button::new(SharedString::from(format!("scholar-refresh-{idx}")))
-                .ghost()
-                .compact()
-                .size(px(26.))
-                .rounded(RADIUS.chip)
-                .when(is_refreshing, |b| b.text_color(accent))
-                .icon(crate::ui::icon(IconName::RefreshCw).size(px(13.)))
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.force_refresh_single(refresh_key.to_string(), cx);
-                })),
-        ));
-
-        card = card.child(
-            div()
-                .w_full()
-                .pt(px(2.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(SPACING.inline)
-                .child(actions_left)
-                .child(actions_right),
-        );
-
-        card.into_any_element()
-    }
-
-    fn render_selection_toolbar(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let sel = self.selection_toolbar.as_ref()?;
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let text_color = gpui_kit::rgb(palette.text);
-        let translate_text = sel.text.clone();
-        let copy_text = sel.text.clone();
-        let translate_anchor = sel.translate_anchor;
-
-        let pill = div()
-            .id("scholar-sel-pill")
-            .px(px(4.))
-            .py(px(3.))
-            .rounded(RADIUS.card)
-            .bg(palette.elevated_surface())
-            .border_1()
-            .border_color(palette.card_border())
-            .shadow(palette.popover_shadow())
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .occlude()
-            .keep_text_selection("scholar-sel-keep")
-            .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
-                pane.selection_toolbar_hovered = *hovered;
-            }))
-            .child(
-                div()
-                    .id("scholar-sel-translate")
-                    .size(px(26.))
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(text_color)
-                    .hover(move |s| s.bg(hover_bg))
-                    .folio_tooltip("scholar-selection", i18n_media::TRANSLATE_TITLE.get())
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.selection_toolbar = None;
-                        pane.selection_toolbar_hovered = false;
-                        TranslatePopover::open_and_translate(
-                            pane,
-                            translate_text.clone(),
-                            Some(translate_anchor),
-                            cx,
-                            |this| &mut this.translate,
-                        );
-                    }))
-                    .child(crate::ui::icon(IconName::Languages).size(px(14.))),
-            )
-            .child(
-                div()
-                    .id("scholar-sel-copy")
-                    .size(px(26.))
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(text_color)
-                    .hover(move |s| s.bg(hover_bg))
-                    .folio_tooltip("scholar-selection", i18n_common::COPY.get())
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                        pane.selection_toolbar = None;
-                        pane.selection_toolbar_hovered = false;
-                        TextSelection::clear(window, cx);
-                        cx.notify();
-                    }))
-                    .child(crate::ui::icon(IconName::Copy).size(px(13.5))),
-            );
-
-        let pos = point(
-            (sel.pill_anchor.x - px(32.)).max(px(12.)),
-            (sel.pill_anchor.y - px(40.)).max(px(8.)),
-        );
-        Some(
-            deferred(
-                anchored()
-                    .position(pos)
-                    .child(crate::ui::popover_enter(
-                        pill,
-                        "scholar-sel-pill-pop",
-                        crate::ui::PopoverDirection::Up,
-                    )),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
-    }
-
-    fn render_cite_modal(
-        &self,
-        modal: &CiteModalState,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let text = gpui_kit::rgb(palette.text);
-        let muted = gpui_kit::rgb(palette.muted);
-        let accent = gpui_kit::rgb(palette.accent);
-        let border = fg_alpha(palette.border, if palette.is_dark() { 0.8 } else { 0.9 });
-        let code_bg = fg_alpha(palette.text, if palette.is_dark() { 0.06 } else { 0.035 });
-        let chip_active_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.2 } else { 0.12 });
-        let soft_bg = fg_alpha(palette.text, if palette.is_dark() { 0.07 } else { 0.05 });
-
-        let has_alt = modal.variants.preferred_is_official
-            && modal.variants.preferred != modal.variants.arxiv_or_generated;
-        let bibtex_text = if has_alt && modal.use_arxiv_variant {
-            modal.variants.arxiv_or_generated.clone()
-        } else {
-            modal.variants.preferred.clone()
-        };
-        let is_copied = self
-            .copied_bibtex
-            .as_ref()
-            .is_some_and(|(k, _)| k == &modal.paper_key);
-
-        let copy_key = modal.paper_key.clone();
-        let copy_content = bibtex_text.clone();
-
-        div()
-            .id("scholar-cite-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(hsla(0., 0., 0., if palette.is_dark() { 0.55 } else { 0.32 }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(SPACING.group)
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|pane, _, _, cx| {
-                pane.close_cite_modal(cx);
-            }))
-            .child(
-                div()
-                    .id("scholar-cite-dialog")
-                    .w_full()
-                    .max_w(px(620.))
-                    .p(SPACING.inset_surface)
-                    .rounded(RADIUS.card)
-                    .bg(gpui_kit::rgb(palette.surface))
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(SPACING.stack)
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap(SPACING.stack)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.))
-                                            .font_semibold()
-                                            .text_color(text)
-                                            .child(s::CITE_MODAL_TITLE.get()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(muted)
-                                            .text_ellipsis()
-                                            .child(modal.paper_title.clone()),
-                                    ),
-                            )
-                            .child(
-                                Button::new("scholar-cite-close")
-                                    .ghost()
-                                    .compact()
-                                    .size(px(26.))
-                                    .rounded(RADIUS.chip)
-                                    .icon(crate::ui::icon(IconName::Close).size(px(14.)))
-                                    .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.close_cite_modal(cx);
-                                    })),
-                            ),
-                    )
-                    .when(has_alt, |col| {
-                        col.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(SPACING.inline)
-                                .child(
-                                    Button::new("scholar-cite-var-official")
-                                        .ghost()
-                                        .compact()
-                                        .h(px(26.))
-                                        .px(SPACING.inset_compact)
-                                        .rounded(RADIUS.chip)
-                                        .bg(if !modal.use_arxiv_variant {
-                                            chip_active_bg
-                                        } else {
-                                            soft_bg
-                                        })
-                                        .when(!modal.use_arxiv_variant, |b| b.text_color(accent))
-                                        .text_size(px(12.))
-                                        .label(s::CITE_VARIANT_OFFICIAL.get())
-                                        .on_click(cx.listener(|pane, _, _, cx| {
-                                            if let Some(m) = pane.cite_modal.as_mut() {
-                                                m.use_arxiv_variant = false;
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("scholar-cite-var-arxiv")
-                                        .ghost()
-                                        .compact()
-                                        .h(px(26.))
-                                        .px(SPACING.inset_compact)
-                                        .rounded(RADIUS.chip)
-                                        .bg(if modal.use_arxiv_variant {
-                                            chip_active_bg
-                                        } else {
-                                            soft_bg
-                                        })
-                                        .when(modal.use_arxiv_variant, |b| b.text_color(accent))
-                                        .text_size(px(12.))
-                                        .label(s::CITE_VARIANT_ARXIV.get())
-                                        .on_click(cx.listener(|pane, _, _, cx| {
-                                            if let Some(m) = pane.cite_modal.as_mut() {
-                                                m.use_arxiv_variant = true;
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .max_h(px(280.))
-                            .rounded(RADIUS.control)
-                            .bg(code_bg)
-                            .border_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .id("scholar-cite-bibtex-scroll")
-                                    .w_full()
-                                    .max_h(px(280.))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.cite_scroll)
-                                    .p(SPACING.inset)
-                                    .text_size(px(12.5))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_color(text)
-                                    .cursor(CursorStyle::IBeam)
-                                    .child(SelectableText::new(
-                                        SharedString::from(format!(
-                                            "scholar-cite-bibtex-{}-{}",
-                                            modal.paper_key, modal.use_arxiv_variant
-                                        )),
-                                        bibtex_text,
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                Button::new("scholar-cite-copy")
-                                    .ghost()
-                                    .compact()
-                                    .h(px(30.))
-                                    .px(SPACING.inset)
-                                    .rounded(RADIUS.control)
-                                    .bg(if is_copied {
-                                        fg_alpha(0x22c55e, 0.14)
-                                    } else {
-                                        chip_active_bg
-                                    })
-                                    .text_size(px(12.5))
-                                    .text_color(if is_copied {
-                                        gpui_kit::rgb(0x22c55e)
-                                    } else {
-                                        accent
-                                    })
-                                    .icon(
-                                        crate::ui::icon(if is_copied {
-                                            IconName::Check
-                                        } else {
-                                            IconName::Copy
-                                        })
-                                        .size(px(13.)),
-                                    )
-                                    .label(if is_copied {
-                                        s::BTN_COPIED.get()
-                                    } else {
-                                        s::BTN_COPY_BIBTEX.get()
-                                    })
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        pane.copy_bibtex(
-                                            copy_key.clone(),
-                                            copy_content.clone(),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
 }

@@ -14,6 +14,10 @@ pub mod service;
 pub mod store;
 pub mod title_match;
 
+pub fn unix_now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 pub use bibtex::{BibtexVariants, bibtex_variants, generate_bibtex, make_cite_key};
 pub use download::{
     DownloadedPdf, LatexDownloadOutcome, detect_main_tex, download_latex_source, download_pdf,

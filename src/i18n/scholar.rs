@@ -74,6 +74,13 @@ pub fn results_count(shown: usize, total: Option<usize>) -> String {
     }
 }
 
+pub fn registration_failed(path: &str, error: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("文件已保存到 {path}，项目元数据登记失败：{error}"),
+        Locale::En => format!("Saved to {path}. Could not register project metadata: {error}"),
+    }
+}
+
 pub fn imported_pdf_notice(rel_path: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("已导入 PDF：{rel_path}"),

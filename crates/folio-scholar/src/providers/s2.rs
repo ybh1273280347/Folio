@@ -2,10 +2,10 @@
 
 use std::{
     sync::{
-        Mutex,
+        LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -17,14 +17,15 @@ use crate::{
     model::{
         AutocompleteItem, LatexSourceStatus, MetricsSource, Paper, SearchFilter, SortBy,
     },
-    store::unix_now,
+    unix_now,
     title_match::{collapse_whitespace, normalize_title},
 };
 
 const S2_BASE: &str = "https://api.semanticscholar.org/graph/v1";
 const S2_TIMEOUT: Duration = Duration::from_secs(16);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
-const PACE_POLL_SLICE: Duration = Duration::from_millis(40);
+use super::{GateError, RequestGate};
+static GATE: LazyLock<Mutex<RequestGate>> = LazyLock::new(Mutex::default);
 const S2_FIELDS: &str = "paperId,externalIds,url,title,abstract,authors,year,publicationDate,venue,publicationVenue,citationCount,influentialCitationCount,tldr,openAccessPdf,citationStyles,fieldsOfStudy";
 
 #[derive(Clone, Debug)]
@@ -54,7 +55,6 @@ pub struct S2SearchOutput {
 }
 
 pub struct S2Client {
-    last_request: Mutex<Option<Instant>>,
     enforce_pacing: bool,
 }
 
@@ -67,49 +67,23 @@ impl Default for S2Client {
 impl S2Client {
     pub fn new(enforce_pacing: bool) -> Self {
         Self {
-            last_request: Mutex::new(None),
             enforce_pacing,
         }
     }
 
-    /// Cooperative pacing that never holds the mutex while sleeping and aborts promptly
-    /// if `cancel` is triggered without consuming a rate-limit slot.
-    fn pace(&self, has_api_key: bool, cancel: Option<&AtomicBool>) -> bool {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return false;
-        }
+    fn pace(&self, has_key: bool, cancel: Option<&AtomicBool>) -> Result<Option<MutexGuard<'static, RequestGate>>, S2Error> {
         if !self.enforce_pacing {
-            return true;
-        }
-        let interval = if has_api_key {
-            Duration::from_millis(1050)
-        } else {
-            Duration::from_millis(1600)
-        };
-        loop {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return false;
-            }
-            let wait = {
-                let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(prev) = *guard {
-                    let elapsed = prev.elapsed();
-                    if elapsed < interval {
-                        Some(interval - elapsed)
-                    } else {
-                        *guard = Some(Instant::now());
-                        None
-                    }
-                } else {
-                    *guard = Some(Instant::now());
-                    None
-                }
+            return if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                Err(S2Error::Cancelled)
+            } else {
+                Ok(None)
             };
-            match wait {
-                None => return true,
-                Some(rem) => std::thread::sleep(rem.min(PACE_POLL_SLICE)),
-            }
         }
+        let interval = Duration::from_millis(if has_key { 1050 } else { 1600 });
+        RequestGate::enter(&GATE, interval, cancel).map(Some).map_err(|err| match err {
+            GateError::Cancelled => S2Error::Cancelled,
+            GateError::CoolingDown => S2Error::RateLimited("HTTP 429 cooldown".into()),
+        })
     }
 
     fn build_headers<'a>(api_key: Option<&'a str>, is_json_post: bool) -> Vec<(&'a str, &'a str)> {
@@ -147,9 +121,7 @@ impl S2Client {
             return Ok(Vec::new());
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        if !self.pace(has_key, cancel) {
-            return Err(S2Error::Cancelled);
-        }
+        let permit = self.pace(has_key, cancel)?;
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("query", trimmed)
@@ -166,6 +138,7 @@ impl S2Client {
                 max_response_bytes: 512 * 1024,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
+        RequestGate::finish(permit, resp.status);
         check_status(resp.status)?;
         let parsed: S2AutocompleteResp =
             serde_json::from_slice(&resp.body).map_err(|e| S2Error::Protocol(e.to_string()))?;
@@ -226,9 +199,7 @@ impl S2Client {
             });
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        if !self.pace(has_key, cancel) {
-            return Err(S2Error::Cancelled);
-        }
+        let permit = self.pace(has_key, cancel)?;
 
         let mut ser = form_urlencoded::Serializer::new(String::new());
         ser.append_pair("query", trimmed);
@@ -262,6 +233,7 @@ impl S2Client {
                 max_response_bytes: MAX_JSON_BYTES,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
+        RequestGate::finish(permit, resp.status);
         check_status(resp.status)?;
 
         let parsed: S2SearchResp =
@@ -311,9 +283,7 @@ impl S2Client {
             return Ok(None);
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        if !self.pace(has_key, None) {
-            return Err(S2Error::Cancelled);
-        }
+        let permit = self.pace(has_key, None)?;
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("query", trimmed)
@@ -334,6 +304,7 @@ impl S2Client {
         if resp.status == 404 {
             return Ok(None);
         }
+        RequestGate::finish(permit, resp.status);
         check_status(resp.status)?;
         let parsed: S2SearchResp =
             serde_json::from_slice(&resp.body).map_err(|e| S2Error::Protocol(e.to_string()))?;
@@ -366,9 +337,7 @@ impl S2Client {
             return Ok(Vec::new());
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        if !self.pace(has_key, cancel) {
-            return Err(S2Error::Cancelled);
-        }
+        let permit = self.pace(has_key, cancel)?;
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("fields", S2_FIELDS)
@@ -389,15 +358,31 @@ impl S2Client {
                 max_response_bytes: MAX_JSON_BYTES,
             })
             .map_err(|e| S2Error::Transport(e.to_string()))?;
+        RequestGate::finish(permit, resp.status);
         check_status(resp.status)?;
 
         let rows: Vec<Option<S2PaperRow>> =
             serde_json::from_slice(&resp.body).map_err(|e| S2Error::Protocol(e.to_string()))?;
+        if rows.len() != ids.len() {
+            return Err(S2Error::Protocol(format!(
+                "batch returned {} entries for {} IDs", rows.len(), ids.len()
+            )));
+        }
         let now = unix_now();
-        Ok(rows
-            .into_iter()
-            .map(|opt| opt.and_then(|r| s2_paper_to_model(r, now)))
-            .collect())
+        rows.into_iter().zip(ids).map(|(row, id)| {
+            let Some(row) = row else { return Ok(None) };
+            let paper = s2_paper_to_model(row, now)
+                .ok_or_else(|| S2Error::Protocol("invalid batch paper".into()))?;
+            let conflicts = match id {
+                PaperId::Arxiv(key) => paper.arxiv_id.as_ref().is_some_and(|v| v != key),
+                PaperId::Doi(key) => paper.doi.as_ref().is_some_and(|v| v != key),
+                PaperId::S2(key) => paper.s2_id.as_ref().is_some_and(|v| v != key),
+            };
+            if conflicts {
+                return Err(S2Error::Protocol("batch paper ID mismatch".into()));
+            }
+            Ok(Some(paper))
+        }).collect()
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
 
 use folio_properties::CellValue;
 use folio_scholar::{
-    LatexDownloadOutcome, NativeHttpTransport, Paper, download_latex_source, download_pdf,
+    LatexDownloadOutcome, LatexSourceStatus, Paper, download_latex_source, download_pdf,
 };
 use gpui_kit::*;
 
@@ -24,7 +24,6 @@ use crate::{
 pub(super) struct ScholarView {
     pane: Option<Entity<ScholarPane>>,
     open: bool,
-    imported_dirty: bool,
     imported_gen: u64,
     imported_task: Task<()>,
 }
@@ -34,7 +33,6 @@ impl Default for ScholarView {
         Self {
             pane: None,
             open: false,
-            imported_dirty: true,
             imported_gen: 0,
             imported_task: Task::ready(()),
         }
@@ -48,6 +46,7 @@ impl ScholarView {
 
     pub(super) fn dismiss(&mut self) {
         self.open = false;
+        self.imported_task = Task::ready(());
     }
 
     pub(super) fn render(&self) -> AnyElement {
@@ -133,13 +132,13 @@ impl Workspace {
     /// papers already imported into the active space. Defers work while Scholar is closed
     /// and runs SQLite + regex work off the GPUI UI thread when open.
     pub(super) fn refresh_scholar_imported_map(&mut self, cx: &mut Context<Self>) {
-        if !self.scholar.open || self.scholar.pane.is_none() {
-            self.scholar.imported_dirty = true;
-            return;
-        }
-        self.scholar.imported_dirty = false;
         self.scholar.imported_gen = self.scholar.imported_gen.wrapping_add(1);
         let seq = self.scholar.imported_gen;
+        let Some(pane) = &self.scholar.pane else { return };
+        pane.update(cx, |pane, cx| pane.set_imported_maps(HashMap::new(), HashMap::new(), cx));
+        if !self.scholar.open {
+            return;
+        }
 
         let db_path = self.metadata_db_path().filter(|p| p.exists());
         // Deduplicate `.tex` parent folders before sending to background so we only run
@@ -157,18 +156,17 @@ impl Workspace {
         }
 
         self.scholar.imported_task = cx.spawn(async move |this, cx| {
-            let (pdfs, latex) = cx
+            let result = cx
                 .background_executor()
                 .spawn(async move {
                     let mut pdfs: HashMap<String, String> = HashMap::new();
                     let mut latex: HashMap<String, String> = HashMap::new();
 
-                    if let Some(db_path) = db_path
-                        && let Some(rows) = db_store::load_custom_properties_by_keys(
+                    if let Some(db_path) = db_path {
+                        let rows = db_store::load_custom_properties_by_keys(
                             &db_path,
                             &["scholar_paper_key", "arxiv_id"],
-                        )
-                    {
+                        )?;
                         for (rel_path, props) in rows {
                             if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
                                 if files::is_pdf(Path::new(&rel_path)) {
@@ -189,11 +187,11 @@ impl Workspace {
                         if let Some(id_part) = parent_name.split('-').next()
                             && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
                         {
-                            latex.entry(format!("arxiv:{arxiv}")).or_insert(tex_path);
+                            latex.entry(arxiv).or_insert(tex_path);
                         }
                     }
 
-                    (pdfs, latex)
+                    Ok::<_, String>((pdfs, latex))
                 })
                 .await;
 
@@ -201,6 +199,10 @@ impl Workspace {
                 if app.scholar.imported_gen != seq {
                     return;
                 }
+                let (pdfs, latex) = match result {
+                    Ok(maps) => maps,
+                    Err(err) => return app.report(err, cx),
+                };
                 if let Some(pane) = &app.scholar.pane {
                     pane.update(cx, |pane, cx| pane.set_imported_maps(pdfs, latex, cx));
                 }
@@ -305,13 +307,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let paper_key = paper.paper_key.clone();
-        let transport: Arc<dyn folio_scholar::HttpTransport> = self
-            .scholar
-            .pane
-            .as_ref()
-            .and_then(|pane| pane.read(cx).service())
-            .map(|svc| svc.transport())
-            .unwrap_or_else(|| Arc::new(NativeHttpTransport));
+        let root = self.canonical_project_root();
+        let transport = self.scholar.pane.as_ref().unwrap().read(cx).service().unwrap().transport();
 
         if let Some(pane) = &self.scholar.pane {
             pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
@@ -327,8 +324,20 @@ impl Workspace {
 
             let _ = this.update_in(cx, |app, window, cx| match outcome {
                 Ok(downloaded) => {
-                    if let Some(rel) = app.project_relative_path(&downloaded.path) {
-                        app.register_imported_pdf_in_project(&paper, &rel, &downloaded.path, cx);
+                    if root != app.canonical_project_root() {
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, false, cx));
+                        }
+                        app.report(s::imported_pdf_notice(&downloaded.path.to_string_lossy()), cx);
+                    } else if let Some(rel) = app.project_relative_path(&downloaded.path) {
+                        if let Err(err) = app.register_imported_pdf_in_project(&paper, &rel, &downloaded.path, cx) {
+                            if let Some(pane) = &app.scholar.pane {
+                                pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, false, cx));
+                            }
+                            app.report(s::registration_failed(&rel, &err), cx);
+                            return;
+                        }
+                        app.refresh_scholar_imported_map(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_pdf_imported(paper_key.clone(), rel.clone(), cx);
@@ -411,13 +420,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let paper_key = paper.paper_key.clone();
-        let transport: Arc<dyn folio_scholar::HttpTransport> = self
-            .scholar
-            .pane
-            .as_ref()
-            .and_then(|pane| pane.read(cx).service())
-            .map(|svc| svc.transport())
-            .unwrap_or_else(|| Arc::new(NativeHttpTransport));
+        let root = self.canonical_project_root();
+        let service = self.scholar.pane.as_ref().unwrap().read(cx).service().unwrap();
 
         if let Some(pane) = &self.scholar.pane {
             pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
@@ -429,7 +433,11 @@ impl Workspace {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    download_latex_source(transport.as_ref(), &paper_bg, &dest_bg)
+                    let result = download_latex_source(service.transport().as_ref(), &paper_bg, &dest_bg)?;
+                    if result == LatexDownloadOutcome::PdfOnly {
+                        service.set_latex_source_status(&paper_bg.paper_key, LatexSourceStatus::PdfOnly)?;
+                    }
+                    Ok::<_, String>(result)
                 })
                 .await;
 
@@ -445,7 +453,12 @@ impl Workspace {
                     main_tex,
                     file_count,
                 }) => {
-                    if as_new_project {
+                    if root != app.canonical_project_root() {
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, false, cx));
+                        }
+                        app.report(s::imported_latex_notice(&dir.to_string_lossy(), file_count), cx);
+                    } else if as_new_project {
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_download_busy(&paper_key, false, cx);
@@ -477,6 +490,18 @@ impl Workspace {
                         app.mark_graph_dirty(cx);
                         app.mark_database_dirty(cx);
                         app.refresh_latex_index(cx);
+                        if let (Some(rel), Some(main), Some(db)) = (&main_rel, &main_tex, app.metadata_db_path())
+                            && let Err(err) = db_store::set_non_md_properties(
+                                &db, rel, main, &[("scholar_paper_key", CellValue::Text(paper_key.clone()))],
+                            )
+                        {
+                            if let Some(pane) = &app.scholar.pane {
+                                pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, false, cx));
+                            }
+                            app.report(s::registration_failed(rel, &err), cx);
+                            return;
+                        }
+                        app.refresh_scholar_imported_map(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_latex_imported(paper_key.clone(), main_rel.clone(), cx);
@@ -524,10 +549,8 @@ impl Workspace {
         rel_path: &str,
         full_path: &Path,
         cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.projects.directory() else {
-            return;
-        };
+    ) -> Result<(), String> {
+        let project = self.projects.directory().unwrap();
         let root = project.root_path();
         let file = ProjectFile {
             kind: FileKind::for_open_path(full_path),
@@ -543,7 +566,8 @@ impl Workspace {
 
         // Enrich project database custom properties so the paper shows up with full metadata
         // in Folio's Project Database view.
-        if let Some(db_path) = self.metadata_db_path() {
+        let registration = {
+            let db_path = self.metadata_db_path().unwrap();
             let mut props: Vec<(&str, CellValue)> = vec![(
                 "scholar_paper_key",
                 CellValue::Text(paper.paper_key.clone()),
@@ -569,11 +593,12 @@ impl Workspace {
             if !paper.authors.is_empty() {
                 props.push(("paper_authors", CellValue::Text(paper.authors.join(", "))));
             }
-            let _ = db_store::set_non_md_properties(&db_path, rel_path, full_path, &props);
-        }
+            db_store::set_non_md_properties(&db_path, rel_path, full_path, &props)
+        };
 
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
         self.schedule_rag_sync();
+        registration
     }
 }

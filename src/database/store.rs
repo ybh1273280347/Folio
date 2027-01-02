@@ -619,11 +619,11 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
 pub(crate) fn load_custom_properties_by_keys(
     db_path: &Path,
     keys: &[&str],
-) -> Option<HashMap<String, BTreeMap<String, CellValue>>> {
+) -> Result<HashMap<String, BTreeMap<String, CellValue>>, String> {
     if keys.is_empty() {
-        return Some(HashMap::new());
+        return Ok(HashMap::new());
     }
-    let keys_json = serde_json::to_string(keys).ok()?;
+    let keys_json = serde_json::to_string(keys).map_err(|e| e.to_string())?;
     with_db(db_path, false, |conn| {
         let mut out: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
         let mut stmt = conn
@@ -645,16 +645,14 @@ pub(crate) fn load_custom_properties_by_keys(
             .map_err(|e| e.to_string())?;
         for item in rows {
             let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
-            if let Ok(val) = serde_json::from_str::<CellValue>(&value_json)
-                && !val.is_empty()
-            {
+            let val = serde_json::from_str::<CellValue>(&value_json).map_err(|e| e.to_string())?;
+            if !val.is_empty() {
                 out.entry(path).or_default().insert(prop_key, val);
             }
         }
         Ok(out)
     })
-    .ok()
-    .flatten()
+    .map(Option::unwrap_or_default)
 }
 
 /// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
