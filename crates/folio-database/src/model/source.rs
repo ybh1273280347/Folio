@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +78,7 @@ impl BaseSource {
         self.files.iter().map(|p| normalize_match_key(p)).collect()
     }
 
-    pub(crate) fn membership_delta(&self, previous: &Self) -> (usize, usize) {
+    pub fn membership_delta(&self, previous: &Self) -> (usize, usize) {
         let before = previous.file_keys();
         let after = self.file_keys();
         (
@@ -88,7 +88,7 @@ impl BaseSource {
     }
 
     /// Source edits must preserve unrecognized fields and untouched view definitions.
-    pub(crate) fn patch_json(&self, raw: &str, previous: &Self) -> Result<String, String> {
+    pub fn patch_json(&self, raw: &str, previous: &Self) -> Result<String, String> {
         let mut doc: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
         let next = serde_json::to_value(self).map_err(|e| e.to_string())?;
         let before = serde_json::to_value(previous).map_err(|e| e.to_string())?;
@@ -120,7 +120,7 @@ impl BaseSource {
             let Some(norm) = Self::normalize_tracked_path(raw.as_ref()) else {
                 continue;
             };
-            if crate::files::is_base(&norm) {
+            if is_base_path(&norm) {
                 continue;
             }
             if keys.insert(normalize_match_key(&norm)) {
@@ -187,7 +187,7 @@ impl BaseSource {
         let mut changed = false;
         if is_folder && let Some(folder) = self.folder.clone() {
             let norm = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
-            if let Some(next) = crate::files::remap_project_path_by(
+            if let Some(next) = remap_path_by(
                 &norm,
                 moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
                 true,
@@ -203,7 +203,7 @@ impl BaseSource {
             let mut next_files = Vec::with_capacity(self.files.len());
             let mut seen = HashSet::new();
             for path in &self.files {
-                let relocated = crate::files::remap_project_path_by(
+                let relocated = remap_path_by(
                     path,
                     moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
                     is_folder,
@@ -217,7 +217,7 @@ impl BaseSource {
                     }
                     _ => path.clone(),
                 };
-                if !crate::files::is_base(&candidate)
+                if !is_base_path(&candidate)
                     && seen.insert(normalize_match_key(&candidate))
                 {
                     next_files.push(candidate);
@@ -234,7 +234,7 @@ impl BaseSource {
 }
 
 /// Pre-normalized [`BaseSource`] predicate hoisted out of row loops.
-pub(crate) struct PreparedSource {
+pub struct PreparedSource {
     mode: BaseSourceMode,
     folder: Option<String>,
     include_subfolders: bool,
@@ -244,7 +244,7 @@ pub(crate) struct PreparedSource {
 }
 
 impl PreparedSource {
-    pub(crate) fn new(source: &BaseSource) -> Self {
+    pub fn new(source: &BaseSource) -> Self {
         let folder = source
             .folder
             .as_deref()
@@ -275,7 +275,7 @@ impl PreparedSource {
         }
     }
 
-    pub(crate) fn matches(&self, row: &DocumentRow) -> bool {
+    pub fn matches(&self, row: &DocumentRow) -> bool {
         if self.mode.is_manual() {
             let Some(norm) = BaseSource::normalize_tracked_path(&row.path) else {
                 return false;
@@ -324,6 +324,36 @@ impl PreparedSource {
 
         true
     }
+}
+
+fn is_base_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("base"))
+}
+
+/// Remap the first matching file or directory on complete path component boundaries,
+/// preserving the original spelling of the descendant suffix.
+fn remap_path_by<'a>(
+    path: &str,
+    moves: impl Iterator<Item = (&'a str, &'a str)>,
+    is_folder: bool,
+    matches: impl Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let path = path.replace('\\', "/");
+    for (from, to) in moves {
+        let from = from.replace('\\', "/");
+        let Some((prefix, suffix)) = path.split_at_checked(from.len()) else {
+            continue;
+        };
+        if (suffix.is_empty() || (is_folder && suffix.starts_with('/'))) && matches(prefix, &from) {
+            let mut relocated = to.replace('\\', "/");
+            relocated.push_str(suffix);
+            return Some(relocated);
+        }
+    }
+    None
 }
 
 fn path_segment_eq(a: &str, b: &str) -> bool {

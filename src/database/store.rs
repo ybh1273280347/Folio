@@ -387,7 +387,7 @@ pub(crate) fn scan_workspace<S: AsRef<str>>(
         rows.push(DocumentRow {
             title: title_from_rel_path(&rel),
             folder: folder_from_rel_path(&rel),
-            kind: file.kind,
+            kind: super::document_kind(file.kind),
             modified_ms: mtime_ns / 1_000_000,
             tags: row_tags,
             backlinks,
@@ -583,7 +583,7 @@ pub(crate) fn scan_single_file(
     Ok(DocumentRow {
         title: title_from_rel_path(&rel),
         folder: folder_from_rel_path(&rel),
-        kind: file.kind,
+        kind: super::document_kind(file.kind),
         modified_ms: mtime_ns / 1_000_000,
         tags: row_tags,
         backlinks,

@@ -90,7 +90,7 @@ pub struct DatabasePane {
     pub(crate) file_picker_search_input: Entity<InputState>,
     pub(crate) file_picker_selected: std::collections::BTreeSet<String>,
     pub(crate) file_picker_folder_filter: Option<String>,
-    pub(crate) file_picker_kind_filters: std::collections::BTreeSet<crate::files::FileKind>,
+    pub(crate) file_picker_kind_filters: std::collections::BTreeSet<super::model::DocumentKind>,
     pub(crate) file_picker_tag_filters: std::collections::BTreeSet<String>,
     pub(crate) file_picker_scroll: ScrollHandle,
     pub(crate) source_folder_scroll: ScrollHandle,

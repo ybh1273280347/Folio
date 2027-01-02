@@ -77,6 +77,7 @@ folio-pdf-viewer = { path = "crates/folio-pdf-viewer" }
 folio-rag = { path = "crates/folio-rag" }
 folio-scholar = { path = "crates/folio-scholar" }
 folio-graph = { path = "crates/folio-graph" }
+folio-database = { path = "crates/folio-database" }
 folio-properties = { path = "crates/folio-properties" }
 folio-svg = { path = "crates/folio-svg" }
 folio-ui = { path = "crates/folio-ui" }

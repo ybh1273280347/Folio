@@ -296,7 +296,7 @@ impl Workspace {
 
         let result = execute_query(&rows, &doc, &view, search, &std::collections::BTreeMap::new());
         let serialized_rows: Vec<_> = result.groups.iter()
-            .flat_map(|group| group.row_indices.iter().map(move |&idx| (idx, group.key.as_str())))
+            .flat_map(|group| group.row_indices.iter().map(move |&idx| (idx, group.key())))
             .take(limit)
             .map(|(idx, group)| serialize_document_row(&rows[idx], &doc, Some(group)))
             .collect();
@@ -313,7 +313,7 @@ impl Workspace {
             },
             "properties": doc.properties,
             "groups": result.groups.iter().map(|g| json!({
-                "key": g.key,
+                "key": g.key(),
                 "label": g.label,
                 "count": g.row_indices.len(),
             })).collect::<Vec<_>>(),
@@ -719,7 +719,7 @@ mod tests {
             {"key":"topics","ty":"multi_select"},{"key":"missing"},{"key":"empty"}
         ]}"#).unwrap();
         let row = crate::database::model::DocumentRow {
-            path: "a.md".into(), title: "a".into(), kind: files::FileKind::Markdown,
+            path: "a.md".into(), title: "a".into(), kind: crate::database::model::DocumentKind::Markdown,
             folder: String::new(), modified_ms: 0, tags: vec![], backlinks: 0,
             properties: BTreeMap::from([
                 ("rating".into(), CellValue::Text("4.5".into())),

@@ -28,7 +28,6 @@ use crate::{
         cell_editor::{column_icon, column_label, render_colored_pill},
         model::{BuiltInColumn, ColumnConfig, ColumnKey, RowHeight},
         pane::{self, ActiveOverlay, DatabasePane, DbType},
-        query::UNSET_GROUP_KEY,
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
@@ -176,23 +175,29 @@ impl DatabasePane {
         let show_groups = active_view.group_by.is_some() || self.query_result.groups.len() > 1;
         let mut entries = Vec::new();
         for (group_idx, group) in self.query_result.groups.iter().enumerate() {
-            let collapsed = show_groups && active_view.collapsed_groups.contains(&group.key);
+            let group_key = group.key();
+            let collapsed = show_groups
+                && active_view
+                    .collapsed_groups
+                    .iter()
+                    .any(|k| k == group_key);
             if show_groups {
                 if group_idx > 0 {
                     entries.push(TableEntry::GroupSpacer);
                 }
                 entries.push(TableEntry::GroupHeader {
-                    key: &group.key,
+                    key: group_key,
+                    is_unset: group.is_unset(),
                     label: &group.label,
                     color: group.color,
                     count: group.row_indices.len(),
                     collapsed,
                 });
             }
-            let fold = active_folds.get(&group.key).copied();
+            let fold = active_folds.get(group_key).copied();
             if (!collapsed || fold.is_some()) && !group.row_indices.is_empty() {
                 entries.push(TableEntry::Rows {
-                    group_key: &group.key,
+                    group_key,
                     row_indices: &group.row_indices,
                     fold,
                 });
@@ -395,7 +400,13 @@ impl DatabasePane {
                                 (0, 0)
                             } else {
                                 self.query_result.groups.iter()
-                                    .filter(|group| !show_groups || !active_view.collapsed_groups.contains(&group.key))
+                                    .filter(|group| {
+                                        !show_groups
+                                            || !active_view
+                                                .collapsed_groups
+                                                .iter()
+                                                .any(|k| k == group.key())
+                                    })
                                     .flat_map(|group| &group.row_indices)
                                     .fold((0, 0), |(total, selected), &idx| {
                                         (total + 1, selected + usize::from(self.selected_rows.contains(&self.rows[idx].path)))
@@ -1017,13 +1028,13 @@ impl DatabasePane {
                     }
                     TableEntry::GroupHeader {
                         key,
+                        is_unset,
                         label,
                         color,
                         count,
                         collapsed,
                     } => {
                         let toggle_key = key.to_owned();
-                        let is_unset = key == UNSET_GROUP_KEY;
                         let display_label = if is_unset {
                             match active_view.group_by.as_ref() {
                                 Some(ColumnKey::BuiltIn(BuiltInColumn::Folder)) => {

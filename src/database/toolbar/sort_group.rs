@@ -465,7 +465,7 @@ impl DatabasePane {
                                         .query_result
                                         .groups
                                         .iter()
-                                        .map(|g| g.key.clone())
+                                        .map(|g| g.key().to_owned())
                                         .collect();
                                     this.document.active_view_mut().collapsed_groups = keys;
                                     this.emit_document_change(cx);

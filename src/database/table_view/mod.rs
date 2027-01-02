@@ -129,6 +129,7 @@ pub(super) enum TableEntry<'a> {
     GroupSpacer,
     GroupHeader {
         key: &'a str,
+        is_unset: bool,
         label: &'a str,
         color: Option<u8>,
         count: usize,
@@ -165,12 +166,15 @@ impl DatabasePane {
         let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
         let mut out = Vec::new();
         for group in &self.query_result.groups {
-            if show_groups && view.collapsed_groups.contains(&group.key) {
+            if show_groups
+                && view
+                    .collapsed_groups
+                    .iter()
+                    .any(|collapsed| collapsed == group.key())
+            {
                 continue;
             }
-            out.extend(
-                group.row_indices.iter().map(|&idx| (idx, group.key.as_str())),
-            );
+            out.extend(group.row_indices.iter().map(|&idx| (idx, group.key())));
         }
         out
     }
@@ -254,7 +258,11 @@ impl DatabasePane {
                 if group_idx > 0 {
                     y += GROUP_GAP_H;
                 }
-                if view.collapsed_groups.contains(&group.key) {
+                if view
+                    .collapsed_groups
+                    .iter()
+                    .any(|collapsed| collapsed == group.key())
+                {
                     y += group_h;
                     continue;
                 }

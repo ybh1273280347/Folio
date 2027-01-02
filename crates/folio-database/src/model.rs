@@ -7,12 +7,13 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::files::FileKind;
-use folio_properties::{CellValue, PropertySchema, PropertyType, coerce_cell_for_type, format_number, parse_finite_number};
+use folio_properties::{
+    CellValue, PropertySchema, PropertyType, coerce_cell_for_type, format_number,
+    parse_finite_number,
+};
 
 mod source;
-pub use source::{BaseSource, BaseSourceMode};
-pub(crate) use source::PreparedSource;
+pub use source::{BaseSource, BaseSourceMode, PreparedSource};
 
 pub const BASE_FORMAT_VERSION: u32 = 1;
 const DEFAULT_COLUMN_WIDTH: f32 = 150.0;
@@ -27,6 +28,25 @@ fn default_version() -> u32 {
 
 fn default_col_width() -> f32 {
     DEFAULT_COLUMN_WIDTH
+}
+
+/// Host-independent document kind tag projected into database rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DocumentKind {
+    Text,
+    Markdown,
+    Canvas,
+    Base,
+    Pdf,
+    Html,
+    Drawio,
+    Image,
+}
+
+impl DocumentKind {
+    pub fn key(self) -> &'static str {
+        file_kind_key(self)
+    }
 }
 
 /// Built-in metadata columns derived from filesystem, tags, and link indices.
@@ -349,6 +369,18 @@ impl ColumnConfig {
             relative_time: false,
         }
     }
+
+    pub fn default_width_for_type(ty: PropertyType) -> f32 {
+        match ty {
+            PropertyType::Bool => 72.0,
+            PropertyType::Number => 96.0,
+            PropertyType::Date => 124.0,
+            PropertyType::Select => 124.0,
+            PropertyType::MultiSelect => 170.0,
+            PropertyType::Url => 190.0,
+            PropertyType::Text => 160.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -394,6 +426,27 @@ impl BaseView {
             row_height: RowHeight::default(),
             collapsed_groups: Vec::new(),
         }
+    }
+
+    /// Ensure this table view contains column configs for every schema in `properties`.
+    pub fn sync_table_columns(&mut self, properties: &[PropertySchema]) {
+        for schema in properties {
+            let col_key = ColumnKey::Property(schema.key.clone());
+            if !self.columns.iter().any(|c| c.key == col_key) {
+                self.columns.push(ColumnConfig::new(
+                    col_key,
+                    ColumnConfig::default_width_for_type(schema.ty),
+                ));
+            }
+        }
+    }
+
+    /// Returns whether this view references `col` in its columns, filters, sorts, or grouping.
+    pub fn references_column(&self, col: &ColumnKey) -> bool {
+        self.columns.iter().any(|c| c.key == *col)
+            || self.filters.conditions.iter().any(|f| f.column == *col)
+            || self.sorts.iter().any(|s| s.column == *col)
+            || self.group_by.as_ref() == Some(col)
     }
 }
 
@@ -531,13 +584,9 @@ impl BaseDocument {
         }
     }
 
-    /// Infer property schemas and select options from scanned rows within `self.source`,
-    /// preserving any explicitly declared schemas and adding newly discovered columns to views.
-    pub fn sync_discovered_properties(&mut self, rows: &[DocumentRow]) {
-        self.sync_discovered_properties_with_project(rows, &[]);
-    }
-
-    pub fn sync_discovered_properties_with_project(
+    /// Discover and merge property schemas and select options from rows within `self.source`
+    /// without mutating per-view layout configurations.
+    pub fn discover_properties(
         &mut self,
         rows: &[DocumentRow],
         project_schemas: &[PropertySchema],
@@ -589,7 +638,7 @@ impl BaseDocument {
             let mut schema = if let Some(proj) = project_schemas.iter().find(|s| s.key == key) {
                 proj.clone()
             } else {
-                let ty = infer_property_type(&key, &vals);
+                let ty = infer_property_type(key, &vals);
                 PropertySchema::new(key, ty)
             };
             if matches!(schema.ty, PropertyType::Select | PropertyType::MultiSelect) {
@@ -611,25 +660,29 @@ impl BaseDocument {
             }
             self.properties.push(schema);
         }
+    }
 
-        // Ensure every view knows about all schema columns.
+    /// Populate missing property columns on table views from `self.properties`.
+    pub fn sync_table_columns(&mut self) {
+        let properties = &self.properties;
         for view in &mut self.views {
-            for schema in &self.properties {
-                let col_key = ColumnKey::Property(schema.key.clone());
-                if !view.columns.iter().any(|c| c.key == col_key) {
-                    let width = match schema.ty {
-                        PropertyType::Bool => 72.0,
-                        PropertyType::Number => 96.0,
-                        PropertyType::Date => 124.0,
-                        PropertyType::Select => 124.0,
-                        PropertyType::MultiSelect => 170.0,
-                        PropertyType::Url => 190.0,
-                        PropertyType::Text => 160.0,
-                    };
-                    view.columns.push(ColumnConfig::new(col_key, width));
-                }
-            }
+            view.sync_table_columns(properties);
         }
+    }
+
+    /// Infer property schemas and select options from scanned rows within `self.source`,
+    /// preserving any explicitly declared schemas and adding newly discovered columns to table views.
+    pub fn sync_discovered_properties(&mut self, rows: &[DocumentRow]) {
+        self.sync_discovered_properties_with_project(rows, &[]);
+    }
+
+    pub fn sync_discovered_properties_with_project(
+        &mut self,
+        rows: &[DocumentRow],
+        project_schemas: &[PropertySchema],
+    ) {
+        self.discover_properties(rows, project_schemas);
+        self.sync_table_columns();
     }
 
     pub fn apply_project_schema(&mut self, schema: &PropertySchema) -> bool {
@@ -641,11 +694,7 @@ impl BaseDocument {
             return false;
         }
         let col_key = ColumnKey::Property(schema.key.clone());
-        if self
-            .views
-            .iter()
-            .any(|v| v.columns.iter().any(|c| c.key == col_key))
-        {
+        if self.views.iter().any(|v| v.references_column(&col_key)) {
             self.properties.push(schema.clone());
             return true;
         }
@@ -658,7 +707,7 @@ impl BaseDocument {
 pub struct DocumentRow {
     pub path: String,
     pub title: String,
-    pub kind: FileKind,
+    pub kind: DocumentKind,
     pub folder: String,
     pub modified_ms: i64,
     pub tags: Vec<String>,
@@ -725,16 +774,16 @@ fn row_matches_source(row: &DocumentRow, source: &BaseSource) -> bool {
     PreparedSource::new(source).matches(row)
 }
 
-pub fn file_kind_key(kind: FileKind) -> &'static str {
+pub fn file_kind_key(kind: DocumentKind) -> &'static str {
     match kind {
-        FileKind::Markdown => "md",
-        FileKind::Pdf => "pdf",
-        FileKind::Canvas => "canvas",
-        FileKind::Drawio => "drawio",
-        FileKind::Html => "html",
-        FileKind::Image => "image",
-        FileKind::Text => "text",
-        FileKind::Base => "base",
+        DocumentKind::Markdown => "md",
+        DocumentKind::Pdf => "pdf",
+        DocumentKind::Canvas => "canvas",
+        DocumentKind::Drawio => "drawio",
+        DocumentKind::Html => "html",
+        DocumentKind::Image => "image",
+        DocumentKind::Text => "text",
+        DocumentKind::Base => "base",
     }
 }
 
@@ -747,8 +796,8 @@ pub fn file_ext_badge(path: &str) -> Option<String> {
     }
 }
 
-pub fn row_kind_display(kind: FileKind, path: &str) -> String {
-    if kind == FileKind::Text {
+pub fn row_kind_display(kind: DocumentKind, path: &str) -> String {
+    if kind == DocumentKind::Text {
         file_ext_badge(path)
             .map(|ext| ext.to_ascii_uppercase())
             .unwrap_or_else(|| "OTHERS".to_owned())
@@ -781,7 +830,7 @@ pub fn folder_from_rel_path(rel_path: &str) -> String {
 /// Caches uniform per-UTC-day local timezone offsets so sorting/filtering thousands
 /// of timestamps avoids repeated OS timezone queries while preserving exact DST behavior.
 #[derive(Default)]
-pub(crate) struct LocalDateCache {
+pub struct LocalDateCache {
     /// Maps `utc_day` -> `Some(offset_secs)` when the entire UTC day shares one local offset,
     /// or `None` on a DST transition day (falling back to exact `chrono::Local`).
     utc_day_offsets: HashMap<i64, Option<i64>>,
@@ -790,7 +839,7 @@ pub(crate) struct LocalDateCache {
 impl LocalDateCache {
     const UNIX_EPOCH_CE_DAYS: i32 = 719_163;
 
-    pub(crate) fn local_day_index(&mut self, ms: i64) -> Option<i32> {
+    pub fn local_day_index(&mut self, ms: i64) -> Option<i32> {
         use chrono::{DateTime, Datelike, Local, Offset};
         if ms <= 0 {
             return None;
@@ -822,7 +871,7 @@ impl LocalDateCache {
         }
     }
 
-    pub(crate) fn local_naive_date(&mut self, ms: i64) -> Option<chrono::NaiveDate> {
+    pub fn local_naive_date(&mut self, ms: i64) -> Option<chrono::NaiveDate> {
         self.local_day_index(ms)
             .and_then(chrono::NaiveDate::from_num_days_from_ce_opt)
     }
@@ -857,7 +906,10 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
     {
         return PropertyType::Url;
     }
-    if texts.iter().all(|t| folio_properties::yaml::looks_like_iso_date(t.trim())) {
+    if texts
+        .iter()
+        .all(|t| folio_properties::yaml::looks_like_iso_date(t.trim()))
+    {
         return PropertyType::Date;
     }
     if texts.iter().all(|t| parse_finite_number(t).is_some()) {
@@ -878,7 +930,7 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
 mod tests {
     use super::*;
 
-    fn row(path: &str, kind: FileKind) -> DocumentRow {
+    fn row(path: &str, kind: DocumentKind) -> DocumentRow {
         DocumentRow {
             path: path.to_owned(),
             title: title_from_rel_path(path),
@@ -914,9 +966,9 @@ mod tests {
         assert_eq!(doc.source.files, vec!["papers/a.pdf", "drafts/main.tex"]);
 
         let rows = vec![
-            row("papers/a.pdf", FileKind::Pdf),
-            row("papers/b.pdf", FileKind::Pdf),
-            row("drafts/main.tex", FileKind::Text),
+            row("papers/a.pdf", DocumentKind::Pdf),
+            row("papers/b.pdf", DocumentKind::Pdf),
+            row("drafts/main.tex", DocumentKind::Text),
         ];
         assert!(row_matches_source(&rows[0], &doc.source));
         assert!(!row_matches_source(&rows[1], &doc.source));
@@ -934,11 +986,12 @@ mod tests {
 
     #[test]
     fn relocate_paths_updates_manual_files_and_auto_folder() {
-        let mut manual = BaseDocument::default_manual([
-            "papers/sub/a.pdf",
-            "drafts/main.tex",
-        ]);
-        assert!(manual.source.relocate_paths(&[("papers".into(), "archive/2026".into())], true));
+        let mut manual = BaseDocument::default_manual(["papers/sub/a.pdf", "drafts/main.tex"]);
+        assert!(
+            manual
+                .source
+                .relocate_paths(&[("papers".into(), "archive/2026".into())], true)
+        );
         assert_eq!(
             manual.source.files,
             vec!["archive/2026/sub/a.pdf", "drafts/main.tex"]
@@ -951,10 +1004,17 @@ mod tests {
             manual.source.files,
             vec!["archive/2026/sub/a.pdf", "drafts/final.tex"]
         );
-        assert!(!manual.source.relocate_paths(&[("other.md".into(), "x.md".into())], false));
+        assert!(
+            !manual
+                .source
+                .relocate_paths(&[("other.md".into(), "x.md".into())], false)
+        );
 
         let mut auto = BaseDocument::default_for_folder(Some("papers/sub"));
-        assert!(auto.source.relocate_paths(&[("papers".into(), "lit".into())], true));
+        assert!(
+            auto.source
+                .relocate_paths(&[("papers".into(), "lit".into())], true)
+        );
         assert_eq!(auto.source.folder.as_deref(), Some("lit/sub"));
     }
 
@@ -981,20 +1041,53 @@ mod tests {
     #[test]
     fn tracking_rejects_outside_paths_and_removes_files_renamed_to_bases() {
         let mut source = BaseDocument::default_manual([
-            "../a.md", "/a.md", "C:/a.md", "sub/../a.md", "keep.md", "note.md",
-        ]).source;
+            "../a.md",
+            "/a.md",
+            "C:/a.md",
+            "sub/../a.md",
+            "keep.md",
+            "note.md",
+        ])
+        .source;
         assert_eq!(source.files, ["keep.md", "note.md"]);
-        assert!(source.relocate_paths(&[("note.md".into(), "note.base".into())], false));
+        assert!(
+            source
+                .relocate_paths(&[("note.md".into(), "note.base".into())], false)
+        );
         assert_eq!(source.files, ["keep.md"]);
     }
 
     #[test]
     fn missing_files_reports_and_prunes_deleted_entries() {
         let mut doc = BaseDocument::default_manual(["a.md", "gone.pdf", "b.tex"]);
-        let rows = vec![row("a.md", FileKind::Markdown), row("b.tex", FileKind::Text)];
+        let rows = vec![
+            row("a.md", DocumentKind::Markdown),
+            row("b.tex", DocumentKind::Text),
+        ];
         let missing = doc.source.missing_files(&rows);
         assert_eq!(missing, vec!["gone.pdf".to_owned()]);
         assert_eq!(doc.source.remove_files(missing), 1);
         assert_eq!(doc.source.files, vec!["a.md", "b.tex"]);
+    }
+
+    #[test]
+    fn discover_properties_does_not_mutate_view_columns() {
+        let mut doc = BaseDocument::default();
+        let initial_cols = doc.active_view().columns.clone();
+        let mut r = row("a.md", DocumentKind::Markdown);
+        r.properties
+            .insert("status".into(), CellValue::Text("Done".into()));
+
+        doc.discover_properties(&[r], &[]);
+        assert_eq!(doc.properties.len(), 1);
+        assert_eq!(doc.properties[0].key, "status");
+        assert_eq!(doc.active_view().columns, initial_cols);
+
+        doc.sync_table_columns();
+        assert!(doc
+            .active_view()
+            .columns
+            .iter()
+            .any(|c| c.key == ColumnKey::Property("status".into())));
     }
 }

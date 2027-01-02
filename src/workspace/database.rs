@@ -355,7 +355,7 @@ impl Workspace {
                 .or_else(|| {
                     existing_pos.map(|idx| ProjectFile {
                         path: next_rows[idx].path.clone(),
-                        kind: next_rows[idx].kind,
+                        kind: crate::database::file_kind(next_rows[idx].kind),
                     })
                 });
             let Some(file) = file else {
