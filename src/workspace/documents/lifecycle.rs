@@ -124,6 +124,9 @@ impl Workspace {
                 let removed_full = project.root_path().join(path);
                 self.trash.record_deleted(entry);
                 self.tree.forget_recycled_file(path);
+                if files::is_card_markdown_path(path) {
+                    self.mark_cards_dirty(cx);
+                }
                 self.documents.record_local_tree_path(&removed_full);
                 self.mark_graph_dirty(cx);
                 self.mark_database_dirty(cx);
@@ -185,6 +188,9 @@ impl Workspace {
         self.relocate_document_references(&relocated, false, window, cx);
         if self.projects.directory().is_some() {
             self.tree.apply_file_rename(key, &renamed, new_kind);
+            if files::is_card_markdown_path(key) || files::is_card_markdown_path(&renamed) {
+                self.mark_cards_dirty(cx);
+            }
             self.documents.record_local_tree_path(&old);
             self.documents.record_local_tree_path(&full);
             self.mark_graph_dirty(cx);
@@ -242,6 +248,9 @@ impl Workspace {
         // Even a late error must not discard the identities already moved on disk.
         self.relocate_document_references(&relocated, false, window, cx);
         if !relocated.is_empty() {
+            if relocated.iter().any(|(from, to)| files::is_card_markdown_path(from) || files::is_card_markdown_path(to)) {
+                self.mark_cards_dirty(cx);
+            }
             self.mark_graph_dirty(cx);
             if relocated
                 .iter()

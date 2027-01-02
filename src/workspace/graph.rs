@@ -119,7 +119,6 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn mark_graph_dirty(&mut self, cx: &mut Context<Self>) {
-        self.mark_cards_dirty(cx);
         self.graph.global_dirty = true;
         self.graph.local_dirty = true;
         let local_visible = self.right_panel.is_showing(RightPanelView::Graph);
@@ -174,7 +173,6 @@ impl Workspace {
     }
 
     pub(super) fn reset_graph_after_project_switch(&mut self, cx: &mut Context<Self>) {
-        self.reset_cards_after_project_switch(cx);
         self.graph.dismiss();
         self.invalidate_canvas_link_backfill();
         self.graph.global.update(cx, |pane, cx| pane.clear(cx));
@@ -379,11 +377,9 @@ impl Workspace {
             }
         };
         let next_text = append_entry(&disk.text);
-        match files::save_document(&root, source_rel, &next_text, &disk.revision) {
+        match self.save_workspace_document(source_rel, &next_text, &disk.revision, cx) {
             Ok(Ok(saved)) => {
-                self.documents.record_local_write(&root.join(source_rel));
                 self.sync_markdown_links_from_text(source_rel, &saved.text, cx);
-                self.schedule_rag_sync();
                 self.report(
                     crate::i18n::graph::appended_link_notice(&source_name, target_title, true),
                     cx,

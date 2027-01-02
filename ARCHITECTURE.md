@@ -9,6 +9,9 @@ flowchart LR
     Main["main.rs · 应用启动"] --> Workspace["Workspace · 空间、文档与面板协调"]
     Workspace --> Panels["Markdown / PDF / 图片 / Draw.io / HTML"]
     Workspace --> Canvas["canvas · 原生知识画布"]
+    Workspace --> Cards["cards · 卡片模型、便签与灵感集"]
+    Canvas --> Cards
+    Panels --> Cards
     Workspace --> Tools["workspace/tools · 解析当前工作区上下文"]
     Workspace --> Features["build / tags / annotations"]
     Tools --> Features
@@ -59,6 +62,8 @@ flowchart LR
 工作区子模块显式导入依赖。右栏、构建面板、图谱、知识库、标签和回收站的可变状态由各自模块维护。窗口装配通过状态查询和操作入口协调面板显隐、专注模式与空间切换。文件树与工具读取文件或标签快照，修改标签统一经过快照发布与 Markdown 属性同步。
 
 ## 依赖方向
+
+卡片笔记沿用 Markdown 文件与草稿生命周期。[cards](src/cards/mod.rs) 负责卡片正文、话题、计数和便签交互，Markdown 与画布传递宿主定位信息和带源版本的编辑请求。[Workspace](src/workspace/cards.rs) 在项目边界内解析卡片，优先使用打开的草稿。提交时先核对编辑起点的正文版本，再由[文档模块](src/workspace/documents.rs)按同一快照的磁盘版本写入并发布共享草稿。文档、文件树和项目切换负责刷新卡片，图谱的刷新状态不参与此流程。
 
 拆分记录和阶段验收见[三阶段 crate 拆分与交接](docs/history/CRATE_EXTRACTION_PLAN.md)。
 

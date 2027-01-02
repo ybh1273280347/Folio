@@ -5,6 +5,7 @@ mod icons;
 mod input;
 mod link_dialog;
 mod note_card;
+mod sticky_edit;
 mod paint;
 mod preview;
 
@@ -169,12 +170,7 @@ pub enum CanvasEvent {
     RequestNewCard {
         world_pos: (f32, f32),
     },
-    SaveCardNote {
-        rel_path: String,
-        body: String,
-        color: crate::cards::CardColor,
-        topics: Vec<String>,
-    },
+    SaveCardNote(crate::cards::CardEdit),
     RequestDocumentLinkPicker {
         element_id: ElementId,
     },
@@ -195,6 +191,7 @@ pub(super) struct EditingState {
 }
 
 pub(super) struct StickyCardEditSession {
+    revision: String,
     pub(super) element_id: ElementId,
     pub(super) rel_path: String,
     pub(super) color: crate::cards::CardColor,
@@ -1200,163 +1197,6 @@ impl CanvasPane {
                 }
                 self.emit_change(cx);
             }
-        }
-        self.focus_handle.focus(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn begin_sticky_card_edit(
-        &mut self,
-        element_id: ElementId,
-        rel_path: String,
-        initial_card: Option<crate::cards::CardDocument>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dismiss_excerpt_preview(cx);
-        let card_doc = initial_card.or_else(|| self.resolve_card_doc(&rel_path, cx));
-        let color = card_doc
-            .as_ref()
-            .map_or(crate::cards::CardColor::Wheat, |c| c.color);
-        let timestamp = card_doc.as_ref().map_or(0, |c| c.sort_timestamp);
-        let topics = card_doc
-            .as_ref()
-            .map(|c| c.topics.clone())
-            .unwrap_or_default();
-        let initial_body = card_doc.map(|c| c.body).unwrap_or_default();
-        let palette = active_palette();
-        let style = crate::cards::sticky::StickyCardStyle::resolve(
-            color,
-            palette,
-            self.card_use_handwritten,
-            &self.markdown_font,
-            crate::cards::sticky::StickySurfaceMode::CanvasNode,
-        );
-        let editor = crate::cards::sticky::new_tweet_card_editor(
-            &self.math,
-            &style,
-            palette,
-            window,
-            cx,
-        );
-        editor.update(cx, |ed, cx| {
-            let _ = ed.set_source(&initial_body, cx);
-        });
-        let sub = cx.subscribe_in(
-            &editor,
-            window,
-            |pane, _, ev: &markdown_editor::BlockEditorEvent, window, cx| match ev {
-                markdown_editor::BlockEditorEvent::SubmitRequested => {
-                    pane.commit_sticky_card_edit(true, window, cx);
-                }
-                markdown_editor::BlockEditorEvent::Changed { .. } => cx.notify(),
-                _ => {}
-            },
-        );
-        let topic_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::i18n::cards::TOPIC_INPUT_PLACEHOLDER.get())
-        });
-        let topic_sub = cx.subscribe_in(&topic_input, window, |pane, input, ev: &InputEvent, window, cx| {
-            let commit_input = |pane: &mut Self, input: &Entity<InputState>, val: &str, window: &mut Window, cx: &mut Context<Self>| {
-                let added = pane
-                    .sticky_card_editor
-                    .as_mut()
-                    .is_some_and(|session| crate::cards::push_topics_from_input(&mut session.topics, val));
-                if added {
-                    input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                    let keep_focus = input.clone();
-                    window.defer(cx, move |window, cx| {
-                        keep_focus.update(cx, |s, cx| s.focus(window, cx));
-                    });
-                }
-                cx.notify();
-            };
-            match ev {
-                InputEvent::Change => {
-                    let val = input.read(cx).value();
-                    let has_sep = val.contains([',', '，', ';', '；'])
-                        || (val.ends_with(' ') && !val.trim().is_empty());
-                    if has_sep {
-                        commit_input(pane, input, &val, window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-                InputEvent::PressEnter { .. } => {
-                    let val = input.read(cx).value();
-                    if !val.trim().is_empty() {
-                        commit_input(pane, input, &val, window, cx);
-                    }
-                }
-                _ => {}
-            }
-        });
-        self.sticky_card_editor = Some(StickyCardEditSession {
-            element_id,
-            rel_path,
-            color,
-            timestamp,
-            topics,
-            editor: editor.clone(),
-            topic_input,
-            _sub: sub,
-            _topic_sub: topic_sub,
-        });
-        window.defer(cx, move |window, cx| {
-            editor.update(cx, |ed, cx| ed.focus(window, cx));
-        });
-        cx.notify();
-    }
-
-    pub(super) fn set_sticky_card_edit_color(
-        &mut self,
-        color: crate::cards::CardColor,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(session) = self.sticky_card_editor.as_mut() else {
-            return;
-        };
-        session.color = color;
-        let palette = active_palette();
-        let style = crate::cards::sticky::StickyCardStyle::resolve(
-            color,
-            palette,
-            self.card_use_handwritten,
-            &self.markdown_font,
-            crate::cards::sticky::StickySurfaceMode::CanvasNode,
-        );
-        crate::cards::sticky::sync_tweet_card_editor_style(&session.editor, &style, palette, cx);
-        cx.notify();
-    }
-
-    pub(super) fn remove_sticky_card_edit_topic(&mut self, topic: &str, cx: &mut Context<Self>) {
-        let Some(session) = self.sticky_card_editor.as_mut() else {
-            return;
-        };
-        session.topics.retain(|t| !t.eq_ignore_ascii_case(topic));
-        cx.notify();
-    }
-
-    pub(super) fn commit_sticky_card_edit(
-        &mut self,
-        save: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut session) = self.sticky_card_editor.take() else {
-            return;
-        };
-        if save {
-            let pending = session.topic_input.read(cx).value();
-            crate::cards::push_topics_from_input(&mut session.topics, &pending);
-            let body = session.editor.read(cx).model().source();
-            cx.emit(CanvasEvent::SaveCardNote {
-                rel_path: session.rel_path,
-                body,
-                color: session.color,
-                topics: session.topics,
-            });
         }
         self.focus_handle.focus(window, cx);
         cx.notify();

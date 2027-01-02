@@ -3,16 +3,15 @@
 use super::Workspace;
 use crate::cards::{
     CARD_CHAR_LIMIT, CardColor, CardContentResolver, CardDocument, CardWallEvent, CardWallPane,
-    build_new_card_source, current_iso_timestamp, extract_inline_hashtags, generate_card_filename,
+    build_new_card_source, current_iso_timestamp, generate_card_stem,
     measure_card_length, parse_card_document, update_card_source,
 };
 use crate::files::{self, FileKind, ProjectFile};
 use crate::math::MathRenderer;
 use crate::model::AppSettings;
-use crate::storage;
 use gpui_kit::*;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -113,18 +112,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn mark_cards_dirty(&mut self, cx: &mut Context<Self>) {
-        self.cards.dirty = true;
-        self.cards.disk_cache.borrow_mut().clear();
-        if self.cards.open {
-            self.refresh_cards_data(cx);
-        } else {
-            self.documents.notify_card_consumers(cx);
-        }
-    }
-
-    pub(super) fn reset_cards_after_project_switch(&mut self, cx: &mut Context<Self>) {
-        self.cards.dirty = true;
-        self.cards.disk_cache.borrow_mut().clear();
+        self.cards.mark_dirty_only();
         if self.cards.open {
             self.refresh_cards_data(cx);
         } else {
@@ -156,20 +144,14 @@ impl Workspace {
         let project = self.projects.directory()?;
         let root = project.root_path();
 
-        let open_match = self.documents.open_buffer(&normalized).or_else(|| {
-            #[cfg(windows)]
-            {
-                self.documents
-                    .open_buffers()
-                    .find(|(path, _)| path.eq_ignore_ascii_case(&normalized))
-                    .map(|(_, buf)| buf)
+        #[cfg(windows)]
+        let normalized = self.documents.open_buffers()
+            .find(|(path, _)| path.eq_ignore_ascii_case(&normalized))
+            .map_or(normalized, |(path, _)| path.to_owned());
+        if let Some(buffer) = self.documents.open_buffer(&normalized) {
+            if buffer.is_deleted() {
+                return None;
             }
-            #[cfg(not(windows))]
-            {
-                None
-            }
-        });
-        if let Some(buffer) = open_match {
             let abs_path = root.join(&normalized);
             let mtime = fs::metadata(&abs_path)
                 .ok()
@@ -197,14 +179,14 @@ impl Workspace {
         if let Some(cached) = self.cards.disk_cache.borrow().get(&cache_key) {
             return cached.clone();
         }
-        let abs_path = root.join(&normalized);
-        let parsed = fs::read_to_string(&abs_path).ok().map(|raw| {
+        let abs_path = files::project_path(&root, &normalized).ok()?;
+        let parsed = files::read_document_at(&abs_path).ok().map(|disk| {
             let mtime = fs::metadata(&abs_path)
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs() as i64);
-            parse_card_document(normalized, raw, mtime, false)
+            parse_card_document(normalized, disk.text, mtime, false)
         });
         self.cards
             .disk_cache
@@ -214,45 +196,16 @@ impl Workspace {
     }
 
     pub(super) fn refresh_cards_data(&mut self, cx: &mut Context<Self>) {
-        self.cards.disk_cache.borrow_mut().clear();
         self.documents.notify_card_consumers(cx);
-        let Some(project) = self.projects.directory() else {
-            self.cards
-                .pane
-                .update(cx, |pane, cx| pane.set_cards(Vec::new(), false, cx));
-            self.cards.dirty = false;
-            return;
-        };
-        let root = project.root_path();
-        let mut cards: Vec<CardDocument> = Vec::new();
-        for file in self.tree.files() {
-            if !files::is_card_markdown_path(&file.path) {
-                continue;
-            }
-            let abs_path = root.join(&file.path);
-            let mtime = fs::metadata(&abs_path)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
-
-            let (raw, dirty) = if let Some(buffer) = self.documents.open_buffer(&file.path)
-                && !buffer.is_deleted()
-            {
-                (buffer.text().to_owned(), buffer.is_dirty())
-            } else {
-                match fs::read_to_string(&abs_path) {
-                    Ok(content) => (content, false),
-                    Err(_) => continue,
-                }
-            };
-
-            cards.push(parse_card_document(file.path.clone(), raw, mtime, dirty));
-        }
+        let has_workspace = self.projects.directory().is_some();
+        let cards = self.tree.files().iter()
+            .filter(|file| files::is_card_markdown_path(&file.path))
+            .filter_map(|file| self.resolve_card_document(&file.path))
+            .collect();
 
         self.cards
             .pane
-            .update(cx, |pane, cx| pane.set_cards(cards, true, cx));
+            .update(cx, |pane, cx| pane.set_cards(cards, has_workspace, cx));
         self.cards.dirty = false;
     }
 
@@ -268,37 +221,25 @@ impl Workspace {
                 color,
                 topics,
             } => {
-                if let Err(error) = self.create_card_note(body, *color, topics, cx).map(|_| ()) {
-                    self.report(error, cx);
+                match self.create_card_note(body, *color, topics, cx) {
+                    Ok(_) => self.cards.pane.update(cx, |pane, cx| pane.cancel_composer(window, cx)),
+                    Err(error) => self.report(error, cx),
                 }
             }
-            CardWallEvent::SaveCard {
-                rel_path,
-                body,
-                color,
-                topics,
-            } => {
-                if let Err(error) = self.update_card_note(
-                    rel_path,
-                    Some(body),
-                    Some(*color),
-                    Some(topics),
-                    window,
-                    cx,
-                ) {
-                    self.report(error, cx);
+            CardWallEvent::SaveCard(edit) => {
+                match self.save_card_edit(edit, window, cx) {
+                    Ok(()) => self.cards.pane.update(cx, |pane, cx| pane.cancel_editing(window, cx)),
+                    Err(error) => self.report(error, cx),
                 }
             }
-            CardWallEvent::UpdateTopics { rel_path, topics } => {
-                if let Err(error) =
-                    self.update_card_note(rel_path, None, None, Some(topics), window, cx)
-                {
+            CardWallEvent::UpdateTopics { rel_path, revision, topics } => {
+                if let Err(error) = self.update_card_note(rel_path, Some(revision), None, None, Some(topics), window, cx) {
                     self.report(error, cx);
                 }
             }
             CardWallEvent::ChangeColor { rel_path, color } => {
                 if let Err(error) =
-                    self.update_card_note(rel_path, None, Some(*color), None, window, cx)
+                    self.update_card_note(rel_path, None, None, Some(*color), None, window, cx)
                 {
                     self.report(error, cx);
                 }
@@ -320,7 +261,6 @@ impl Workspace {
             }
             CardWallEvent::DeleteCard { rel_path } => {
                 self.delete_file(rel_path, window, cx);
-                self.mark_cards_dirty(cx);
             }
             CardWallEvent::OpenLink {
                 source_rel_path,
@@ -344,7 +284,7 @@ impl Workspace {
         color: CardColor,
         topics: &[String],
         cx: &mut Context<Self>,
-    ) -> io::Result<String> {
+    ) -> io::Result<CardDocument> {
         let project = self
             .projects
             .directory()
@@ -354,11 +294,10 @@ impl Workspace {
         let dir_rel = dir_rel.trim_matches('/');
         let dir_rel = if dir_rel.is_empty() { "Cards" } else { dir_rel };
 
-        let base_name = generate_card_filename();
-        let stem = base_name.strip_suffix(".card.md").unwrap_or("card");
+        let stem = generate_card_stem();
         let created_iso = current_iso_timestamp();
         let content = build_new_card_source(body, color, topics, &created_iso);
-        let created = files::create_card_in(&root, Some(dir_rel), stem, &content)?;
+        let created = files::create_card_in(&root, Some(dir_rel), &stem, &content)?;
         let created_rel = created.path.clone();
         let full = files::project_path(&root, &created_rel)?;
 
@@ -370,25 +309,19 @@ impl Workspace {
         self.mark_database_file_dirty(&created_rel, cx);
         self.mark_graph_dirty(cx);
         self.schedule_rag_sync();
-        self.refresh_cards_data(cx);
+        self.mark_cards_dirty(cx);
         cx.notify();
-        Ok(created_rel)
+        Ok(parse_card_document(created_rel, content, 0, false))
     }
 
-    pub(in crate::workspace) fn save_card_note_from_embed(
+    pub(super) fn save_card_edit(
         &mut self,
-        rel_path: &str,
-        body: &str,
-        color: CardColor,
-        topics: &[String],
+        edit: &crate::cards::CardEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if let Err(error) =
-            self.update_card_note(rel_path, Some(body), Some(color), Some(topics), window, cx)
-        {
-            self.report(error, cx);
-        }
+    ) -> io::Result<()> {
+        self.update_card_note(&edit.rel_path, Some(&edit.revision), Some(&edit.body),
+            Some(edit.color), Some(&edit.topics), window, cx)
     }
 
     pub(in crate::workspace) fn create_and_embed_card_in_markdown(
@@ -399,10 +332,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.create_card_note(initial_text, CardColor::Wheat, &[], cx) {
-            Ok(rel_path) => {
-                let card = self
-                    .resolve_card_document(&rel_path)
-                    .unwrap_or_else(|| parse_card_document(rel_path, initial_text.to_owned(), 0, false));
+            Ok(card) => {
                 pane.update(cx, |pane, cx| {
                     pane.insert_and_edit_card_embed(card, window, cx);
                 });
@@ -418,18 +348,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() else {
+            return;
+        };
         match self.create_card_note("", CardColor::Wheat, &[], cx) {
-            Ok(rel_path) => {
-                let card = self
-                    .resolve_card_document(&rel_path)
-                    .unwrap_or_else(|| parse_card_document(rel_path, String::new(), 0, false));
-                if let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() {
-                    pane.update(cx, |pane, cx| {
-                        if let Err(error) = pane.add_card_node(card, world_pos, true, window, cx) {
-                            cx.emit(crate::canvas::CanvasEvent::Notice(error));
-                        }
-                    });
-                }
+            Ok(card) => {
+                pane.update(cx, |pane, cx| {
+                    if let Err(error) = pane.add_card_node(card, world_pos, true, window, cx) {
+                        cx.emit(crate::canvas::CanvasEvent::Notice(error));
+                    }
+                });
             }
             Err(error) => self.report(error, cx),
         }
@@ -438,119 +366,28 @@ impl Workspace {
     fn update_card_note(
         &mut self,
         rel_path: &str,
-        new_body: Option<&str>,
-        new_color: Option<CardColor>,
-        explicit_topics: Option<&[String]>,
+        expected: Option<&str>,
+        body: Option<&str>,
+        color: Option<CardColor>,
+        topics: Option<&[String]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let project = self
-            .projects
-            .directory()
-            .ok_or_else(|| io::Error::other(crate::i18n::cards::err_no_workspace_for_cards()))?;
-        let root = project.root_path();
-        let project_id = project.id.clone();
-
-        let is_open = self
-            .documents
-            .open_buffer(rel_path)
-            .is_some_and(|buffer| !buffer.is_deleted());
-
-        let existing_raw = if let Some(buffer) = self
-            .documents
-            .open_buffer(rel_path)
-            .filter(|b| !b.is_deleted())
-        {
-            buffer.text().to_owned()
-        } else {
-            files::read_document(&root, rel_path)?.text
-        };
-
-        let updated_topics: Option<Vec<String>> = match (explicit_topics, new_body) {
-            (Some(topics), Some(body)) => {
-                let mut merged = Vec::new();
-                let mut seen = BTreeSet::new();
-                for topic in topics.iter().cloned().chain(extract_inline_hashtags(body)) {
-                    let cleaned = topic.trim().trim_start_matches('#').trim().to_owned();
-                    if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
-                        merged.push(cleaned);
-                    }
-                }
-                Some(merged)
-            }
-            (Some(topics), None) => {
-                let mut merged = Vec::new();
-                let mut seen = BTreeSet::new();
-                for topic in topics {
-                    let cleaned = topic.trim().trim_start_matches('#').trim().to_owned();
-                    if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
-                        merged.push(cleaned);
-                    }
-                }
-                Some(merged)
-            }
-            (None, Some(body)) => {
-                let parsed =
-                    parse_card_document(rel_path.to_owned(), existing_raw.clone(), 0, false);
-                let mut merged = Vec::new();
-                let mut seen = BTreeSet::new();
-                let old_inline: BTreeSet<String> = extract_inline_hashtags(&parsed.body)
-                    .into_iter()
-                    .map(|t| t.to_ascii_lowercase())
-                    .collect();
-                for topic in parsed.topics {
-                    let lower = topic.to_ascii_lowercase();
-                    if !old_inline.contains(&lower) && seen.insert(lower) {
-                        merged.push(topic);
-                    }
-                }
-                for topic in extract_inline_hashtags(body) {
-                    if seen.insert(topic.to_ascii_lowercase()) {
-                        merged.push(topic);
-                    }
-                }
-                Some(merged)
-            }
-            (None, None) => None,
-        };
-
-        let updated_source = update_card_source(
-            &existing_raw,
-            new_body,
-            new_color,
-            updated_topics.as_deref(),
-        );
-
-        if is_open {
-            self.replace_open_document_and_save(rel_path, updated_source, window, cx)?;
-        } else {
-            let full = files::project_path(&root, rel_path)?;
-            let disk = files::read_document(&root, rel_path)?;
-            let database = storage::history_path(Some(project_id.as_str()))?;
-            let write = files::write_document(
-                &full,
-                &updated_source,
-                &disk.revision,
-                Some(files::HistoryWrite {
-                    database: &database,
-                    key: rel_path,
-                    source: folio_history::Source::Save,
-                }),
-            )?;
-            if let Some(warning) = write.warning {
-                self.report(warning, cx);
-            }
-            if write.outcome.is_err() {
-                return Err(io::Error::other("文件已在外部修改，请重试。"));
-            }
-            self.documents.record_local_write(&full);
-            self.sync_markdown_links_from_text(rel_path, &updated_source, cx);
-            self.mark_database_file_dirty(rel_path, cx);
-            self.mark_graph_dirty(cx);
-            self.schedule_rag_sync();
+        let root = self.projects.directory()
+            .ok_or_else(|| io::Error::other(crate::i18n::cards::err_no_workspace_for_cards()))?
+            .root_path();
+        let conflict = || io::Error::other(crate::i18n::cards::EDIT_CONFLICT.get());
+        let path = files::project_path(&root, rel_path)?;
+        let snapshot = self.try_markdown_snapshot(&path)?.ok_or_else(conflict)?;
+        if expected.is_some_and(|revision| files::sha256_hex(snapshot.text.as_bytes()) != revision) {
+            return Err(conflict());
         }
-
-        self.refresh_cards_data(cx);
+        let source = update_card_source(&snapshot.text, body, color, topics);
+        if !self.save_markdown_snapshot(&path, snapshot.target, &source, None, window, cx)? {
+            return Err(conflict());
+        }
+        self.sync_tags_from_markdown_text(rel_path, &source, cx);
+        self.mark_database_file_dirty(rel_path, cx);
         cx.notify();
         Ok(())
     }
@@ -570,7 +407,6 @@ impl Workspace {
         };
         let unique_name = self.unique_sibling_name(rel_path, &new_name);
         self.rename_document(rel_path, &unique_name, window, cx)?;
-        self.refresh_cards_data(cx);
         Ok(())
     }
 
@@ -605,7 +441,6 @@ impl Workspace {
         }
         let unique_name = self.unique_sibling_name(rel_path, &new_name);
         self.rename_document(rel_path, &unique_name, window, cx)?;
-        self.refresh_cards_data(cx);
         Ok(())
     }
 

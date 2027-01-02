@@ -28,6 +28,12 @@ pub const EMPTY_HINT: BiText = BiText::new(
 );
 pub const EMPTY_FILTER_TITLE: BiText = BiText::new("没有匹配的卡片", "No matching cards");
 
+pub const EDIT_CONFLICT: BiText = BiText::new(
+    "卡片已被修改，请先复制当前编辑内容，再重新打开卡片核对。",
+    "This card has changed. Copy your edits before reopening the card to compare.",
+);
+pub const READ_FAILED: BiText = BiText::new("无法读取卡片源文件", "Cannot read the card source");
+
 pub const ACTION_EDIT: BiText = BiText::new("原地编辑", "Edit in place");
 pub const ACTION_EDIT_TOPICS: BiText = BiText::new("编辑话题", "Edit topics");
 pub const TOPIC_INPUT_PLACEHOLDER: BiText = BiText::new("+ 话题…", "+ Topic…");

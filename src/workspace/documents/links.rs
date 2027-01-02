@@ -351,6 +351,9 @@ impl Workspace {
             match files::save_document(&root, &current_path, &next_text, &revision) {
                 Ok(Ok(saved)) => {
                     self.sync_markdown_links_from_text(&current_path, &saved.text, cx);
+                    if files::is_card_markdown_path(&current_path) {
+                        self.mark_cards_dirty(cx);
+                    }
                     updated_files += 1;
                     updated_links += count;
                 }

@@ -148,7 +148,7 @@ fn overwrite_base_at(
 /// A prepared Markdown edit uses the current draft and the revision it was based on.
 pub(super) struct MarkdownSnapshot {
     pub(super) text: String,
-    target: MarkdownWriteTarget,
+    pub(super) target: MarkdownWriteTarget,
 }
 
 pub(super) struct MarkdownWriteTarget {
@@ -203,7 +203,7 @@ struct OpenDocument {
     _bracket_highlight: [Subscription; 2],
 }
 
-pub(super) enum SaveMode<'a> {
+enum SaveMode<'a> {
     Auto,
     Explicit,
     Overwrite,
@@ -1156,22 +1156,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn replace_open_document_and_save(
-        &mut self,
-        path: &str,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> io::Result<()> {
-        if let Some(doc) = self.documents.open.get_mut(path) {
-            doc.buffer.set_text(text.into());
-        }
-        self.save_with_mode(path, SaveMode::Explicit, cx)?;
-        self.documents.source_changed(path);
-        self.sync_markdown_panes(path, window, cx);
-        Ok(())
-    }
-
     pub(super) fn read_workspace_document(&self, path: &str) -> io::Result<files::DiskDocument> {
         if let Some(root) = self.projects.directory().map(Project::root_path) {
             files::read_document(&root, path)
@@ -1202,6 +1186,9 @@ impl Workspace {
         let result = write.outcome;
         if result.is_ok() {
             self.documents.record_local_write(&full);
+            if files::is_card_markdown_path(path) && self.documents.open_buffer(path).is_none() {
+                self.mark_cards_dirty(cx);
+            }
             self.schedule_rag_sync();
         }
         Ok(result)
@@ -1227,16 +1214,22 @@ impl Workspace {
         &self,
         path: &Path,
     ) -> Result<MarkdownSnapshot, Failure> {
+        self.try_markdown_snapshot(path)?.ok_or_else(|| {
+            Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
+        })
+    }
+
+    pub(super) fn try_markdown_snapshot(&self, path: &Path) -> io::Result<Option<MarkdownSnapshot>> {
         let (text, open_key, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-            let revision = buffer.replacement_revision(None).ok_or_else(|| {
-                Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
-            })?;
+            let Some(revision) = buffer.replacement_revision(None) else {
+                return Ok(None);
+            };
             (buffer.text().to_owned(), Some(key.to_owned()), revision.to_owned())
         } else {
             let disk = files::read_document_at(path)?;
             (disk.text, None, disk.revision)
         };
-        Ok(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } })
+        Ok(Some(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } }))
     }
 
     /// Recheck an edit prepared off-thread against the draft that is now open.
@@ -1285,6 +1278,9 @@ impl Workspace {
                 return Ok(false);
             }
             self.documents.source_changed(key);
+            if files::is_card_markdown_path(key) {
+                self.mark_cards_dirty(cx);
+            }
         } else if !saved {
             return Ok(false);
         }
@@ -1756,6 +1752,9 @@ impl Workspace {
                 }
                 self.documents.source_changed(path);
                 self.sync_markdown_panes(path, window, cx);
+                if files::is_card_markdown_path(path) {
+                    self.mark_cards_dirty(cx);
+                }
                 cx.notify();
             }
             Err(error) => self.report(error, cx),
@@ -1825,6 +1824,8 @@ impl Workspace {
                 self.mark_graph_dirty(cx);
             }
         }
+        let mut card_changed = (refresh_tree && changed.is_empty())
+            || changed_link_sources.iter().any(|key| files::is_card_markdown_path(key));
         let mut refresh_markdown_backlinks = false;
         let mut indexed_open_documents = BTreeMap::new();
         for key in changed_link_sources {
@@ -1867,14 +1868,10 @@ impl Workspace {
         if refresh_markdown_backlinks {
             self.refresh_active_markdown_backlinks(cx);
         }
-        let mut card_changed = refresh_tree && changed.is_empty();
         if refresh_tree {
             self.reconcile_rag_on_tree_change(&previous);
             self.schedule_rag_sync();
             self.mark_database_dirty(cx);
-            card_changed |= changed
-                .iter()
-                .any(|path| files::is_card_markdown_path(&path.to_string_lossy()));
         } else if !changed.is_empty() {
             self.schedule_rag_sync();
             for path in &changed {
@@ -1885,9 +1882,6 @@ impl Workspace {
                 } else {
                     path.to_string_lossy().into_owned()
                 };
-                if files::is_card_markdown_path(&key) {
-                    card_changed = true;
-                }
                 self.mark_database_file_dirty(&key, cx);
             }
         }

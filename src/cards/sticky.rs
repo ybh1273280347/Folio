@@ -16,12 +16,33 @@ use gpui_kit::{
     base::text::{MarkdownExtensions, TextView, TextViewStyle},
     component::{
         Icon,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
     },
     prelude::FluentBuilder,
     *,
 };
 use markdown_editor::{BlockEditor, BlockEditorState, BlockEditorStyle, InputRule, SubmitPolicy};
+
+pub fn commit_topic_input(
+    input: &Entity<InputState>,
+    event: &InputEvent,
+    topics: &mut Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let value = input.read(cx).value();
+    let submit = match event {
+        InputEvent::Change => value.contains([',', '，', ';', '；']) || value.ends_with(' '),
+        InputEvent::PressEnter { .. } => true,
+        _ => false,
+    };
+    if !submit || value.trim().is_empty() {
+        return false;
+    }
+    let changed = super::push_topics_from_input(topics, &value);
+    input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+    changed
+}
 
 /// Rendering context hint for subtle spacing adjustments while keeping one visual identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

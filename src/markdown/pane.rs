@@ -37,6 +37,7 @@ use std::{cell::RefCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::
 
 mod annotation_ui;
 mod block_handle;
+mod card_embed;
 mod embeds;
 mod emoji;
 pub(crate) mod link_popover;
@@ -97,12 +98,7 @@ pub enum MarkdownEvent {
         markdown: SharedString,
     },
     RunCodeBlock(SharedString),
-    SaveCardNote {
-        rel_path: String,
-        body: String,
-        color: crate::cards::CardColor,
-        topics: Vec<String>,
-    },
+    SaveCardNote(crate::cards::CardEdit),
     CreateCardEmbed {
         initial_text: String,
     },
@@ -420,6 +416,7 @@ struct TweetCreateSession {
 }
 
 struct CardEmbedEditSession {
+    revision: String,
     block_id: BlockId,
     rel_path: String,
     color: crate::cards::CardColor,
@@ -946,13 +943,12 @@ impl MarkdownPane {
                     let link_pane = card_pane.clone();
                     let on_start_edit: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>> =
                         match (interactive, resolved_rel, card_doc.clone()) {
-                            (true, Some(rel), Some(doc)) => {
+                            (true, Some(_), Some(doc)) => {
                                 let edit_pane = card_pane.clone();
                                 Some(Box::new(move |window: &mut Window, cx: &mut App| {
-                                    let rel = rel.clone();
                                     let doc = doc.clone();
                                     let _ = edit_pane.update(cx, |pane, cx| {
-                                        pane.begin_card_embed_edit(block_id, rel, doc, window, cx);
+                                        pane.begin_card_embed_edit(block_id, doc, window, cx);
                                     });
                                 }))
                             }
@@ -1933,256 +1929,6 @@ impl MarkdownPane {
         self.project_root = root;
         self.project_files = files;
         self
-    }
-
-    pub fn with_card_resolver(self, resolver: crate::cards::CardContentResolver) -> Self {
-        *self.card_resolver.write().expect("card resolver lock") = Some(resolver);
-        self
-    }
-
-    pub(super) fn resolve_card_doc(
-        &self,
-        rel_path: &str,
-        cx: &App,
-    ) -> Option<crate::cards::CardDocument> {
-        let resolver = self
-            .card_resolver
-            .read()
-            .expect("card resolver lock")
-            .clone()?;
-        resolver(rel_path, cx)
-    }
-
-    /// Refresh embedded `.card.md` sticky note blocks when any card note changes.
-    pub fn notify_card_embeds_changed(&mut self, cx: &mut Context<Self>) {
-        self.wiki_menu_cache.get_mut().take();
-        self.visual_editor.update(cx, |editor, cx| {
-            editor.clear_projection_cache();
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    pub(super) fn begin_card_embed_edit(
-        &mut self,
-        block_id: BlockId,
-        rel_path: String,
-        doc: crate::cards::CardDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.reading || self.source {
-            return;
-        }
-        let palette = crate::theme::palette();
-        let style = crate::cards::sticky::StickyCardStyle::resolve(
-            doc.color,
-            palette,
-            self.settings.card_use_handwritten_font,
-            &self.settings.markdown_font,
-            crate::cards::sticky::StickySurfaceMode::MarkdownEmbed,
-        );
-        let editor = crate::cards::sticky::new_tweet_card_editor(
-            &self.math,
-            &style,
-            palette,
-            window,
-            cx,
-        );
-        editor.update(cx, |ed, cx| {
-            let _ = ed.set_source(&doc.body, cx);
-        });
-        let sub = cx.subscribe_in(&editor, window, |pane, _, ev: &BlockEditorEvent, window, cx| {
-            match ev {
-                BlockEditorEvent::SubmitRequested => pane.commit_card_embed_edit(true, window, cx),
-                BlockEditorEvent::Changed { .. } => cx.notify(),
-                _ => {}
-            }
-        });
-        let topic_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::i18n::cards::TOPIC_INPUT_PLACEHOLDER.get())
-        });
-        let topic_sub = cx.subscribe_in(&topic_input, window, |pane, input, ev: &InputEvent, window, cx| {
-            let commit_input = |pane: &mut Self, input: &Entity<InputState>, val: &str, window: &mut Window, cx: &mut Context<Self>| {
-                let added = pane
-                    .editing_card_embed
-                    .as_mut()
-                    .is_some_and(|session| crate::cards::push_topics_from_input(&mut session.topics, val));
-                if added {
-                    input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                    pane.visual_editor.update(cx, |ed, cx| {
-                        ed.clear_projection_cache();
-                        cx.notify();
-                    });
-                    let keep_focus = input.clone();
-                    window.defer(cx, move |window, cx| {
-                        keep_focus.update(cx, |s, cx| s.focus(window, cx));
-                    });
-                }
-                cx.notify();
-            };
-            match ev {
-                InputEvent::Change => {
-                    let val = input.read(cx).value();
-                    let has_sep = val.contains([',', '，', ';', '；'])
-                        || (val.ends_with(' ') && !val.trim().is_empty());
-                    if has_sep {
-                        commit_input(pane, input, &val, window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-                InputEvent::PressEnter { .. } => {
-                    let val = input.read(cx).value();
-                    if !val.trim().is_empty() {
-                        commit_input(pane, input, &val, window, cx);
-                    }
-                }
-                _ => {}
-            }
-        });
-        self.editing_card_embed = Some(CardEmbedEditSession {
-            block_id,
-            rel_path,
-            color: doc.color,
-            timestamp: doc.sort_timestamp,
-            topics: doc.topics,
-            editor: editor.clone(),
-            topic_input,
-            _sub: sub,
-            _topic_sub: topic_sub,
-        });
-        self.visual_editor.update(cx, |ed, cx| {
-            let _ = ed.set_selection(BlockSelection::caret(BlockPosition::new(block_id, 0)), cx);
-            ed.clear_projection_cache();
-            cx.notify();
-        });
-        window.defer(cx, move |window, cx| {
-            editor.update(cx, |ed, cx| ed.focus(window, cx));
-        });
-        cx.notify();
-    }
-
-    fn set_card_embed_edit_color(
-        &mut self,
-        color: crate::cards::CardColor,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(session) = self.editing_card_embed.as_mut() else {
-            return;
-        };
-        session.color = color;
-        let palette = crate::theme::palette();
-        let style = crate::cards::sticky::StickyCardStyle::resolve(
-            color,
-            palette,
-            self.settings.card_use_handwritten_font,
-            &self.settings.markdown_font,
-            crate::cards::sticky::StickySurfaceMode::MarkdownEmbed,
-        );
-        crate::cards::sticky::sync_tweet_card_editor_style(&session.editor, &style, palette, cx);
-        self.visual_editor.update(cx, |ed, cx| {
-            ed.clear_projection_cache();
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    fn remove_card_embed_edit_topic(&mut self, topic: &str, cx: &mut Context<Self>) {
-        let Some(session) = self.editing_card_embed.as_mut() else {
-            return;
-        };
-        session.topics.retain(|t| !t.eq_ignore_ascii_case(topic));
-        self.visual_editor.update(cx, |ed, cx| {
-            ed.clear_projection_cache();
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    fn commit_card_embed_edit(
-        &mut self,
-        save: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut session) = self.editing_card_embed.take() else {
-            return;
-        };
-        if save {
-            let pending = session.topic_input.read(cx).value();
-            crate::cards::push_topics_from_input(&mut session.topics, &pending);
-            let body = session.editor.read(cx).model().source();
-            cx.emit(MarkdownEvent::SaveCardNote {
-                rel_path: session.rel_path,
-                body,
-                color: session.color,
-                topics: session.topics,
-            });
-        }
-        self.visual_editor.update(cx, |ed, cx| {
-            ed.clear_projection_cache();
-            ed.focus(window, cx);
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    /// Insert a freshly created `.card.md` embed at the caret and immediately enter in-place editing.
-    ///
-    /// Receives the pre-resolved `CardDocument` from `Workspace` so we never re-entrantly
-    /// read `Workspace` while it is already being updated.
-    pub fn insert_and_edit_card_embed(
-        &mut self,
-        card: crate::cards::CardDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.source || self.reading {
-            return;
-        }
-        self.card_embed_only = false;
-        let current_rel = self.current_rel_path().unwrap_or_default();
-        let url = crate::markdown::links::format_relative_link_url(&current_rel, &card.rel_path, None);
-        let alt = crate::cards::card_preview_title(
-            &card.body,
-            crate::i18n::cards::EMBED_BADGE.get(),
-        );
-        let markdown = format!("![{alt}]({url})");
-
-        let mut inserted_block: Option<BlockId> = None;
-        self.visual_editor.update(cx, |editor, cx| {
-            let before_ids: std::collections::HashSet<BlockId> = editor
-                .model()
-                .document()
-                .leaves()
-                .map(|b| b.id())
-                .collect();
-            editor.replace_selected_markdown(&markdown, cx);
-            inserted_block = editor
-                .model()
-                .document()
-                .leaves()
-                .find(|b| !before_ids.contains(&b.id()) && b.kind() == BlockKind::Image)
-                .or_else(|| {
-                    editor
-                        .model()
-                        .document()
-                        .leaves()
-                        .filter(|b| b.kind() == BlockKind::Image)
-                        .last()
-                })
-                .map(|b| b.id());
-        });
-
-        if let Some(block_id) = inserted_block {
-            let rel_path = card.rel_path.clone();
-            self.begin_card_embed_edit(block_id, rel_path, card, window, cx);
-        } else {
-            self.visual_editor.update(cx, |ed, cx| ed.focus(window, cx));
-        }
-        cx.notify();
     }
 
     pub fn with_tag_colors(

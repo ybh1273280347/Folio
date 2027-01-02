@@ -1327,13 +1327,11 @@ impl Workspace {
                 CanvasEvent::RequestNewCard { world_pos } => {
                     app.create_and_insert_card_in_canvas(&file, *world_pos, window, cx);
                 }
-                CanvasEvent::SaveCardNote {
-                    rel_path,
-                    body,
-                    color,
-                    topics,
-                } => {
-                    app.save_card_note_from_embed(rel_path, body, *color, topics, window, cx);
+                CanvasEvent::SaveCardNote(edit) => {
+                    match app.save_card_edit(edit, window, cx) {
+                        Ok(()) => pane.update(cx, |pane, cx| pane.commit_sticky_card_edit(false, window, cx)),
+                        Err(error) => app.report(error, cx),
+                    }
                 }
                 CanvasEvent::RequestDocumentLinkPicker { element_id } => {
                     app.open_canvas_document_link_picker(&file, *element_id, window, cx);
@@ -1592,13 +1590,11 @@ impl Workspace {
                 MarkdownEvent::RunCodeBlock(code) => {
                     app.run_code_in_terminal(code.as_ref(), window, cx);
                 }
-                MarkdownEvent::SaveCardNote {
-                    rel_path,
-                    body,
-                    color,
-                    topics,
-                } => {
-                    app.save_card_note_from_embed(rel_path, body, *color, topics, window, cx);
+                MarkdownEvent::SaveCardNote(edit) => {
+                    match app.save_card_edit(edit, window, cx) {
+                        Ok(()) => pane.update(cx, |pane, cx| pane.commit_card_embed_edit(false, window, cx)),
+                        Err(error) => app.report(error, cx),
+                    }
                 }
                 MarkdownEvent::CreateCardEmbed { initial_text } => {
                     app.create_and_embed_card_in_markdown(&pane, initial_text, window, cx);

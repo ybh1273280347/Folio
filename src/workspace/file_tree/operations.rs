@@ -448,6 +448,7 @@ impl Workspace {
         self.documents.record_local_folder(&root, &renamed);
         let relocated = [(source.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, true, window, cx);
+        self.mark_cards_dirty(cx);
         self.mark_graph_dirty(cx);
         self.build.invalidate_compile_target();
         self.projects.save()?;
@@ -667,6 +668,9 @@ impl Workspace {
         let stamp = self.settings.recycle_unused_documents.then(|| files::NewFileStamp::read(&handle)).transpose()?;
         drop(handle);
         self.tree.insert_file(file.clone());
+        if files::is_card_markdown_path(&file.path) {
+            self.mark_cards_dirty(cx);
+        }
         self.documents.record_local_tree_path(&root.join(&file.path));
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
@@ -749,6 +753,9 @@ impl Workspace {
             })?,
         };
         self.tree.insert_file(file.clone());
+        if files::is_card_markdown_path(&file.path) {
+            self.mark_cards_dirty(cx);
+        }
         self.documents.record_local_tree_path(&root.join(&file.path));
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);

@@ -27,6 +27,10 @@ use gpui_kit::{
 use markdown_editor::{BlockEditor, BlockEditorEvent, BlockEditorState};
 use std::collections::BTreeMap;
 
+mod compose;
+mod filters;
+mod tiles;
+
 fn wall_tip(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -58,13 +62,9 @@ pub enum CardWallEvent {
         color: CardColor,
         topics: Vec<String>,
     },
-    SaveCard {
-        rel_path: String,
-        body: String,
-        color: CardColor,
-        topics: Vec<String>,
-    },
+    SaveCard(crate::cards::CardEdit),
     UpdateTopics {
+        revision: String,
         rel_path: String,
         topics: Vec<String>,
     },
@@ -89,6 +89,7 @@ pub enum CardWallEvent {
 }
 
 struct InlineEditSession {
+    revision: String,
     rel_path: String,
     color: CardColor,
     topics: Vec<String>,
@@ -97,7 +98,6 @@ struct InlineEditSession {
     original_topics: Vec<String>,
 }
 
-/// Parse one or more comma-separated topic tokens and append non-duplicate entries.
 pub struct CardWallPane {
     focus: FocusHandle,
     math: Entity<MathRenderer>,
@@ -192,55 +192,19 @@ impl CardWallPane {
         let sub_composer_topic = cx.subscribe_in(
             &composer_topic_input,
             window,
-            |pane, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let val = input.read(cx).value();
-                    if val.contains([',', '，', ';', '；'])
-                        || (val.ends_with(' ') && !val.trim().is_empty())
-                    {
-                        push_topics_from_input(&mut pane.composer_topics, &val);
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                    }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    let val = input.read(cx).value();
-                    if push_topics_from_input(&mut pane.composer_topics, &val) {
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                        cx.notify();
-                    }
-                }
-                _ => {}
+            |pane, input, event: &InputEvent, window, cx| {
+                super::sticky::commit_topic_input(input, event, &mut pane.composer_topics, window, cx);
+                cx.notify();
             },
         );
         let sub_edit_topic = cx.subscribe_in(
             &edit_topic_input,
             window,
-            |pane, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let val = input.read(cx).value();
-                    if val.contains([',', '，', ';', '；'])
-                        || (val.ends_with(' ') && !val.trim().is_empty())
-                    {
-                        if let Some(session) = pane.editing.as_mut() {
-                            push_topics_from_input(&mut session.topics, &val);
-                        }
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                    }
+            |pane, input, event: &InputEvent, window, cx| {
+                if let Some(session) = pane.editing.as_mut() {
+                    super::sticky::commit_topic_input(input, event, &mut session.topics, window, cx);
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
-                    let val = input.read(cx).value();
-                    let changed = pane
-                        .editing
-                        .as_mut()
-                        .is_some_and(|session| push_topics_from_input(&mut session.topics, &val));
-                    if changed {
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                        cx.notify();
-                    }
-                }
-                _ => {}
             },
         );
         let sub_quick_topic = cx.subscribe_in(
@@ -390,7 +354,7 @@ impl CardWallPane {
         cx.notify();
     }
 
-    fn cancel_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer_open = false;
         self.composer_topics.clear();
         self.composer_editor.update(cx, |state, cx| {
@@ -402,7 +366,7 @@ impl CardWallPane {
         cx.notify();
     }
 
-    fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_composer(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let body = self.composer_editor.read(cx).source().trim().to_owned();
         if body.is_empty() {
             return;
@@ -411,14 +375,7 @@ impl CardWallPane {
         push_topics_from_input(&mut self.composer_topics, &pending_topic);
 
         let color = self.composer_color;
-        let topics = std::mem::take(&mut self.composer_topics);
-        self.composer_editor.update(cx, |state, cx| {
-            let _ = state.set_source("", cx);
-        });
-        self.composer_topic_input.update(cx, |state, cx| {
-            state.set_value(String::new(), window, cx);
-        });
-        self.composer_open = false;
+        let topics = self.composer_topics.clone();
         cx.emit(CardWallEvent::CreateCard { body, color, topics });
         cx.notify();
     }
@@ -433,6 +390,7 @@ impl CardWallPane {
         }
         self.quick_topic_target = None;
         self.editing = Some(InlineEditSession {
+            revision: card.revision.clone(),
             rel_path: card.rel_path.clone(),
             color: card.color,
             topics: card.topics.clone(),
@@ -458,7 +416,7 @@ impl CardWallPane {
         cx.notify();
     }
 
-    fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.edit_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
@@ -467,7 +425,7 @@ impl CardWallPane {
     }
 
     fn commit_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut session) = self.editing.take() else {
+        let Some(session) = self.editing.as_mut() else {
             return;
         };
         let pending_topic = self.edit_topic_input.read(cx).value();
@@ -481,15 +439,16 @@ impl CardWallPane {
             && session.color == session.original_color
             && session.topics == session.original_topics
         {
-            cx.notify();
+            self.cancel_editing(window, cx);
             return;
         }
-        cx.emit(CardWallEvent::SaveCard {
-            rel_path: session.rel_path,
+        cx.emit(CardWallEvent::SaveCard(crate::cards::CardEdit {
+            revision: session.revision.clone(),
+            rel_path: session.rel_path.clone(),
             body,
             color: session.color,
-            topics: session.topics,
-        });
+            topics: session.topics.clone(),
+        }));
         cx.notify();
     }
 
@@ -524,6 +483,7 @@ impl CardWallPane {
                 s.set_value(String::new(), window, cx);
             });
             cx.emit(CardWallEvent::UpdateTopics {
+                revision: card.revision.clone(),
                 rel_path,
                 topics: next_topics,
             });
@@ -541,6 +501,7 @@ impl CardWallPane {
                 s.set_value(String::new(), window, cx);
             });
             cx.emit(CardWallEvent::UpdateTopics {
+                revision: card.revision.clone(),
                 rel_path: rel_path.to_owned(),
                 topics: next_topics,
             });
@@ -559,6 +520,7 @@ impl CardWallPane {
             .cloned()
             .collect();
         cx.emit(CardWallEvent::UpdateTopics {
+            revision: card.revision.clone(),
             rel_path: rel_path.to_owned(),
             topics: next_topics,
         });
@@ -662,1227 +624,6 @@ impl CardWallPane {
         let wrapped_chars = card.metrics.visible_chars / 22;
         let media = card.metrics.images * 8 + card.metrics.block_math * 4;
         3 + lines.max(wrapped_chars) + media
-    }
-
-    /// Reusable borderless inline topic editor row (chips with `×`, inline `+ Topic…` input,
-    /// and clickable suggestions from existing card topics).
-    #[allow(clippy::too_many_arguments)]
-    fn render_topic_editor_row(
-        &self,
-        id_prefix: &str,
-        topics: &[String],
-        input: &Entity<InputState>,
-        style: &StickyCardStyle,
-        on_remove: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + Clone + 'static,
-        on_pick_suggestion: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>)
-            + Clone
-            + 'static,
-        trailing: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let chip_bg: Hsla = if style.is_dark {
-            gpui_kit::rgba(0xffffff12).into()
-        } else {
-            gpui_kit::rgba(0x0000000b).into()
-        };
-        let chip_hover: Hsla = if style.is_dark {
-            gpui_kit::rgba(0xffffff1e).into()
-        } else {
-            gpui_kit::rgba(0x00000014).into()
-        };
-        let query = input.read(cx).value();
-        let suggestions = self.topic_suggestions(topics, &query);
-
-        let mut row = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(6.))
-            .gap_y(px(5.));
-
-        for (idx, topic) in topics.iter().enumerate() {
-            let topic_remove = topic.clone();
-            let remove_cb = on_remove.clone();
-            let muted = style.muted();
-            let text_col = style.text();
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!("{id_prefix}-chip-{idx}")))
-                    .px(px(7.))
-                    .py(px(2.))
-                    .rounded(RADIUS.chip)
-                    .bg(chip_bg)
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(text_col)
-                    .child(format!("#{topic}"))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-rm-{idx}")))
-                            .cursor_pointer()
-                            .text_color(muted)
-                            .hover(move |s| s.text_color(text_col))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |pane, _, window, cx| {
-                                cx.stop_propagation();
-                                remove_cb(pane, topic_remove.clone(), window, cx);
-                            }))
-                            .child(Icon::new(IconName::Close).size(px(10.))),
-                    ),
-            );
-        }
-
-        row = row.child(
-            div()
-                .w(px(92.))
-                .min_w(px(72.))
-                .text_size(px(11.5))
-                .text_color(style.text())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Input::new(input)
-                        .appearance(false)
-                        .bordered(false)
-                        .px_0()
-                        .py_0()
-                        .h(px(20.)),
-                ),
-        );
-
-        if let Some(trailing_el) = trailing {
-            row = row.child(trailing_el);
-        }
-
-        let suggestion_row = (!suggestions.is_empty()).then(|| {
-            let mut srow = div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(5.));
-            for (sidx, sug) in suggestions.iter().enumerate() {
-                let sug_pick = sug.clone();
-                let pick_cb = on_pick_suggestion.clone();
-                let muted = style.muted();
-                let text_col = style.text();
-                srow = srow.child(
-                    div()
-                        .id(SharedString::from(format!("{id_prefix}-sug-{sidx}")))
-                        .px(px(6.))
-                        .py(px(1.5))
-                        .rounded(RADIUS.chip)
-                        .border_1()
-                        .border_color(style.border())
-                        .text_size(px(11.))
-                        .text_color(muted)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(chip_hover).text_color(text_col))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            cx.stop_propagation();
-                            pick_cb(pane, sug_pick.clone(), window, cx);
-                        }))
-                        .child(format!("+{sug}")),
-                );
-            }
-            srow
-        });
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .child(row)
-            .when_some(suggestion_row, |col, srow| col.child(srow))
-            .into_any_element()
-    }
-
-    fn render_header(&self, shown: usize, total: usize, cx: &mut Context<Self>) -> AnyElement {
-        let palette = crate::theme::palette();
-        let filtered = self.has_active_filters(cx);
-        let filter_active = self.selected_topic.is_some() || self.selected_color.is_some();
-        let sort_icon = match self.sort_order {
-            CardSortOrder::NewestFirst => IconName::ArrowDown,
-            CardSortOrder::OldestFirst => IconName::ArrowUp,
-        };
-        let sort_tip = match self.sort_order {
-            CardSortOrder::NewestFirst => copy::SORT_NEWEST_TOOLTIP.get(),
-            CardSortOrder::OldestFirst => copy::SORT_OLDEST_TOOLTIP.get(),
-        };
-
-        let icon_btn = |id: &'static str, icon: IconName, active: bool, tip: &'static str| {
-            let fg: Hsla = if active {
-                rgb(palette.accent).into()
-            } else {
-                rgb(palette.muted).into()
-            };
-            let bg: Hsla = if active {
-                palette.accent_alpha(0.12).into()
-            } else {
-                gpui_kit::rgba(0x00000000).into()
-            };
-            let hover_bg: Hsla = rgb(palette.hover).into();
-            let hover_fg: Hsla = rgb(palette.text).into();
-            div()
-                .id(id)
-                .size(px(28.))
-                .rounded(RADIUS.control)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(bg)
-                .text_color(fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .child(Icon::new(icon).size(px(15.)))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                })
-        };
-
-        div()
-            .w_full()
-            .pb(SPACING.inset)
-            .border_b_1()
-            .border_color(palette.subtle_divider())
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(SPACING.inset)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(SPACING.inline_tight)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(SPACING.inline)
-                            .child(
-                                Icon::new(IconName::StickyNotes)
-                                    .size(px(18.))
-                                    .text_color(rgb(palette.text)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_semibold()
-                                    .text_color(rgb(palette.text))
-                                    .child(copy::WALL_TITLE.get()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(palette.muted))
-                            .child(copy::card_count_label(shown, total, filtered)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .child(
-                        icon_btn(
-                            "cards-toggle-search",
-                            IconName::Search,
-                            self.search_open,
-                            copy::SEARCH_TOOLTIP.get(),
-                        )
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.search_open = !pane.search_open;
-                            if pane.search_open {
-                                let input = pane.search_input.clone();
-                                window.defer(cx, move |window, cx| {
-                                    input.update(cx, |s, cx| s.focus(window, cx));
-                                });
-                            } else {
-                                pane.search_input.update(cx, |s, cx| {
-                                    s.set_value(String::new(), window, cx);
-                                });
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                icon_btn(
-                                    "cards-toggle-filter",
-                                    IconName::SlidersHorizontal,
-                                    self.filter_open || filter_active,
-                                    copy::FILTER_TOOLTIP.get(),
-                                )
-                                .on_click(cx.listener(|pane, _, _, cx| {
-                                    pane.filter_open = !pane.filter_open;
-                                    cx.notify();
-                                })),
-                            )
-                            .when(filter_active, |wrap| {
-                                wrap.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(3.))
-                                        .right(px(3.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(rgb(palette.accent)),
-                                )
-                            }),
-                    )
-                    .child(
-                        icon_btn("cards-toggle-sort", sort_icon, false, sort_tip).on_click(
-                            cx.listener(|pane, _, _, cx| {
-                                pane.sort_order = pane.sort_order.toggle();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .when(self.has_workspace, |bar| {
-                        bar.child(
-                            icon_btn(
-                                "cards-new-btn",
-                                IconName::Plus,
-                                self.composer_open,
-                                copy::NEW_CARD_TOOLTIP.get(),
-                            )
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                if pane.composer_open {
-                                    pane.cancel_composer(window, cx);
-                                } else {
-                                    pane.open_composer(window, cx);
-                                }
-                            })),
-                        )
-                    })
-                    .child(
-                        icon_btn(
-                            "cards-close-wall",
-                            IconName::Close,
-                            false,
-                            copy::CLOSE_WALL_TOOLTIP.get(),
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(CardWallEvent::Close);
-                        })),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_search_and_filters(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let has_filters = self.has_active_filters(cx);
-        if !self.search_open && !self.filter_open && !has_filters {
-            return None;
-        }
-        let palette = crate::theme::palette();
-        let is_dark = palette.is_dark();
-        let topics = self.all_topics();
-
-        Some(
-            div()
-                .w_full()
-                .pt(SPACING.stack)
-                .flex()
-                .flex_col()
-                .gap(SPACING.inline)
-                .when(
-                    self.search_open || !self.search_input.read(cx).value().is_empty(),
-                    |col| {
-                        col.child(
-                            div().max_w(px(360.)).child(
-                                SearchField::new("cards-wall-search", &self.search_input)
-                                    .surface_bg(),
-                            ),
-                        )
-                    },
-                )
-                .when(
-                    self.filter_open || self.selected_topic.is_some() || self.selected_color.is_some(),
-                    |col| {
-                        let mut bar = div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(SPACING.inline);
-
-                        let mut color_group = div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .pr(SPACING.inline)
-                            .border_r_1()
-                            .border_color(palette.subtle_divider());
-                        for color in CardColor::ALL {
-                            let active = self.selected_color == Some(color);
-                            color_group = color_group.child(wall_tip(
-                                SharedString::from(format!(
-                                    "cards-filter-color-tip-{}",
-                                    color.as_key()
-                                )),
-                                color.label(),
-                                paper_color_dot(
-                                    SharedString::from(format!(
-                                        "cards-filter-color-{}",
-                                        color.as_key()
-                                    )),
-                                    color,
-                                    active,
-                                    is_dark,
-                                    palette.accent,
-                                )
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.selected_color = if pane.selected_color == Some(color) {
-                                        None
-                                    } else {
-                                        Some(color)
-                                    };
-                                    cx.notify();
-                                })),
-                            ));
-                        }
-                        bar = bar.child(color_group);
-
-                        for (topic, count) in topics.iter().take(18) {
-                            let active = self
-                                .selected_topic
-                                .as_deref()
-                                .is_some_and(|t| t.eq_ignore_ascii_case(topic));
-                            let topic_clone = topic.clone();
-                            let bg: Hsla = if active {
-                                palette.accent_alpha(0.16).into()
-                            } else {
-                                palette.paper_header().into()
-                            };
-                            let fg: Hsla = if active {
-                                rgb(palette.accent).into()
-                            } else {
-                                rgb(palette.muted).into()
-                            };
-                            let hover_bg: Hsla = rgb(palette.hover).into();
-                            bar = bar.child(
-                                div()
-                                    .id(SharedString::from(format!("cards-filter-topic-{topic}")))
-                                    .px(px(9.))
-                                    .py(px(3.))
-                                    .rounded(RADIUS.chip)
-                                    .bg(bg)
-                                    .text_size(px(12.))
-                                    .text_color(fg)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        let same = pane
-                                            .selected_topic
-                                            .as_deref()
-                                            .is_some_and(|t| t.eq_ignore_ascii_case(&topic_clone));
-                                        pane.selected_topic =
-                                            if same { None } else { Some(topic_clone.clone()) };
-                                        cx.notify();
-                                    }))
-                                    .child(format!("#{topic} · {count}")),
-                            );
-                        }
-
-                        if has_filters {
-                            let hover_fg: Hsla = rgb(palette.text).into();
-                            bar = bar.child(
-                                div()
-                                    .id("cards-clear-filters")
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(RADIUS.control)
-                                    .text_size(px(12.))
-                                    .text_color(rgb(palette.muted))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.text_color(hover_fg))
-                                    .on_click(cx.listener(|pane, _, window, cx| {
-                                        pane.selected_topic = None;
-                                        pane.selected_color = None;
-                                        pane.search_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx);
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(copy::CLEAR_FILTERS.get()),
-                            );
-                        }
-
-                        col.child(bar)
-                    },
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.composer_open || !self.has_workspace {
-            return None;
-        }
-        let palette = crate::theme::palette();
-        let style = self.resolve_style(self.composer_color);
-        let draft = self.composer_editor.read(cx).source();
-        let is_empty = draft.trim().is_empty();
-        let metrics = measure_card_length(&draft);
-        let can_submit = !is_empty;
-        let over_limit = metrics.exceeds_limit();
-
-        let count_color: Hsla = if over_limit {
-            rgb(palette.danger).into()
-        } else {
-            style.muted()
-        };
-
-        let mut color_row = div().flex().items_center().gap(px(7.));
-        for color in CardColor::ALL {
-            color_row = color_row.child(wall_tip(
-                SharedString::from(format!("cards-composer-color-tip-{}", color.as_key())),
-                color.label(),
-                paper_color_dot(
-                    SharedString::from(format!("cards-composer-color-{}", color.as_key())),
-                    color,
-                    color == self.composer_color,
-                    style.is_dark,
-                    palette.accent,
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.composer_color = color;
-                    pane.sync_editors_style(cx);
-                    cx.notify();
-                })),
-            ));
-        }
-
-        let topic_row = self.render_topic_editor_row(
-            "composer-topics",
-            &self.composer_topics,
-            &self.composer_topic_input,
-            &style,
-            |pane, topic, _, cx| {
-                pane.composer_topics
-                    .retain(|t| !t.eq_ignore_ascii_case(&topic));
-                cx.notify();
-            },
-            |pane, topic, window, cx| {
-                push_topics_from_input(&mut pane.composer_topics, &topic);
-                pane.composer_topic_input
-                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                cx.notify();
-            },
-            None,
-            cx,
-        );
-
-        Some(
-            div()
-                .id("cards-quick-composer")
-                .w_full()
-                .mt(SPACING.inset)
-                .px(px(18.))
-                .py(px(16.))
-                .rounded(px(10.))
-                .bg(style.bg())
-                .border_1()
-                .border_color(palette.accent_alpha(0.45))
-                .shadow(style.shadow(true))
-                .flex()
-                .flex_col()
-                .gap(SPACING.stack)
-                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key.as_str() == "escape" {
-                        pane.cancel_composer(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(px(72.))
-                        .font_family(style.font_family.clone())
-                        .text_size(px(style.body_size))
-                        .line_height(relative(1.62))
-                        .text_color(style.text())
-                        .when(is_empty, |area| {
-                            area.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .text_color(style.muted())
-                                    .opacity(0.75)
-                                    .child(copy::COMPOSER_PLACEHOLDER.get()),
-                            )
-                        })
-                        .child(
-                            BlockEditor::new(&self.composer_editor)
-                                .min_h(px(72.))
-                                .with_content_background_opacity(0.0),
-                        ),
-                )
-                .child(topic_row)
-                .child(
-                    div()
-                        .w_full()
-                        .pt(SPACING.inline)
-                        .border_t_1()
-                        .border_color(style.border())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(SPACING.inline)
-                        .child(color_row)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(SPACING.inline)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .when(over_limit, |row| {
-                                            row.child(
-                                                div()
-                                                    .size(px(6.))
-                                                    .rounded_full()
-                                                    .bg(rgb(palette.danger)),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(count_color)
-                                                .child(format!(
-                                                    "{}/{}",
-                                                    metrics.effective_chars, CARD_CHAR_LIMIT
-                                                )),
-                                        ),
-                                )
-                                .child(wall_tip(
-                                    "cards-composer-cancel-tip",
-                                    copy::ACTION_CANCEL.get(),
-                                    div()
-                                        .id("cards-composer-cancel")
-                                        .size(px(26.))
-                                        .rounded(RADIUS.control)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_color(style.muted())
-                                        .hover(|s| {
-                                            s.bg(rgb(palette.hover)).text_color(rgb(palette.text))
-                                        })
-                                        .on_click(cx.listener(|pane, _, window, cx| {
-                                            pane.cancel_composer(window, cx);
-                                        }))
-                                        .child(Icon::new(IconName::Close).size(px(14.))),
-                                ))
-                                .child(wall_tip(
-                                    "cards-composer-save-tip",
-                                    copy::ACTION_SAVE.get(),
-                                    div()
-                                        .id("cards-composer-save")
-                                        .size(px(26.))
-                                        .rounded(RADIUS.control)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(can_submit, |btn| {
-                                            btn.cursor_pointer()
-                                                .bg(rgb(palette.accent))
-                                                .text_color(crate::theme::on_accent())
-                                                .on_click(cx.listener(|pane, _, window, cx| {
-                                                    pane.submit_composer(window, cx);
-                                                }))
-                                        })
-                                        .when(!can_submit, |btn| {
-                                            btn.bg(palette.paper_header())
-                                                .text_color(style.muted())
-                                                .opacity(0.55)
-                                        })
-                                        .child(Icon::new(IconName::Check).size(px(14.))),
-                                )),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_card_tile(
-        &self,
-        card: &CardDocument,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = crate::theme::palette();
-        let is_editing = self
-            .editing
-            .as_ref()
-            .is_some_and(|session| session.rel_path == card.rel_path);
-        let active_color = if is_editing {
-            self.editing.as_ref().map_or(card.color, |s| s.color)
-        } else {
-            card.color
-        };
-        let style = self.resolve_style(active_color);
-
-        if is_editing {
-            return self.render_editing_card(card, index, &style, cx);
-        }
-
-        let is_quick_topicking =
-            self.quick_topic_target.as_deref() == Some(card.rel_path.as_str());
-        let group_name: SharedString = format!("card-tile-{index}").into();
-        let rel_path_edit = card.clone();
-        let rel_path_topics = card.rel_path.clone();
-        let rel_path_open = card.rel_path.clone();
-        let rel_path_convert = card.rel_path.clone();
-        let rel_path_delete = card.rel_path.clone();
-        let rel_path_link = card.rel_path.clone();
-
-        let extensions = card_math_extensions(&self.math, cx);
-        let entity = cx.entity().downgrade();
-        let body_el = render_sticky_body(
-            SharedString::from(format!("card-body-{index}")),
-            &card.body,
-            &style,
-            extensions,
-            move |url, _window, cx| {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    cx.open_url(url);
-                } else if let Some(view) = entity.upgrade() {
-                    let source_rel_path = rel_path_link.clone();
-                    let url = url.to_owned();
-                    view.update(cx, |_, cx| {
-                        cx.emit(CardWallEvent::OpenLink {
-                            source_rel_path,
-                            url,
-                        });
-                    });
-                }
-            },
-            cx,
-        );
-
-        let action_icon = |id: String, icon: IconName, danger: bool, tip: &'static str| {
-            let hover_fg: Hsla = if danger {
-                rgb(palette.danger).into()
-            } else {
-                style.text()
-            };
-            let hover_bg: Hsla = if style.is_dark {
-                gpui_kit::rgba(0xffffff14).into()
-            } else {
-                gpui_kit::rgba(0x0000000d).into()
-            };
-            div()
-                .id(SharedString::from(id))
-                .size(px(24.))
-                .rounded(RADIUS.control)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(style.muted())
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .child(Icon::new(icon).size(px(13.)))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                })
-        };
-
-        let mut color_dots = div().flex().items_center().gap(px(5.)).mr(px(4.));
-        for color in CardColor::ALL {
-            let rel_for_color = card.rel_path.clone();
-            color_dots = color_dots.child(wall_tip(
-                SharedString::from(format!("card-{index}-color-tip-{}", color.as_key())),
-                color.label(),
-                paper_color_dot(
-                    SharedString::from(format!("card-{index}-color-{}", color.as_key())),
-                    color,
-                    color == card.color,
-                    style.is_dark,
-                    palette.accent,
-                )
-                .size(px(11.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(CardWallEvent::ChangeColor {
-                        rel_path: rel_for_color.clone(),
-                        color,
-                    });
-                })),
-            ));
-        }
-
-        let card_for_edit_btn = card.clone();
-        let hover_actions = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .opacity(if is_quick_topicking { 1. } else { 0. })
-            .group_hover(group_name.clone(), |s| s.opacity(1.))
-            .child(color_dots)
-            .child(
-                action_icon(
-                    format!("card-topics-{index}"),
-                    IconName::Hash,
-                    false,
-                    copy::ACTION_EDIT_TOPICS.get(),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    cx.stop_propagation();
-                    pane.open_quick_topic_edit(rel_path_topics.clone(), window, cx);
-                })),
-            )
-            .child(
-                action_icon(
-                    format!("card-edit-{index}"),
-                    IconName::PencilLine,
-                    false,
-                    copy::ACTION_EDIT.get(),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    cx.stop_propagation();
-                    pane.start_editing(&card_for_edit_btn, window, cx);
-                })),
-            )
-            .child(
-                action_icon(
-                    format!("card-open-{index}"),
-                    IconName::ExternalLink,
-                    false,
-                    copy::ACTION_OPEN_SOURCE.get(),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(CardWallEvent::OpenSource {
-                        rel_path: rel_path_open.clone(),
-                    });
-                })),
-            )
-            .child(
-                action_icon(
-                    format!("card-convert-{index}"),
-                    IconName::FileText,
-                    false,
-                    copy::ACTION_CONVERT_TO_MD.get(),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(CardWallEvent::ConvertToMarkdown {
-                        rel_path: rel_path_convert.clone(),
-                    });
-                })),
-            )
-            .child(
-                action_icon(
-                    format!("card-delete-{index}"),
-                    IconName::Trash,
-                    true,
-                    copy::ACTION_DELETE.get(),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(CardWallEvent::DeleteCard {
-                        rel_path: rel_path_delete.clone(),
-                    });
-                })),
-            );
-
-        // Quick inline topic editor drawer inside the card footer when active
-        let quick_topic_section = is_quick_topicking.then(|| {
-            let rel_rm = card.rel_path.clone();
-            let rel_pick = card.rel_path.clone();
-            let done_btn = wall_tip(
-                SharedString::from(format!("card-qtopic-done-tip-{index}")),
-                copy::ACTION_DONE.get(),
-                div()
-                    .id(SharedString::from(format!("card-qtopic-done-{index}")))
-                    .size(px(20.))
-                    .rounded(RADIUS.control)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(rgb(palette.accent))
-                    .hover(|s| s.bg(rgb(palette.hover)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|pane, _, window, cx| {
-                        cx.stop_propagation();
-                        pane.commit_quick_topic_input(window, cx);
-                        pane.quick_topic_target = None;
-                        cx.notify();
-                    }))
-                    .child(Icon::new(IconName::Check).size(px(12.))),
-            )
-            .into_any_element();
-
-            div()
-                .w_full()
-                .pt(SPACING.inline)
-                .border_t_1()
-                .border_color(style.border())
-                .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key.as_str() == "escape" {
-                        pane.quick_topic_target = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(self.render_topic_editor_row(
-                    &format!("card-qtopic-{index}"),
-                    &card.topics,
-                    &self.quick_topic_input,
-                    &style,
-                    move |pane, topic, _, cx| pane.quick_remove_topic(&rel_rm, &topic, cx),
-                    move |pane, topic, window, cx| {
-                        pane.quick_add_existing_topic(&rel_pick, &topic, window, cx)
-                    },
-                    Some(done_btn),
-                    cx,
-                ))
-        });
-
-        let time_label = format_card_time(card.sort_timestamp);
-        let mut meta_left = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(7.))
-            .gap_y(px(2.))
-            .text_size(px(12.))
-            .text_color(style.muted());
-
-        if !is_quick_topicking {
-            for (topic_idx, topic) in card.topics.iter().enumerate() {
-                let topic_filter = topic.clone();
-                let text_hover = style.text();
-                meta_left = meta_left.child(
-                    div()
-                        .id(SharedString::from(format!("card-{index}-topic-{topic_idx}")))
-                        .cursor_pointer()
-                        .hover(move |s| s.text_color(text_hover))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            cx.stop_propagation();
-                            pane.selected_topic = Some(topic_filter.clone());
-                            pane.filter_open = true;
-                            cx.notify();
-                        }))
-                        .child(format!("#{topic}")),
-                );
-            }
-        }
-        if !time_label.is_empty() {
-            if !is_quick_topicking && !card.topics.is_empty() {
-                meta_left = meta_left.child("·");
-            }
-            meta_left = meta_left.child(time_label);
-        }
-        if card.dirty {
-            meta_left = meta_left.child(
-                div()
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(rgb(palette.accent)),
-            );
-        }
-
-        let over_limit = card.metrics.exceeds_limit();
-        let over_badge = over_limit.then(|| {
-            wall_tip(
-                SharedString::from(format!("card-over-tip-{index}")),
-                copy::OVER_LIMIT_TOOLTIP.get(),
-                div()
-                    .id(SharedString::from(format!("card-over-{index}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.danger))
-                    .child(div().size(px(6.)).rounded_full().bg(rgb(palette.danger)))
-                    .child(format!("{}/{}", card.metrics.effective_chars, CARD_CHAR_LIMIT)),
-            )
-        });
-
-        let elevated_shadow = style.shadow(true);
-        div()
-            .id(SharedString::from(format!("card-wall-item-{index}")))
-            .group(group_name)
-            .w_full()
-            .px(px(18.))
-            .py(px(16.))
-            .rounded(px(10.))
-            .bg(style.bg())
-            .border_1()
-            .border_color(if is_quick_topicking {
-                palette.accent_alpha(0.45).into()
-            } else {
-                style.border()
-            })
-            .shadow(style.shadow(false))
-            .hover(move |s| s.shadow(elevated_shadow))
-            .flex()
-            .flex_col()
-            .gap(SPACING.stack)
-            .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
-                if event.click_count() >= 2 {
-                    pane.start_editing(&rel_path_edit, window, cx);
-                }
-            }))
-            .child(body_el)
-            .when_some(quick_topic_section, |card_el, el| card_el.child(el))
-            .child(
-                div()
-                    .w_full()
-                    .pt(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACING.inline)
-                    .child(meta_left)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(SPACING.inline_tight)
-                            .when_some(over_badge, |r, badge| r.child(badge))
-                            .child(hover_actions),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_editing_card(
-        &self,
-        card: &CardDocument,
-        index: usize,
-        style: &StickyCardStyle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = crate::theme::palette();
-        let active_color = self.editing.as_ref().map_or(card.color, |s| s.color);
-        let active_topics: Vec<String> = self
-            .editing
-            .as_ref()
-            .map_or_else(|| card.topics.clone(), |s| s.topics.clone());
-        let current_text = self.edit_editor.read(cx).source();
-        let metrics = measure_card_length(&current_text);
-        let over_limit = metrics.exceeds_limit();
-        let count_color: Hsla = if over_limit {
-            rgb(palette.danger).into()
-        } else {
-            style.muted()
-        };
-        let rel_path_convert = card.rel_path.clone();
-
-        let mut color_row = div().flex().items_center().gap(px(6.));
-        for color in CardColor::ALL {
-            color_row = color_row.child(wall_tip(
-                SharedString::from(format!("card-edit-{index}-color-tip-{}", color.as_key())),
-                color.label(),
-                paper_color_dot(
-                    SharedString::from(format!("card-edit-{index}-color-{}", color.as_key())),
-                    color,
-                    color == active_color,
-                    style.is_dark,
-                    palette.accent,
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    if let Some(session) = pane.editing.as_mut() {
-                        session.color = color;
-                    }
-                    pane.sync_editors_style(cx);
-                    cx.notify();
-                })),
-            ));
-        }
-
-        let topic_row = self.render_topic_editor_row(
-            &format!("card-edit-topics-{index}"),
-            &active_topics,
-            &self.edit_topic_input,
-            style,
-            |pane, topic, _, cx| {
-                if let Some(session) = pane.editing.as_mut() {
-                    session.topics.retain(|t| !t.eq_ignore_ascii_case(&topic));
-                }
-                cx.notify();
-            },
-            |pane, topic, window, cx| {
-                if let Some(session) = pane.editing.as_mut() {
-                    push_topics_from_input(&mut session.topics, &topic);
-                }
-                pane.edit_topic_input
-                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                cx.notify();
-            },
-            None,
-            cx,
-        );
-
-        div()
-            .id(SharedString::from(format!("card-editing-{index}")))
-            .w_full()
-            .px(px(18.))
-            .py(px(16.))
-            .rounded(px(10.))
-            .bg(style.bg())
-            .border_1()
-            .border_color(palette.accent_alpha(0.55))
-            .shadow(style.shadow(true))
-            .flex()
-            .flex_col()
-            .gap(SPACING.stack)
-            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key.as_str() == "escape" {
-                    pane.cancel_editing(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(px(52.))
-                    .font_family(style.font_family.clone())
-                    .text_size(px(style.body_size))
-                    .line_height(relative(1.62))
-                    .text_color(style.text())
-                    .child(
-                        BlockEditor::new(&self.edit_editor)
-                            .min_h(px(52.))
-                            .with_content_background_opacity(0.0),
-                    ),
-            )
-            .child(topic_row)
-            .child(
-                div()
-                    .w_full()
-                    .pt(SPACING.inline)
-                    .border_t_1()
-                    .border_color(style.border())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACING.inline)
-                    .child(color_row)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .when(over_limit, |row| {
-                                        row.child(
-                                            div()
-                                                .size(px(6.))
-                                                .rounded_full()
-                                                .bg(rgb(palette.danger)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(count_color)
-                                            .child(format!(
-                                                "{}/{}",
-                                                metrics.effective_chars, CARD_CHAR_LIMIT
-                                            )),
-                                    ),
-                            )
-                            .when(over_limit, |row| {
-                                row.child(wall_tip(
-                                    SharedString::from(format!("card-edit-convert-tip-{index}")),
-                                    copy::ACTION_CONVERT_TO_MD.get(),
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "card-edit-convert-{index}"
-                                        )))
-                                        .size(px(24.))
-                                        .rounded(RADIUS.control)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_color(rgb(palette.accent))
-                                        .hover(|s| s.bg(rgb(palette.hover)))
-                                        .on_click(cx.listener(move |pane, _, window, cx| {
-                                            pane.commit_editing(window, cx);
-                                            cx.emit(CardWallEvent::ConvertToMarkdown {
-                                                rel_path: rel_path_convert.clone(),
-                                            });
-                                        }))
-                                        .child(Icon::new(IconName::FileText).size(px(13.))),
-                                ))
-                            })
-                            .child(wall_tip(
-                                SharedString::from(format!("card-edit-cancel-tip-{index}")),
-                                copy::ACTION_CANCEL.get(),
-                                div()
-                                    .id(SharedString::from(format!("card-edit-cancel-{index}")))
-                                    .size(px(24.))
-                                    .rounded(RADIUS.control)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_color(style.muted())
-                                    .hover(|s| {
-                                        s.bg(rgb(palette.hover)).text_color(rgb(palette.text))
-                                    })
-                                    .on_click(cx.listener(|pane, _, window, cx| {
-                                        pane.cancel_editing(window, cx);
-                                    }))
-                                    .child(Icon::new(IconName::Close).size(px(13.))),
-                            ))
-                            .child(wall_tip(
-                                SharedString::from(format!("card-edit-save-tip-{index}")),
-                                copy::ACTION_SAVE.get(),
-                                div()
-                                    .id(SharedString::from(format!("card-edit-save-{index}")))
-                                    .size(px(24.))
-                                    .rounded(RADIUS.control)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(rgb(palette.accent))
-                                    .text_color(crate::theme::on_accent())
-                                    .on_click(cx.listener(|pane, _, window, cx| {
-                                        pane.commit_editing(window, cx);
-                                    }))
-                                    .child(Icon::new(IconName::Check).size(px(13.))),
-                            )),
-                    ),
-            )
-            .into_any_element()
     }
 
     fn render_new_thought_tile(&self, cx: &mut Context<Self>) -> AnyElement {

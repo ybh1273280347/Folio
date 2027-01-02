@@ -1,6 +1,7 @@
 # 卡片笔记（Card Notes）开发路线图
 
-> 状态：阶段一～三开发完成，待验收后合入 `main`（分支 `feat/card-notes`）  
+> 状态：阶段一～三开发完成，已通过卡片保存、跨视图同步与外部写入冲突的定向验收。
+>
 > 所属模块：Markdown / 知识空间 / Canvas / 全局排版设置
 
 ## 1. 设计目标
@@ -31,9 +32,9 @@
    - `src/files/kind.rs` 新增 `is_card_markdown`；
    - `src/files/operations.rs` 提供默认目录卡片创建及 `.card.md` ↔ `.md` 转换入口。
 3. **独立领域模块 `src/cards/`**
-   - `model.rs`：卡片元信息读取（`created` / `color` / `tags` / 正文）、6 色低饱和纸张色板、可见字符与媒体占位计数及单元测试；
+   - `model.rs`：卡片元信息读取（`created` / `updated` / `color` / `topics` / 正文）和纸张色板。`model/text.rs` 负责可见字符与媒体占位计数、预览文本；
    - `sticky.rs`：**跨场景统一便签容器组件**（低饱和纸面、极细边界、柔光阴影、手绘/正文字体、Markdown + LaTeX + 任务列表渲染、弱化标签与时间脚注、悬停纯图标动作条）；
-   - `wall.rs`：**卡片墙（灵感集）独立视图**（极简顶部栏 + 搜索/标签与颜色筛选/时间排序 + 顶部快速录入区 + 自适应多列瀑布流 + 末尾虚线「记下一个新想法」入口 + 卡片原地无框编辑）。
+   - `wall.rs` 管理灵感集状态和瀑布流布局，`wall/filters.rs`、`wall/compose.rs`、`wall/tiles.rs` 分别负责筛选、录入与编辑、卡片展示。
 4. **Workspace 与文件树接入**
    - `src/workspace/cards.rs` 参照全局图谱接入顶层卡片墙视图与侧栏入口；
    - 卡片墙优先叠加已打开的 `DocumentBuffer` 草稿，保存与删除走统一文档与回收站链路；
