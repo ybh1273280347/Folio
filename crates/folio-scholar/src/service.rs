@@ -680,6 +680,7 @@ mod tests {
                     status: self.s2_status,
                     final_url: req.url.to_owned(),
                     content_type: "application/json".into(),
+                    content_disposition: None,
                     body: self.s2_body.clone(),
                 })
             } else {
@@ -687,6 +688,7 @@ mod tests {
                     status: 200,
                     final_url: req.url.to_owned(),
                     content_type: "application/atom+xml".into(),
+                    content_disposition: None,
                     body: self.arxiv_body.clone(),
                 })
             }

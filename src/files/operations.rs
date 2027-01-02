@@ -485,6 +485,23 @@ fn unique_copy_file_target(
     unreachable!("unbounded range always produces a unique copy target")
 }
 
+/// Resolve a non-clobbering file path in `dest_dir` (`name.ext`, `name 2.ext`, ...),
+/// preserving compound extensions such as `.drawio.svg`.
+pub(crate) fn unique_import_file_target(dest_dir: &Path, file_name: &str) -> io::Result<PathBuf> {
+    let direct = dest_dir.join(file_name);
+    if !path_occupied(&direct)? {
+        return Ok(direct);
+    }
+    let (stem, ext) = split_copy_file_name(file_name);
+    for index in 2usize.. {
+        let candidate = dest_dir.join(format!("{stem} {index}{ext}"));
+        if !path_occupied(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("unbounded range always produces a unique import target")
+}
+
 fn unique_copy_folder_target(
     dest_dir: &Path,
     folder_name: &str,

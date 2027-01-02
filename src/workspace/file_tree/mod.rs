@@ -2,8 +2,11 @@
 
 #[cfg(windows)]
 mod open_with;
+mod import_modals;
 mod operations;
 mod render;
+
+use import_modals::ImportModalState;
 
 use super::Workspace;
 use crate::{
@@ -158,6 +161,7 @@ pub(super) struct FileTree {
     name_dialog_active: bool,
     name_dialog_presence: crate::ui::MotionPresence,
     name_input: Entity<InputState>,
+    import_modal: ImportModalState,
 }
 
 impl FileTree {
@@ -177,6 +181,7 @@ impl FileTree {
             }
             cx.notify();
         }).detach();
+        let import_modal = ImportModalState::new(window, cx);
         Self {
             files: Vec::new(),
             folders: Vec::new(),
@@ -212,6 +217,7 @@ impl FileTree {
             name_dialog_active: false,
             name_dialog_presence: crate::ui::MotionPresence::default(),
             name_input,
+            import_modal,
         }
     }
 
@@ -245,6 +251,7 @@ impl FileTree {
 
     pub(super) fn is_peek_locked(&self, window: &Window, cx: &App) -> bool {
         self.name_dialog_active
+            || self.import_modal.is_open()
             || self.tree_drag.is_some()
             || (self.searching && self.search_input.read(cx).focus_handle(cx).is_focused(window))
             || (cx.has_active_drag() && self.dragging_tree_item.load(Ordering::Relaxed))
@@ -262,8 +269,13 @@ impl FileTree {
         self.name_dialog_active
     }
 
+    pub(super) fn import_modal_open(&self) -> bool {
+        self.import_modal.is_open()
+    }
+
     pub(super) fn dismiss_overlays(&mut self) {
         self.name_dialog_active = false;
+        self.import_modal.dismiss();
         self.searching = false;
         if self
             .clipboard

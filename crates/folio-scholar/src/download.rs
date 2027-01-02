@@ -511,6 +511,7 @@ mod tests {
                 status: 200,
                 final_url: req.url.to_owned(),
                 content_type: self.content_type.to_owned(),
+                content_disposition: None,
                 body: self.body.clone(),
             })
         }

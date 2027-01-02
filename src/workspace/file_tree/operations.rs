@@ -461,11 +461,84 @@ impl Workspace {
         Ok(renamed)
     }
 
-    /// Copy native file drops and clipboard files through the same project destination rules.
+    /// Copy native file drops, clipboard files, and local file picker imports through the
+    /// same project destination rules (auto-numbering collisions without overwriting).
     pub(super) fn import_external_files(
         &mut self,
         paths: &[PathBuf],
         folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        self.import_external_files_with_options(paths, folder, false, window, cx)
+    }
+
+    pub(in crate::workspace) fn import_local_files_dialog(
+        &mut self,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let retry_folder = folder.clone();
+        match self.ensure_creatable_workspace(window, cx, move |app, window, cx| {
+            app.import_local_files_dialog(retry_folder, window, cx);
+        }) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.report(error, cx);
+                return;
+            }
+        }
+        let target_project_id = self.projects.directory().map(|p| p.id.clone());
+        let target_folder = folder.unwrap_or_default();
+        let supported = files::supported_dialog_extensions();
+        let supported_refs: Vec<&str> = supported.iter().map(String::as_str).collect();
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(window)
+            .set_title(crate::i18n::workspace::DIALOG_IMPORT_LOCAL_TITLE.get())
+            .add_filter(
+                crate::i18n::workspace::DIALOG_SUPPORTED_FILES.get(),
+                &supported_refs,
+            );
+        self.dialogs.set_native_open(true);
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = dialog.pick_files().await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.dialogs.set_native_open(false);
+                let Some(files_picked) = picked else {
+                    return;
+                };
+                if files_picked.is_empty() {
+                    return;
+                }
+                if app.projects.directory().map(|p| p.id.as_str()) != target_project_id.as_deref() {
+                    app.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
+                    return;
+                }
+                let paths: Vec<PathBuf> = files_picked
+                    .into_iter()
+                    .map(|handle| handle.path().to_path_buf())
+                    .collect();
+                if let Err(error) = app.import_external_files_with_options(
+                    &paths,
+                    &target_folder,
+                    true,
+                    window,
+                    cx,
+                ) {
+                    app.report(error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn import_external_files_with_options(
+        &mut self,
+        paths: &[PathBuf],
+        folder: &str,
+        open_single: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
@@ -474,9 +547,7 @@ impl Workspace {
         };
         let root = project.root_path();
         let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
-        let mut names = BTreeSet::new();
-        let mut copies = Vec::with_capacity(paths.len());
-        // Check the whole selection before copying so a name conflict rejects the batch.
+        // Validate every source before copying anything.
         for source in paths {
             if !source.is_absolute() || !source.metadata()?.is_file() {
                 return Err(io::Error::new(
@@ -490,31 +561,35 @@ impl Workspace {
                     crate::i18n::workspace::err_unsupported_file_type(source),
                 ));
             }
-            let name = source.file_name().expect("absolute file has a name");
-            let target = destination.join(name);
-            let exists = match target.symlink_metadata() {
-                Ok(_) => true,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
-            };
-            if exists || !names.insert(name.to_string_lossy().to_lowercase()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    crate::i18n::workspace::ERR_NAME_ALREADY_EXISTS.get(),
-                ));
-            }
-            copies.push((source, target));
         }
 
         let mut count = 0;
         let mut visible = BTreeSet::new();
-        let copied = copies.into_iter().try_for_each(|(source, target)| -> io::Result<()> {
-            // Publish only a complete file, even if another process creates the target meanwhile.
+        let copied = paths.iter().try_for_each(|source| -> io::Result<()> {
+            let name = source
+                .file_name()
+                .expect("absolute file has a name")
+                .to_string_lossy()
+                .into_owned();
+            // Publish only a complete file, auto-numbering collisions without clobbering.
             let mut staged = tempfile::NamedTempFile::new_in(&destination)?;
             io::copy(&mut std::fs::File::open(source)?, staged.as_file_mut())?;
-            staged.persist_noclobber(&target).map_err(|error| error.error)?;
+            let persisted_target = loop {
+                let target = files::unique_import_file_target(&destination, &name)?;
+                match staged.persist_noclobber(&target) {
+                    Ok(_) => break target,
+                    Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                        staged = error.file;
+                    }
+                    Err(error) => return Err(error.error),
+                }
+            };
             count += 1;
-            let relative = Path::new(folder).join(target.file_name().expect("import target has name"));
+            let relative = Path::new(folder).join(
+                persisted_target
+                    .file_name()
+                    .expect("import target has name"),
+            );
             let relative = relative.to_string_lossy().replace('\\', "/");
             self.expand_ancestors(&relative);
             visible.insert(relative);
@@ -526,6 +601,9 @@ impl Workspace {
         // Earlier files are already published if a later copy fails. Show them in the tree.
         self.trash.dismiss();
         let refreshed = self.refresh_files(window, cx);
+        let single_rel = (open_single && visible.len() == 1)
+            .then(|| visible.first().cloned())
+            .flatten();
         self.tree.focused_file = visible.first().cloned();
         self.tree.focused_folder = None;
         self.tree.selected_files = visible;
@@ -533,6 +611,13 @@ impl Workspace {
         cx.notify();
         copied?;
         refreshed?;
+        if let Some(rel) = single_rel {
+            let file = files::ProjectFile {
+                kind: files::FileKind::for_open_path(Path::new(&rel)),
+                path: rel,
+            };
+            self.open_file(&file, window, cx)?;
+        }
         self.report(crate::i18n::workspace::report_imported_files(count), cx);
         Ok(())
     }
@@ -693,7 +778,7 @@ impl Workspace {
         self.new_preset_in("md", None, window, cx)
     }
 
-    fn ensure_creatable_workspace(
+    pub(super) fn ensure_creatable_workspace(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -809,11 +894,57 @@ impl Workspace {
                 }),
             );
         }
-        menu
+        Self::append_import_menu_items(
+            menu.separator()
+                .label(crate::i18n::workspace::MENU_IMPORT_SECTION.get()),
+            app,
+            folder,
+        )
+    }
+
+    fn append_import_menu_items(
+        menu: crate::ui::FolioMenu,
+        app: Entity<Self>,
+        folder: Option<String>,
+    ) -> crate::ui::FolioMenu {
+        let local_app = app.clone();
+        let local_folder = folder.clone();
+        let url_app = app.clone();
+        let url_folder = folder.clone();
+        let scholar_app = app;
+        let scholar_folder = folder;
+        menu.item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_LOCAL.get())
+                .icon(IconName::FolderOpen)
+                .on_click(move |_, window, cx| {
+                    local_app.update(cx, |app, cx| {
+                        app.import_local_files_dialog(local_folder.clone(), window, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_URL.get())
+                .icon(IconName::Globe)
+                .on_click(move |_, window, cx| {
+                    url_app.update(cx, |app, cx| {
+                        app.open_url_import_modal(url_folder.clone(), window, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_SCHOLAR.get())
+                .icon(IconName::BookOpenText)
+                .on_click(move |_, window, cx| {
+                    scholar_app.update(cx, |app, cx| {
+                        app.open_scholar_import_modal(scholar_folder.clone(), window, cx);
+                    });
+                }),
+        )
     }
 
     /// Context-menu create section shared by folders and the project root empty area:
-    /// primary `.md` note, new folder, and remaining formats tucked into "New Other >".
+    /// primary `.md` note, new folder, remaining formats under "New Other >",
+    /// and import sources under "Import >".
     pub(super) fn populate_new_menu_grouped(
         menu: crate::ui::FolioMenu,
         app: Entity<Self>,
@@ -826,7 +957,9 @@ impl Workspace {
             .as_ref()
             .map_or_else(String::new, |folder| format!("{folder}/"));
         let other_app = app.clone();
-        let other_folder = folder;
+        let other_folder = folder.clone();
+        let import_app = app;
+        let import_folder = folder;
         menu.item(
             new_file_menu_item(crate::i18n::workspace::MENU_NEW_NOTE.get(), || {
                 crate::ui::file_icon("untitled.md", false, false)
@@ -883,6 +1016,60 @@ impl Workspace {
                 },
             )
             .icon(IconName::Plus),
+        )
+        .item(
+            FolioMenuItem::submenu(
+                crate::i18n::workspace::MENU_IMPORT_SECTION.get(),
+                move |sub| {
+                    let local_app = import_app.clone();
+                    let local_folder = import_folder.clone();
+                    let url_app = import_app.clone();
+                    let url_folder = import_folder.clone();
+                    let scholar_app = import_app.clone();
+                    let scholar_folder = import_folder.clone();
+                    sub.min_w(px(196.))
+                        .item(
+                            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_LOCAL.get())
+                                .icon(IconName::FolderOpen)
+                                .on_click(move |_, window, cx| {
+                                    local_app.update(cx, |app, cx| {
+                                        app.import_local_files_dialog(
+                                            local_folder.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .item(
+                            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_URL.get())
+                                .icon(IconName::Globe)
+                                .on_click(move |_, window, cx| {
+                                    url_app.update(cx, |app, cx| {
+                                        app.open_url_import_modal(
+                                            url_folder.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .item(
+                            FolioMenuItem::new(crate::i18n::workspace::MENU_IMPORT_SCHOLAR.get())
+                                .icon(IconName::BookOpenText)
+                                .on_click(move |_, window, cx| {
+                                    scholar_app.update(cx, |app, cx| {
+                                        app.open_scholar_import_modal(
+                                            scholar_folder.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                },
+            )
+            .icon(IconName::Download),
         )
     }
 

@@ -18,6 +18,7 @@ pub struct HttpResponse {
     pub status: u16,
     pub final_url: String,
     pub content_type: String,
+    pub content_disposition: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -203,9 +204,10 @@ fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
             WINHTTP_DECOMPRESSION_FLAG_DEFLATE, WINHTTP_DECOMPRESSION_FLAG_GZIP,
             WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
             WINHTTP_OPTION_DECOMPRESSION, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_URL,
-            WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-            WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+            WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_QUERY_CONTENT_TYPE,
+            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect,
+            WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+            WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
         },
         core::{HSTRING, PCWSTR},
     };
@@ -335,6 +337,10 @@ fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
         .unwrap_or_else(|| req.url.to_owned());
     let content_type = query_header_wstring(request.0, WINHTTP_QUERY_CONTENT_TYPE)
         .unwrap_or_default();
+    let content_disposition =
+        query_header_wstring(request.0, WINHTTP_QUERY_CONTENT_DISPOSITION)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
 
     let mut body = Vec::new();
     let mut buf = [0u8; 32 * 1024];
@@ -371,6 +377,7 @@ fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
         status: status as u16,
         final_url,
         content_type,
+        content_disposition,
         body,
     })
 }
@@ -506,6 +513,7 @@ fn send_curl(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
         status,
         final_url,
         content_type,
+        content_disposition: None,
         body: raw[..p1].to_vec(),
     })
 }
