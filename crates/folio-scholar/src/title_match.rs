@@ -50,13 +50,122 @@ pub fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Compute normalized Levenshtein similarity in `[0.0, 1.0]` with bounded work for long strings.
-pub fn levenshtein_ratio(a: &str, b: &str) -> f64 {
-    if a == b {
-        return 1.0;
+/// Reusable scratch buffers for zero-allocation batch candidate scoring.
+#[derive(Default)]
+pub struct TitleScoreScratch {
+    cand_chars: Vec<char>,
+    lev_prev: Vec<usize>,
+    lev_curr: Vec<usize>,
+}
+
+/// Precomputed query state for fast multi-candidate title relevance scoring.
+pub struct PreparedTitleQuery<'a> {
+    normalized_query: &'a str,
+    query_tokens: HashSet<&'a str>,
+    query_chars: Vec<char>,
+}
+
+impl<'a> PreparedTitleQuery<'a> {
+    pub fn new(normalized_query: &'a str, query_tokens: &'a [String]) -> Self {
+        let mut set = HashSet::with_capacity(query_tokens.len());
+        for tok in query_tokens {
+            set.insert(tok.as_str());
+        }
+        let query_chars = normalized_query.chars().take(180).collect();
+        Self {
+            normalized_query,
+            query_tokens: set,
+            query_chars,
+        }
     }
-    let a_chars: Vec<char> = a.chars().take(180).collect();
-    let b_chars: Vec<char> = b.chars().take(180).collect();
+
+    pub fn score_candidate(
+        &self,
+        candidate_normalized_title: &str,
+        candidate_authors_lower: &str,
+        fts_rank_boost: f64,
+        citation_count: Option<i64>,
+        compute_edit_distance: bool,
+        scratch: &mut TitleScoreScratch,
+    ) -> f64 {
+        if self.normalized_query.is_empty() {
+            return 0.0;
+        }
+
+        // 1. Exact normalized title match always wins decisively.
+        let is_exact = candidate_normalized_title == self.normalized_query;
+        let mut base = if is_exact {
+            10.0
+        } else if candidate_normalized_title.starts_with(self.normalized_query) {
+            6.5
+        } else if candidate_normalized_title.contains(self.normalized_query) {
+            5.0
+        } else {
+            0.0
+        };
+
+        // 2. Token coverage & Jaccard overlap using borrowed `&str` slices (no String allocations).
+        if !self.query_tokens.is_empty() {
+            let mut cand_tokens: HashSet<&str> = HashSet::new();
+            for tok in candidate_normalized_title.split(|c: char| !c.is_alphanumeric()) {
+                if !tok.is_empty() {
+                    cand_tokens.insert(tok);
+                }
+            }
+            if !cand_tokens.is_empty() {
+                let hits = self
+                    .query_tokens
+                    .iter()
+                    .filter(|t| cand_tokens.contains(**t))
+                    .count();
+                let coverage = hits as f64 / self.query_tokens.len() as f64;
+                let union = self.query_tokens.len() + cand_tokens.len() - hits;
+                let jaccard = if union > 0 {
+                    hits as f64 / union as f64
+                } else {
+                    0.0
+                };
+                base += coverage * 3.0 + jaccard * 2.0;
+
+                // Small author match bonus when query mentions author surname alongside title words.
+                if !candidate_authors_lower.is_empty() {
+                    let author_hits = self
+                        .query_tokens
+                        .iter()
+                        .filter(|t| t.len() >= 3 && candidate_authors_lower.contains(**t))
+                        .count();
+                    if author_hits > 0 {
+                        base += (author_hits as f64 / self.query_tokens.len() as f64) * 1.2;
+                    }
+                }
+            }
+        }
+
+        // 3. Edit-distance similarity for fuzzy / slightly misspelled titles.
+        let edit_sim = if is_exact {
+            1.0
+        } else if compute_edit_distance {
+            levenshtein_ratio_prepared(&self.query_chars, candidate_normalized_title, scratch)
+        } else {
+            0.0
+        };
+        base += edit_sim * 2.5 + fts_rank_boost.clamp(0.0, 2.0);
+
+        // 4. Gentle bounded citation prior (matching wisepen-scholar-service's smooth boost).
+        let citations = citation_count.unwrap_or(0).max(0) as f64;
+        let prior = 1.0 + 0.18 * (citations / (citations + 100.0));
+        base * prior
+    }
+}
+
+fn levenshtein_ratio_prepared(
+    a_chars: &[char],
+    b: &str,
+    scratch: &mut TitleScoreScratch,
+) -> f64 {
+    scratch.cand_chars.clear();
+    scratch.cand_chars.extend(b.chars().take(180));
+    let b_chars = &scratch.cand_chars;
     let max_len = a_chars.len().max(b_chars.len());
     if max_len == 0 {
         return 1.0;
@@ -65,18 +174,34 @@ pub fn levenshtein_ratio(a: &str, b: &str) -> f64 {
         return 0.0;
     }
 
-    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
-    let mut curr = vec![0usize; b_chars.len() + 1];
+    let cols = b_chars.len() + 1;
+    scratch.lev_prev.clear();
+    scratch.lev_prev.extend(0..cols);
+    scratch.lev_curr.resize(cols, 0);
+
     for (i, &ca) in a_chars.iter().enumerate() {
-        curr[0] = i + 1;
+        scratch.lev_curr[0] = i + 1;
         for (j, &cb) in b_chars.iter().enumerate() {
             let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            let del = scratch.lev_prev[j + 1] + 1;
+            let ins = scratch.lev_curr[j] + 1;
+            let sub = scratch.lev_prev[j] + cost;
+            scratch.lev_curr[j + 1] = del.min(ins).min(sub);
         }
-        std::mem::swap(&mut prev, &mut curr);
+        std::mem::swap(&mut scratch.lev_prev, &mut scratch.lev_curr);
     }
-    let dist = prev[b_chars.len()];
+    let dist = scratch.lev_prev[b_chars.len()];
     1.0 - (dist as f64 / max_len as f64)
+}
+
+/// Compute normalized Levenshtein similarity in `[0.0, 1.0]` with bounded work for long strings.
+pub fn levenshtein_ratio(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    let a_chars: Vec<char> = a.chars().take(180).collect();
+    let mut scratch = TitleScoreScratch::default();
+    levenshtein_ratio_prepared(&a_chars, b, &mut scratch)
 }
 
 /// Compute composite title relevance score combining exact match, prefix/substring containment,
@@ -89,62 +214,16 @@ pub fn score_title_candidate(
     fts_rank_boost: f64,
     citation_count: Option<i64>,
 ) -> f64 {
-    if normalized_query.is_empty() {
-        return 0.0;
-    }
-
-    // 1. Exact normalized title match always wins decisively.
-    let mut base = if candidate_normalized_title == normalized_query {
-        10.0
-    } else if candidate_normalized_title.starts_with(normalized_query) {
-        6.5
-    } else if candidate_normalized_title.contains(normalized_query) {
-        5.0
-    } else {
-        0.0
-    };
-
-    // 2. Token coverage & Jaccard overlap.
-    let cand_tokens: HashSet<String> = candidate_normalized_title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|tok| !tok.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if !query_tokens.is_empty() && !cand_tokens.is_empty() {
-        let q_set: HashSet<&str> = query_tokens.iter().map(String::as_str).collect();
-        let hits = q_set
-            .iter()
-            .filter(|t| cand_tokens.contains(**t))
-            .count();
-        let coverage = hits as f64 / q_set.len() as f64;
-        let union = q_set.len() + cand_tokens.len() - hits;
-        let jaccard = if union > 0 {
-            hits as f64 / union as f64
-        } else {
-            0.0
-        };
-        base += coverage * 3.0 + jaccard * 2.0;
-
-        // Small author match bonus when query mentions author surname alongside title words.
-        if !candidate_authors_lower.is_empty() {
-            let author_hits = q_set
-                .iter()
-                .filter(|t| t.len() >= 3 && candidate_authors_lower.contains(**t))
-                .count();
-            if author_hits > 0 {
-                base += (author_hits as f64 / q_set.len() as f64) * 1.2;
-            }
-        }
-    }
-
-    // 3. Edit-distance similarity for fuzzy / slightly misspelled titles.
-    let edit_sim = levenshtein_ratio(normalized_query, candidate_normalized_title);
-    base += edit_sim * 2.5 + fts_rank_boost.clamp(0.0, 2.0);
-
-    // 4. Gentle bounded citation prior (matching wisepen-scholar-service's smooth boost).
-    let citations = citation_count.unwrap_or(0).max(0) as f64;
-    let prior = 1.0 + 0.18 * (citations / (citations + 100.0));
-    base * prior
+    let prepared = PreparedTitleQuery::new(normalized_query, query_tokens);
+    let mut scratch = TitleScoreScratch::default();
+    prepared.score_candidate(
+        candidate_normalized_title,
+        candidate_authors_lower,
+        fts_rank_boost,
+        citation_count,
+        true,
+        &mut scratch,
+    )
 }
 
 /// Build a safe FTS5 `MATCH` query from user tokens (prefix-matching the last token for live search).

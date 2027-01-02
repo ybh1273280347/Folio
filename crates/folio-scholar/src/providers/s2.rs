@@ -1,7 +1,10 @@
 //! Semantic Scholar Graph API client (direct search, autocomplete, title match, and batch enrichment).
 
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -21,12 +24,14 @@ use crate::{
 const S2_BASE: &str = "https://api.semanticscholar.org/graph/v1";
 const S2_TIMEOUT: Duration = Duration::from_secs(16);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const PACE_POLL_SLICE: Duration = Duration::from_millis(40);
 const S2_FIELDS: &str = "paperId,externalIds,url,title,abstract,authors,year,publicationDate,venue,publicationVenue,citationCount,influentialCitationCount,tldr,openAccessPdf,citationStyles,fieldsOfStudy";
 
 #[derive(Clone, Debug)]
 pub enum S2Error {
     RateLimited(String),
     NotFound,
+    Cancelled,
     Transport(String),
     Protocol(String),
 }
@@ -36,6 +41,7 @@ impl std::fmt::Display for S2Error {
         match self {
             Self::RateLimited(m) => write!(f, "Semantic Scholar rate limited: {m}"),
             Self::NotFound => write!(f, "Semantic Scholar returned 404"),
+            Self::Cancelled => write!(f, "Semantic Scholar request cancelled"),
             Self::Transport(m) => write!(f, "Semantic Scholar transport error: {m}"),
             Self::Protocol(m) => write!(f, "Semantic Scholar protocol error: {m}"),
         }
@@ -66,23 +72,44 @@ impl S2Client {
         }
     }
 
-    fn pace(&self, has_api_key: bool) {
+    /// Cooperative pacing that never holds the mutex while sleeping and aborts promptly
+    /// if `cancel` is triggered without consuming a rate-limit slot.
+    fn pace(&self, has_api_key: bool, cancel: Option<&AtomicBool>) -> bool {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return false;
+        }
         if !self.enforce_pacing {
-            return;
+            return true;
         }
         let interval = if has_api_key {
             Duration::from_millis(1050)
         } else {
             Duration::from_millis(1600)
         };
-        let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = *guard {
-            let elapsed = prev.elapsed();
-            if elapsed < interval {
-                std::thread::sleep(interval - elapsed);
+        loop {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
+            let wait = {
+                let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(prev) = *guard {
+                    let elapsed = prev.elapsed();
+                    if elapsed < interval {
+                        Some(interval - elapsed)
+                    } else {
+                        *guard = Some(Instant::now());
+                        None
+                    }
+                } else {
+                    *guard = Some(Instant::now());
+                    None
+                }
+            };
+            match wait {
+                None => return true,
+                Some(rem) => std::thread::sleep(rem.min(PACE_POLL_SLICE)),
             }
         }
-        *guard = Some(Instant::now());
     }
 
     fn build_headers<'a>(api_key: Option<&'a str>, is_json_post: bool) -> Vec<(&'a str, &'a str)> {
@@ -104,12 +131,25 @@ impl S2Client {
         api_key: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AutocompleteItem>, S2Error> {
+        self.autocomplete_cancellable(transport, query_text, api_key, limit, None)
+    }
+
+    pub fn autocomplete_cancellable(
+        &self,
+        transport: &dyn HttpTransport,
+        query_text: &str,
+        api_key: Option<&str>,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<AutocompleteItem>, S2Error> {
         let trimmed = query_text.trim();
         if trimmed.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        self.pace(has_key);
+        if !self.pace(has_key, cancel) {
+            return Err(S2Error::Cancelled);
+        }
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("query", trimmed)
@@ -166,6 +206,18 @@ impl S2Client {
         api_key: Option<&str>,
         limit: usize,
     ) -> Result<S2SearchOutput, S2Error> {
+        self.search_cancellable(transport, query_text, filter, api_key, limit, None)
+    }
+
+    pub fn search_cancellable(
+        &self,
+        transport: &dyn HttpTransport,
+        query_text: &str,
+        filter: &SearchFilter,
+        api_key: Option<&str>,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<S2SearchOutput, S2Error> {
         let trimmed = query_text.trim();
         if trimmed.is_empty() || limit == 0 {
             return Ok(S2SearchOutput {
@@ -174,7 +226,9 @@ impl S2Client {
             });
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        self.pace(has_key);
+        if !self.pace(has_key, cancel) {
+            return Err(S2Error::Cancelled);
+        }
 
         let mut ser = form_urlencoded::Serializer::new(String::new());
         ser.append_pair("query", trimmed);
@@ -257,7 +311,9 @@ impl S2Client {
             return Ok(None);
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        self.pace(has_key);
+        if !self.pace(has_key, None) {
+            return Err(S2Error::Cancelled);
+        }
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("query", trimmed)
@@ -296,11 +352,23 @@ impl S2Client {
         ids: &[PaperId],
         api_key: Option<&str>,
     ) -> Result<Vec<Option<Paper>>, S2Error> {
+        self.lookup_batch_cancellable(transport, ids, api_key, None)
+    }
+
+    pub fn lookup_batch_cancellable(
+        &self,
+        transport: &dyn HttpTransport,
+        ids: &[PaperId],
+        api_key: Option<&str>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Option<Paper>>, S2Error> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let has_key = api_key.is_some_and(|k| !k.trim().is_empty());
-        self.pace(has_key);
+        if !self.pace(has_key, cancel) {
+            return Err(S2Error::Cancelled);
+        }
 
         let qs = form_urlencoded::Serializer::new(String::new())
             .append_pair("fields", S2_FIELDS)

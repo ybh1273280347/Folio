@@ -2,7 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -35,11 +38,11 @@ use crate::{
 #[derive(Clone, Debug)]
 pub enum ScholarPaneEvent {
     ImportPdf {
-        paper: Paper,
+        paper: Arc<Paper>,
         custom_dir: bool,
     },
     ImportLatex {
-        paper: Paper,
+        paper: Arc<Paper>,
         as_new_project: bool,
         custom_dir: bool,
     },
@@ -48,6 +51,118 @@ pub enum ScholarPaneEvent {
         split: bool,
     },
     OpenApiSettings,
+}
+
+#[derive(Clone)]
+struct PreparedPaperCard {
+    paper: Arc<Paper>,
+    paper_key: SharedString,
+    title: SharedString,
+    authors_short: SharedString,
+    authors_full: SharedString,
+    hidden_authors: usize,
+    meta_line: SharedString,
+    tldr: Option<SharedString>,
+    abstract_preview: Option<SharedString>,
+    abstract_full: Option<SharedString>,
+    abstract_truncated: bool,
+    extras_line: Option<SharedString>,
+    citations_label: Option<SharedString>,
+    has_pdf: bool,
+    has_latex: bool,
+    web_url: Option<String>,
+}
+
+impl PreparedPaperCard {
+    fn from_paper(paper: Paper) -> Self {
+        let total_authors = paper.authors.len();
+        let authors_full: SharedString = paper.authors.join(", ").into();
+        let (authors_short, hidden_authors) = if total_authors <= 6 {
+            (authors_full.clone(), 0)
+        } else {
+            (paper.authors[..6].join(", ").into(), total_authors - 6)
+        };
+
+        let mut meta_parts: Vec<String> = Vec::with_capacity(4);
+        if let Some(date) = paper.published_date.as_deref() {
+            meta_parts.push(date.get(0..7).unwrap_or(date).to_owned());
+        } else if let Some(y) = paper.effective_year() {
+            meta_parts.push(y.to_string());
+        }
+        if !paper.categories.is_empty() {
+            let cats = paper
+                .categories
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            meta_parts.push(cats);
+        }
+        if let Some(venue) = paper.display_venue() {
+            meta_parts.push(venue.to_owned());
+        }
+        if let Some(arxiv) = paper.arxiv_id.as_deref() {
+            let id_label = match paper.latest_version.as_deref() {
+                Some(v) => format!("arXiv:{arxiv}{v}"),
+                None => format!("arXiv:{arxiv}"),
+            };
+            meta_parts.push(id_label);
+        }
+        let meta_line: SharedString = meta_parts.join("  ·  ").into();
+
+        let (abstract_preview, abstract_full, abstract_truncated) =
+            if let Some(abs) = paper.abstract_text.as_deref() {
+                let (preview, truncated) = truncate_chars(abs, 260);
+                let full: SharedString = abs.to_owned().into();
+                let preview_shared: SharedString = if truncated {
+                    preview.into()
+                } else {
+                    full.clone()
+                };
+                (Some(preview_shared), Some(full), truncated)
+            } else {
+                (None, None, false)
+            };
+
+        let mut extras: Vec<String> = Vec::new();
+        if let Some(doi) = paper.doi.as_deref() {
+            extras.push(format!("DOI: {doi}"));
+        }
+        if let Some(comments) = paper.comments.as_deref() {
+            extras.push(comments.to_owned());
+        }
+        let extras_line = (!extras.is_empty()).then(|| SharedString::from(extras.join("  ·  ")));
+
+        let citations_label = paper
+            .citation_count
+            .map(|c| SharedString::from(format_citations(c)));
+        let tldr = paper.tldr.as_deref().map(|t| SharedString::from(t.to_owned()));
+        let has_pdf = paper.best_pdf_url().is_some();
+        let has_latex = paper.latex_source_url().is_some();
+        let web_url = paper.best_web_url();
+        let paper_key: SharedString = paper.paper_key.clone().into();
+        let title: SharedString = paper.title.clone().into();
+
+        Self {
+            paper: Arc::new(paper),
+            paper_key,
+            title,
+            authors_short,
+            authors_full,
+            hidden_authors,
+            meta_line,
+            tldr,
+            abstract_preview,
+            abstract_full,
+            abstract_truncated,
+            extras_line,
+            citations_label,
+            has_pdf,
+            has_latex,
+            web_url,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -132,14 +247,17 @@ pub struct ScholarPane {
     autocomplete_items: Vec<AutocompleteItem>,
     autocomplete_open: bool,
     autocomplete_gen: u64,
+    autocomplete_cancel: Option<Arc<AtomicBool>>,
     autocomplete_task: Task<()>,
 
-    results: Vec<Paper>,
+    results: Vec<PreparedPaperCard>,
     total_hint: Option<usize>,
     searching_online: bool,
     enriching_metrics: bool,
     warning: Option<String>,
     search_gen: u64,
+    search_cancel: Option<Arc<AtomicBool>>,
+    enrich_cancel: Option<Arc<AtomicBool>>,
     search_task: Task<()>,
     enrich_task: Task<()>,
 
@@ -232,6 +350,7 @@ impl ScholarPane {
             autocomplete_items: Vec::new(),
             autocomplete_open: false,
             autocomplete_gen: 0,
+            autocomplete_cancel: None,
             autocomplete_task: Task::ready(()),
             results: Vec::new(),
             total_hint: None,
@@ -239,6 +358,8 @@ impl ScholarPane {
             enriching_metrics: false,
             warning: None,
             search_gen: 0,
+            search_cancel: None,
+            enrich_cancel: None,
             search_task: Task::ready(()),
             enrich_task: Task::ready(()),
             expanded_cards: HashSet::new(),
@@ -328,12 +449,19 @@ impl ScholarPane {
 
     pub fn mark_latex_pdf_only(&mut self, paper_key: &str, cx: &mut Context<Self>) {
         self.busy_downloads.remove(paper_key);
-        if let Some(svc) = &self.service {
-            let _ = svc.set_latex_source_status(paper_key, LatexSourceStatus::PdfOnly);
+        if let Some(svc) = self.service.clone() {
+            let key_bg = paper_key.to_owned();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = svc.set_latex_source_status(&key_bg, LatexSourceStatus::PdfOnly);
+                })
+                .detach();
         }
-        for paper in &mut self.results {
-            if paper.paper_key == paper_key {
-                paper.latex_source_status = LatexSourceStatus::PdfOnly;
+        for card in &mut self.results {
+            if card.paper.paper_key == paper_key {
+                let mut updated = (*card.paper).clone();
+                updated.latex_source_status = LatexSourceStatus::PdfOnly;
+                *card = PreparedPaperCard::from_paper(updated);
             }
         }
         cx.notify();
@@ -360,6 +488,9 @@ impl ScholarPane {
     }
 
     fn on_search_input_changed(&mut self, raw: String, cx: &mut Context<Self>) {
+        if let Some(prev) = self.autocomplete_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
         let trimmed = raw.trim().to_owned();
         if trimmed.len() < 2 {
             self.autocomplete_items.clear();
@@ -373,6 +504,8 @@ impl ScholarPane {
         self.autocomplete_gen = self.autocomplete_gen.wrapping_add(1);
         let seq = self.autocomplete_gen;
         let mode = self.mode;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.autocomplete_cancel = Some(Arc::clone(&cancel));
 
         self.autocomplete_task = cx.spawn(async move |this, cx| {
             let delay = match mode {
@@ -380,18 +513,34 @@ impl ScholarPane {
                 SearchMode::SemanticScholar => Duration::from_millis(240),
             };
             cx.background_executor().timer(delay).await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let cancel_bg = Arc::clone(&cancel);
             let items = cx
                 .background_executor()
                 .spawn(async move {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        return Vec::new();
+                    }
                     match mode {
                         SearchMode::Arxiv => svc.autocomplete_local(&trimmed, 6).unwrap_or_default(),
                         SearchMode::SemanticScholar => svc
-                            .autocomplete_s2(&trimmed, 6)
-                            .or_else(|_| svc.autocomplete_local(&trimmed, 6))
+                            .autocomplete_s2_cancellable(&trimmed, 6, Some(cancel_bg.as_ref()))
+                            .or_else(|_| {
+                                if cancel_bg.load(Ordering::Relaxed) {
+                                    Ok(Vec::new())
+                                } else {
+                                    svc.autocomplete_local(&trimmed, 6)
+                                }
+                            })
                             .unwrap_or_default(),
                     }
                 })
                 .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = this.update(cx, |pane, cx| {
                 if pane.autocomplete_gen != seq {
                     return;
@@ -420,6 +569,16 @@ impl ScholarPane {
     }
 
     fn execute_search(&mut self, raw: String, force_refresh: bool, cx: &mut Context<Self>) {
+        if let Some(prev) = self.autocomplete_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        if let Some(prev) = self.search_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        if let Some(prev) = self.enrich_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+
         let trimmed = raw.trim().to_owned();
         self.active_query = trimmed.clone();
         self.autocomplete_open = false;
@@ -440,44 +599,66 @@ impl ScholarPane {
 
         self.search_gen = self.search_gen.wrapping_add(1);
         let seq = self.search_gen;
+        let mode = self.mode;
         let query = SearchQuery {
             text: trimmed.clone(),
-            mode: self.mode,
+            mode,
             filter: self.filter.clone(),
             limit: 20,
             force_refresh,
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search_cancel = Some(Arc::clone(&cancel));
 
-        // Record recent query synchronously (fast SQLite write) & update list.
-        svc.record_recent_query(&trimmed, self.mode);
-        if let Ok(recents) = svc.list_recent_queries(6) {
-            self.recent_queries = recents;
-        }
-
-        // Phase 1: Instant local / cached results (never blocks on network).
+        // Phase 1: Instant local / cached results + recent query persistence off the UI thread.
         let imm_svc = svc.clone();
         let imm_q = query.clone();
+        let recent_text = trimmed.clone();
         self.search_task = cx.spawn(async move |this, cx| {
-            let immediate = cx
+            let (immediate, recents) = cx
                 .background_executor()
-                .spawn(async move { imm_svc.search_immediate(&imm_q) })
+                .spawn(async move {
+                    let imm = imm_svc.search_immediate(&imm_q).map(|out| {
+                        let prepared: Vec<PreparedPaperCard> = out
+                            .response
+                            .papers
+                            .into_iter()
+                            .map(PreparedPaperCard::from_paper)
+                            .collect();
+                        (
+                            prepared,
+                            out.response.total_hint,
+                            out.response.warning,
+                            out.response.needs_online_supplement,
+                            out.response.stale,
+                            out.enrich_keys,
+                        )
+                    });
+                    let recents = imm_svc.record_and_list_recent_queries(&recent_text, mode, 6).ok();
+                    (imm, recents)
+                })
                 .await;
+
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
 
             let mut need_online = force_refresh;
             let mut enrich_keys = Vec::new();
             let _ = this.update(cx, |pane, cx| {
+                if let Some(recents) = recents {
+                    pane.recent_queries = recents;
+                }
                 if pane.search_gen != seq {
                     return;
                 }
                 match immediate {
-                    Ok(out) => {
-                        pane.results = out.response.papers;
-                        pane.total_hint = out.response.total_hint;
-                        pane.warning = out.response.warning;
-                        need_online = force_refresh
-                            || out.response.needs_online_supplement
-                            || out.response.stale;
-                        enrich_keys = out.enrich_keys;
+                    Ok((prepared, total_hint, warning, needs_supp, stale, keys)) => {
+                        pane.results = prepared;
+                        pane.total_hint = total_hint;
+                        pane.warning = warning;
+                        need_online = force_refresh || needs_supp || stale;
+                        enrich_keys = keys;
                         pane.searching_online = need_online;
                     }
                     Err(err) => {
@@ -498,17 +679,36 @@ impl ScholarPane {
                 });
             }
 
-            if !need_online {
+            if !need_online || cancel.load(Ordering::Relaxed) {
                 return;
             }
 
-            // Phase 2: Background online SWR refresh / live query.
+            // Phase 2: Background online SWR refresh / live query (cancellable during pacing).
             let online_svc = svc.clone();
             let online_q = query.clone();
+            let cancel_bg = Arc::clone(&cancel);
             let online = cx
                 .background_executor()
-                .spawn(async move { online_svc.search_online(&online_q) })
+                .spawn(async move {
+                    let resp = online_svc
+                        .search_online_cancellable(&online_q, Some(cancel_bg.as_ref()))?;
+                    let new_enrich = if online_q.mode == SearchMode::Arxiv {
+                        online_svc.pending_enrich_keys(&resp.papers, force_refresh)
+                    } else {
+                        Vec::new()
+                    };
+                    let prepared: Vec<PreparedPaperCard> = resp
+                        .papers
+                        .into_iter()
+                        .map(PreparedPaperCard::from_paper)
+                        .collect();
+                    Ok::<_, String>((prepared, resp.total_hint, resp.warning, new_enrich))
+                })
                 .await;
+
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
 
             let _ = this.update(cx, |pane, cx| {
                 if pane.search_gen != seq {
@@ -516,21 +716,16 @@ impl ScholarPane {
                 }
                 pane.searching_online = false;
                 match online {
-                    Ok(resp) => {
-                        if !resp.papers.is_empty() || pane.results.is_empty() {
-                            let new_enrich = if query.mode == SearchMode::Arxiv {
-                                svc.pending_enrich_keys(&resp.papers, force_refresh)
-                            } else {
-                                Vec::new()
-                            };
-                            pane.results = resp.papers;
-                            pane.total_hint = resp.total_hint;
+                    Ok((prepared, total_hint, warning, new_enrich)) => {
+                        if !prepared.is_empty() || pane.results.is_empty() {
+                            pane.results = prepared;
+                            pane.total_hint = total_hint;
                             if !new_enrich.is_empty() {
                                 pane.trigger_batch_enrichment(new_enrich, force_refresh, cx);
                             }
                         }
-                        if resp.warning.is_some() {
-                            pane.warning = resp.warning;
+                        if warning.is_some() {
+                            pane.warning = warning;
                         }
                     }
                     Err(err) => {
@@ -549,6 +744,9 @@ impl ScholarPane {
         force: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(prev) = self.enrich_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
         if paper_keys.is_empty() {
             return;
         }
@@ -556,31 +754,50 @@ impl ScholarPane {
             return;
         };
         let seq = self.search_gen;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.enrich_cancel = Some(Arc::clone(&cancel));
         self.enriching_metrics = true;
         self.enrich_task = cx.spawn(async move |this, cx| {
             // Short coalesce window so rapid filter tweaks don't fire wasted S2 batches.
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let cancel_bg = Arc::clone(&cancel);
             let result = cx
                 .background_executor()
-                .spawn(async move { svc.enrich_metrics_batch(&paper_keys, force) })
+                .spawn(async move {
+                    let updated = svc.enrich_metrics_batch_cancellable(
+                        &paper_keys,
+                        force,
+                        Some(cancel_bg.as_ref()),
+                    )?;
+                    let map: HashMap<String, PreparedPaperCard> = updated
+                        .into_iter()
+                        .map(|p| {
+                            let key = p.paper_key.clone();
+                            (key, PreparedPaperCard::from_paper(p))
+                        })
+                        .collect();
+                    Ok::<_, String>(map)
+                })
                 .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = this.update(cx, |pane, cx| {
                 if pane.search_gen != seq {
                     return;
                 }
                 pane.enriching_metrics = false;
-                if let Ok(updated) = result
-                    && !updated.is_empty()
+                if let Ok(mut map) = result
+                    && !map.is_empty()
                 {
-                    let map: HashMap<String, Paper> = updated
-                        .into_iter()
-                        .map(|p| (p.paper_key.clone(), p))
-                        .collect();
                     for item in &mut pane.results {
-                        if let Some(fresh) = map.get(&item.paper_key) {
-                            *item = fresh.clone();
+                        if let Some(fresh) = map.remove(item.paper.paper_key.as_str()) {
+                            *item = fresh;
                         }
                     }
                 }
@@ -601,13 +818,16 @@ impl ScholarPane {
             let key_bg = paper_key.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { svc.refresh_paper(&key_bg) })
+                .spawn(async move {
+                    svc.refresh_paper(&key_bg)
+                        .map(|opt| opt.map(PreparedPaperCard::from_paper))
+                })
                 .await;
             let _ = this.update(cx, |pane, cx| {
                 pane.refreshing_papers.remove(&paper_key);
                 if let Ok(Some(fresh)) = res {
                     for item in &mut pane.results {
-                        if item.paper_key == paper_key {
+                        if item.paper.paper_key == paper_key {
                             *item = fresh.clone();
                         }
                     }
@@ -836,6 +1056,15 @@ impl Render for ScholarPane {
                             .folio_tooltip("scholar-bar", s::TIP_CLEAR.get())
                             .hover(move |st| st.bg(hover_bg).text_color(text))
                             .on_click(cx.listener(|pane, _, window, cx| {
+                                if let Some(prev) = pane.autocomplete_cancel.take() {
+                                    prev.store(true, Ordering::Relaxed);
+                                }
+                                if let Some(prev) = pane.search_cancel.take() {
+                                    prev.store(true, Ordering::Relaxed);
+                                }
+                                if let Some(prev) = pane.enrich_cancel.take() {
+                                    prev.store(true, Ordering::Relaxed);
+                                }
                                 pane.search_input.update(cx, |input, cx| {
                                     input.set_value("", window, cx);
                                     input.focus(window, cx);
@@ -845,6 +1074,8 @@ impl Render for ScholarPane {
                                 pane.active_query.clear();
                                 pane.results.clear();
                                 pane.total_hint = None;
+                                pane.searching_online = false;
+                                pane.enriching_metrics = false;
                                 pane.warning = None;
                                 cx.notify();
                             }))
@@ -1490,10 +1721,11 @@ impl ScholarPane {
     fn render_paper_card(
         &self,
         idx: usize,
-        paper: &Paper,
+        card_data: &PreparedPaperCard,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let paper = &card_data.paper;
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
@@ -1503,19 +1735,19 @@ impl ScholarPane {
         let chip_accent_bg = fg_alpha(palette.accent, if palette.is_dark() { 0.18 } else { 0.1 });
         let hover_bg = gpui_kit::rgb(palette.hover);
 
-        let key = paper.paper_key.clone();
-        let expanded = self.expanded_cards.contains(&key);
-        let authors_expanded = self.expanded_authors.contains(&key);
-        let is_busy = self.busy_downloads.contains(&key);
-        let is_refreshing = self.refreshing_papers.contains(&key);
+        let key = paper.paper_key.as_str();
+        let expanded = self.expanded_cards.contains(key);
+        let authors_expanded = self.expanded_authors.contains(key);
+        let is_busy = self.busy_downloads.contains(key);
+        let is_refreshing = self.refreshing_papers.contains(key);
 
-        let imported_pdf_rel = self.imported_pdfs.get(&key).cloned().or_else(|| {
+        let imported_pdf_rel = self.imported_pdfs.get(key).cloned().or_else(|| {
             paper
                 .arxiv_id
                 .as_deref()
                 .and_then(|id| self.imported_pdfs.get(id).cloned())
         });
-        let imported_latex_rel = self.imported_latex.get(&key).cloned().or_else(|| {
+        let imported_latex_rel = self.imported_latex.get(key).cloned().or_else(|| {
             paper
                 .arxiv_id
                 .as_deref()
@@ -1523,47 +1755,16 @@ impl ScholarPane {
         });
         let has_imported = imported_pdf_rel.is_some() || imported_latex_rel.is_some();
 
-        // Authors line (clean comma-separated text, expandable when > 6).
-        let total_authors = paper.authors.len();
-        let shown_authors = if authors_expanded || total_authors <= 6 {
-            paper.authors.join(", ")
+        let shown_authors = if authors_expanded {
+            card_data.authors_full.clone()
         } else {
-            paper.authors[..6].join(", ")
+            card_data.authors_short.clone()
         };
-        let hidden_authors = if !authors_expanded && total_authors > 6 {
-            total_authors - 6
-        } else {
+        let hidden_authors = if authors_expanded {
             0
+        } else {
+            card_data.hidden_authors
         };
-
-        // Metadata line: date · primary categories · formal venue · arXiv ID
-        let mut meta_parts: Vec<String> = Vec::new();
-        if let Some(date) = paper.published_date.as_deref() {
-            meta_parts.push(date.get(0..7).unwrap_or(date).to_owned());
-        } else if let Some(y) = paper.effective_year() {
-            meta_parts.push(y.to_string());
-        }
-        if !paper.categories.is_empty() {
-            let cats = paper
-                .categories
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            meta_parts.push(cats);
-        }
-        if let Some(venue) = paper.display_venue() {
-            meta_parts.push(venue.to_owned());
-        }
-        if let Some(arxiv) = paper.arxiv_id.as_deref() {
-            let id_label = match paper.latest_version.as_deref() {
-                Some(v) => format!("arXiv:{arxiv}{v}"),
-                None => format!("arXiv:{arxiv}"),
-            };
-            meta_parts.push(id_label);
-        }
-        let meta_line = meta_parts.join("  ·  ");
 
         let pane_entity = cx.entity();
 
@@ -1580,7 +1781,7 @@ impl ScholarPane {
             .hover(move |st| st.bg(card_hover));
 
         // Row 1: Title (selectable) + imported status dot
-        let card_uid = format!("{}-{idx}-{}", self.search_gen, paper.paper_key);
+        let card_uid = format!("{}-{idx}-{}", self.search_gen, card_data.paper_key);
         card = card.child(
             div()
                 .w_full()
@@ -1600,7 +1801,7 @@ impl ScholarPane {
                         .child(
                             SelectableText::new(
                                 SharedString::from(format!("scholar-title-text-{card_uid}")),
-                                paper.title.clone(),
+                                card_data.title.clone(),
                             )
                             .in_paint_order(),
                         ),
@@ -1623,7 +1824,7 @@ impl ScholarPane {
 
         // Row 2: Authors (selectable, expandable if >6)
         if !shown_authors.is_empty() {
-            let auth_key = key.clone();
+            let auth_key = card_data.paper_key.clone();
             card = card.child(
                 div()
                     .w_full()
@@ -1657,7 +1858,7 @@ impl ScholarPane {
                                 .text_color(accent)
                                 .hover(move |st| st.bg(hover_bg))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.expanded_authors.insert(auth_key.clone());
+                                    pane.expanded_authors.insert(auth_key.to_string());
                                     cx.notify();
                                 }))
                                 .child(format!("+{hidden_authors}")),
@@ -1667,7 +1868,7 @@ impl ScholarPane {
         }
 
         // Row 3: Metadata line (selectable)
-        if !meta_line.is_empty() {
+        if !card_data.meta_line.is_empty() {
             card = card.child(
                 div()
                     .text_size(px(12.))
@@ -1676,7 +1877,7 @@ impl ScholarPane {
                     .child(
                         SelectableText::new(
                             SharedString::from(format!("scholar-meta-text-{card_uid}")),
-                            meta_line,
+                            card_data.meta_line.clone(),
                         )
                         .in_paint_order(),
                     ),
@@ -1684,7 +1885,7 @@ impl ScholarPane {
         }
 
         // Row 4: TLDR (selectable, rendered on demand only when present)
-        if let Some(tldr) = paper.tldr.as_deref() {
+        if let Some(tldr) = &card_data.tldr {
             card = card.child(
                 div()
                     .w_full()
@@ -1715,7 +1916,7 @@ impl ScholarPane {
                             .child(
                                 SelectableText::new(
                                     SharedString::from(format!("scholar-tldr-text-{card_uid}")),
-                                    tldr.to_owned(),
+                                    tldr.clone(),
                                 )
                                 .in_paint_order(),
                             ),
@@ -1724,15 +1925,14 @@ impl ScholarPane {
         }
 
         // Row 5: Abstract (selectable, 3-line preview, click link to expand/collapse in place)
-        let has_extras = paper.doi.is_some() || paper.comments.is_some();
-        if let Some(abs) = paper.abstract_text.as_deref() {
-            let (display_abs, was_truncated) = if expanded {
-                (abs.to_owned(), true)
-            } else {
-                truncate_chars(abs, 260)
-            };
-            let show_toggle = was_truncated || has_extras;
-            let exp_key = key.clone();
+        let has_extras = card_data.extras_line.is_some();
+        if let Some(display_abs) = if expanded {
+            card_data.abstract_full.clone()
+        } else {
+            card_data.abstract_preview.clone()
+        } {
+            let show_toggle = card_data.abstract_truncated || has_extras;
+            let exp_key = card_data.paper_key.clone();
             card = card.child(
                 div()
                     .w_full()
@@ -1765,8 +1965,8 @@ impl ScholarPane {
                                 .text_size(px(12.))
                                 .text_color(accent)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    if !pane.expanded_cards.remove(&exp_key) {
-                                        pane.expanded_cards.insert(exp_key.clone());
+                                    if !pane.expanded_cards.remove(exp_key.as_ref()) {
+                                        pane.expanded_cards.insert(exp_key.to_string());
                                     }
                                     cx.notify();
                                 }))
@@ -1781,30 +1981,23 @@ impl ScholarPane {
         }
 
         // Expanded extra metadata (DOI, comments)
-        if expanded {
-            let mut extras: Vec<String> = Vec::new();
-            if let Some(doi) = paper.doi.as_deref() {
-                extras.push(format!("DOI: {doi}"));
-            }
-            if let Some(comments) = paper.comments.as_deref() {
-                extras.push(comments.to_owned());
-            }
-            if !extras.is_empty() {
-                card = card.child(
-                    div()
-                        .pt(px(2.))
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .cursor(CursorStyle::IBeam)
-                        .child(
-                            SelectableText::new(
-                                SharedString::from(format!("scholar-extras-text-{card_uid}")),
-                                extras.join("  ·  "),
-                            )
-                            .in_paint_order(),
-                        ),
-                );
-            }
+        if expanded
+            && let Some(extras) = &card_data.extras_line
+        {
+            card = card.child(
+                div()
+                    .pt(px(2.))
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .cursor(CursorStyle::IBeam)
+                    .child(
+                        SelectableText::new(
+                            SharedString::from(format!("scholar-extras-text-{card_uid}")),
+                            extras.clone(),
+                        )
+                        .in_paint_order(),
+                    ),
+            );
         }
 
         // Row 6: Quick action bar
@@ -1815,7 +2008,7 @@ impl ScholarPane {
             .flex_wrap();
 
         // Citation badge ONLY when known (never show fake 0 before queried).
-        if let Some(cites) = paper.citation_count {
+        if let Some(cites_label) = &card_data.citations_label {
             actions_left = actions_left.child(
                 div()
                     .h(px(26.))
@@ -1834,12 +2027,12 @@ impl ScholarPane {
                             .size(px(12.))
                             .text_color(muted),
                     )
-                    .child(format_citations(cites)),
+                    .child(cites_label.clone()),
             );
         }
 
         // Quick action 1: Cite (opens BibTeX preview modal)
-        let paper_for_cite = paper.clone();
+        let paper_for_cite = Arc::clone(paper);
         actions_left = actions_left.child(
             Button::new(SharedString::from(format!("scholar-cite-{idx}")))
                 .ghost()
@@ -1906,9 +2099,9 @@ impl ScholarPane {
                             })),
                     )),
             );
-        } else if paper.best_pdf_url().is_some() {
-            let p_default = paper.clone();
-            let p_custom = paper.clone();
+        } else if card_data.has_pdf {
+            let p_default = Arc::clone(paper);
+            let p_custom = Arc::clone(paper);
             let e = pane_entity.clone();
             actions_left = actions_left.child(
                 div()
@@ -1935,7 +2128,7 @@ impl ScholarPane {
                                     return;
                                 }
                                 cx.emit(ScholarPaneEvent::ImportPdf {
-                                    paper: p_default.clone(),
+                                    paper: Arc::clone(&p_default),
                                     custom_dir: false,
                                 });
                             })),
@@ -1950,14 +2143,14 @@ impl ScholarPane {
                             .icon(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
                             .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();
-                                let p1 = p_custom.clone();
+                                let p1 = Arc::clone(&p_custom);
                                 menu.min_w(px(156.)).item(
                                     FolioMenuItem::new(s::BTN_IMPORT_PDF_TO.get())
                                         .icon(IconName::FolderOpen)
                                         .on_click(move |_, _, cx| {
                                             e1.update(cx, |_, cx| {
                                                 cx.emit(ScholarPaneEvent::ImportPdf {
-                                                    paper: p1.clone(),
+                                                    paper: Arc::clone(&p1),
                                                     custom_dir: true,
                                                 });
                                             });
@@ -1989,10 +2182,10 @@ impl ScholarPane {
                         });
                     })),
             );
-        } else if paper.latex_source_url().is_some() {
-            let p_default = paper.clone();
-            let p_proj = paper.clone();
-            let p_custom = paper.clone();
+        } else if card_data.has_latex {
+            let p_default = Arc::clone(paper);
+            let p_proj = Arc::clone(paper);
+            let p_custom = Arc::clone(paper);
             let e = pane_entity.clone();
             actions_left = actions_left.child(
                 div()
@@ -2019,7 +2212,7 @@ impl ScholarPane {
                                     return;
                                 }
                                 cx.emit(ScholarPaneEvent::ImportLatex {
-                                    paper: p_default.clone(),
+                                    paper: Arc::clone(&p_default),
                                     as_new_project: false,
                                     custom_dir: false,
                                 });
@@ -2036,8 +2229,8 @@ impl ScholarPane {
                             .folio_dropdown_menu(move |menu, _, _| {
                                 let e1 = e.clone();
                                 let e2 = e.clone();
-                                let p1 = p_proj.clone();
-                                let p2 = p_custom.clone();
+                                let p1 = Arc::clone(&p_proj);
+                                let p2 = Arc::clone(&p_custom);
                                 menu.min_w(px(196.))
                                     .item(
                                         FolioMenuItem::new(s::BTN_IMPORT_LATEX_PROJECT.get())
@@ -2045,7 +2238,7 @@ impl ScholarPane {
                                             .on_click(move |_, _, cx| {
                                                 e1.update(cx, |_, cx| {
                                                     cx.emit(ScholarPaneEvent::ImportLatex {
-                                                        paper: p1.clone(),
+                                                        paper: Arc::clone(&p1),
                                                         as_new_project: true,
                                                         custom_dir: true,
                                                     });
@@ -2058,7 +2251,7 @@ impl ScholarPane {
                                             .on_click(move |_, _, cx| {
                                                 e2.update(cx, |_, cx| {
                                                     cx.emit(ScholarPaneEvent::ImportLatex {
-                                                        paper: p2.clone(),
+                                                        paper: Arc::clone(&p2),
                                                         as_new_project: false,
                                                         custom_dir: true,
                                                     });
@@ -2072,7 +2265,7 @@ impl ScholarPane {
 
         // Right-aligned pure icon buttons + Tooltips (UI_UX_DESIGN §4)
         let mut actions_right = div().flex().items_center().gap(px(2.)).flex_shrink_0();
-        if let Some(web_url) = paper.best_web_url() {
+        if let Some(web_url) = card_data.web_url.clone() {
             actions_right = actions_right.child(with_folio_tooltip(
                 SharedString::from(format!("scholar-ext-tip-{idx}")),
                 "scholar-card",
@@ -2088,7 +2281,7 @@ impl ScholarPane {
                     }),
             ));
         }
-        let refresh_key = key.clone();
+        let refresh_key = card_data.paper_key.clone();
         actions_right = actions_right.child(with_folio_tooltip(
             SharedString::from(format!("scholar-refresh-tip-{idx}")),
             "scholar-card",
@@ -2101,7 +2294,7 @@ impl ScholarPane {
                 .when(is_refreshing, |b| b.text_color(accent))
                 .icon(crate::ui::icon(IconName::RefreshCw).size(px(13.)))
                 .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.force_refresh_single(refresh_key.clone(), cx);
+                    pane.force_refresh_single(refresh_key.to_string(), cx);
                 })),
         ));
 

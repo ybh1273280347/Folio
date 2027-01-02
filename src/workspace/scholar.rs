@@ -1,7 +1,7 @@
 //! Workspace coordination for the Scholar Search workbench tab and paper PDF / LaTeX imports.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,24 +22,26 @@ use crate::{
 };
 
 pub(super) struct ScholarView {
-    pane: Entity<ScholarPane>,
+    pane: Option<Entity<ScholarPane>>,
     open: bool,
+    imported_dirty: bool,
+    imported_gen: u64,
+    imported_task: Task<()>,
+}
+
+impl Default for ScholarView {
+    fn default() -> Self {
+        Self {
+            pane: None,
+            open: false,
+            imported_dirty: true,
+            imported_gen: 0,
+            imported_task: Task::ready(()),
+        }
+    }
 }
 
 impl ScholarView {
-    pub(super) fn new(
-        settings: &ScholarSettings,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> Self {
-        let pane = cx.new(|cx| ScholarPane::new(settings, window, cx));
-        cx.subscribe_in(&pane, window, |app, _, event: &ScholarPaneEvent, window, cx| {
-            app.handle_scholar_event(event, window, cx);
-        })
-        .detach();
-        Self { pane, open: false }
-    }
-
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -49,12 +51,16 @@ impl ScholarView {
     }
 
     pub(super) fn render(&self) -> AnyElement {
-        self.pane.clone().into_any_element()
+        match &self.pane {
+            Some(pane) => pane.clone().into_any_element(),
+            None => div().size_full().into_any_element(),
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
-        self.pane
-            .update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        if let Some(pane) = &self.pane {
+            pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        }
     }
 
     pub(super) fn apply_settings(
@@ -63,22 +69,40 @@ impl ScholarView {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.pane
-            .update(cx, |pane, cx| pane.apply_settings(settings, window, cx));
+        if let Some(pane) = &self.pane {
+            pane.update(cx, |pane, cx| pane.apply_settings(settings, window, cx));
+        }
     }
 }
 
 impl Workspace {
+    fn ensure_scholar_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ScholarPane> {
+        if let Some(pane) = &self.scholar.pane {
+            return pane.clone();
+        }
+        let settings = self.settings.scholar.clone();
+        let pane = cx.new(|cx| ScholarPane::new(&settings, window, cx));
+        cx.subscribe_in(&pane, window, |app, _, event: &ScholarPaneEvent, window, cx| {
+            app.handle_scholar_event(event, window, cx);
+        })
+        .detach();
+        self.scholar.pane = Some(pane.clone());
+        pane
+    }
+
     pub(super) fn open_scholar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash.dismiss();
         self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
+        let pane = self.ensure_scholar_pane(window, cx);
         self.scholar.open = true;
         self.refresh_scholar_imported_map(cx);
-        self.scholar
-            .pane
-            .update(cx, |pane, cx| pane.focus_search(window, cx));
+        pane.update(cx, |pane, cx| pane.focus_search(window, cx));
         cx.notify();
     }
 
@@ -106,50 +130,82 @@ impl Workspace {
     }
 
     /// Scan current project custom properties / folder names so Scholar cards reflect
-    /// papers already imported into the active space.
+    /// papers already imported into the active space. Defers work while Scholar is closed
+    /// and runs SQLite + regex work off the GPUI UI thread when open.
     pub(super) fn refresh_scholar_imported_map(&mut self, cx: &mut Context<Self>) {
-        let mut pdfs: HashMap<String, String> = HashMap::new();
-        let mut latex: HashMap<String, String> = HashMap::new();
-
-        if let Some(db_path) = self.metadata_db_path()
-            && db_path.exists()
-            && let Some(rows) = db_store::load_all_custom_properties(&db_path)
-        {
-            for (rel_path, props) in rows {
-                if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
-                    if files::is_pdf(Path::new(&rel_path)) {
-                        pdfs.insert(key.clone(), rel_path.clone());
-                    } else if files::is_tex(Path::new(&rel_path)) {
-                        latex.insert(key.clone(), rel_path.clone());
-                    }
-                }
-                if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id")
-                    && files::is_pdf(Path::new(&rel_path))
-                {
-                    pdfs.entry(arxiv.clone()).or_insert_with(|| rel_path.clone());
-                }
-            }
+        if !self.scholar.open || self.scholar.pane.is_none() {
+            self.scholar.imported_dirty = true;
+            return;
         }
+        self.scholar.imported_dirty = false;
+        self.scholar.imported_gen = self.scholar.imported_gen.wrapping_add(1);
+        let seq = self.scholar.imported_gen;
 
-        // Also detect already-imported LaTeX folders by arXiv ID prefix in the file tree.
+        let db_path = self.metadata_db_path().filter(|p| p.exists());
+        // Deduplicate `.tex` parent folders before sending to background so we only run
+        // arXiv-ID matching once per folder instead of once per `.tex` file.
+        let mut seen_dirs: HashSet<String> = HashSet::new();
+        let mut tex_dir_samples: Vec<(String, String)> = Vec::new();
         for file in self.tree.files() {
             if files::is_tex(Path::new(&file.path))
-                && let Some(parent_name) = Path::new(&file.path)
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                && let Some(id_part) = parent_name.split('-').next()
-                && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
+                && let Some(parent) = Path::new(&file.path).parent()
+                && let Some(parent_name) = parent.file_name().and_then(|n| n.to_str())
+                && seen_dirs.insert(parent.to_string_lossy().into_owned())
             {
-                latex
-                    .entry(format!("arxiv:{arxiv}"))
-                    .or_insert_with(|| file.path.clone());
+                tex_dir_samples.push((parent_name.to_owned(), file.path.clone()));
             }
         }
 
-        self.scholar
-            .pane
-            .update(cx, |pane, cx| pane.set_imported_maps(pdfs, latex, cx));
+        self.scholar.imported_task = cx.spawn(async move |this, cx| {
+            let (pdfs, latex) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut pdfs: HashMap<String, String> = HashMap::new();
+                    let mut latex: HashMap<String, String> = HashMap::new();
+
+                    if let Some(db_path) = db_path
+                        && let Some(rows) = db_store::load_custom_properties_by_keys(
+                            &db_path,
+                            &["scholar_paper_key", "arxiv_id"],
+                        )
+                    {
+                        for (rel_path, props) in rows {
+                            if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
+                                if files::is_pdf(Path::new(&rel_path)) {
+                                    pdfs.insert(key.clone(), rel_path.clone());
+                                } else if files::is_tex(Path::new(&rel_path)) {
+                                    latex.insert(key.clone(), rel_path.clone());
+                                }
+                            }
+                            if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id")
+                                && files::is_pdf(Path::new(&rel_path))
+                            {
+                                pdfs.entry(arxiv.clone()).or_insert_with(|| rel_path.clone());
+                            }
+                        }
+                    }
+
+                    for (parent_name, tex_path) in tex_dir_samples {
+                        if let Some(id_part) = parent_name.split('-').next()
+                            && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
+                        {
+                            latex.entry(format!("arxiv:{arxiv}")).or_insert(tex_path);
+                        }
+                    }
+
+                    (pdfs, latex)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.scholar.imported_gen != seq {
+                    return;
+                }
+                if let Some(pane) = &app.scholar.pane {
+                    pane.update(cx, |pane, cx| pane.set_imported_maps(pdfs, latex, cx));
+                }
+            });
+        });
     }
 
     fn handle_scholar_event(
@@ -160,7 +216,7 @@ impl Workspace {
     ) {
         match event {
             ScholarPaneEvent::ImportPdf { paper, custom_dir } => {
-                self.start_scholar_pdf_import(paper.clone(), *custom_dir, window, cx);
+                self.start_scholar_pdf_import(Arc::clone(paper), *custom_dir, window, cx);
             }
             ScholarPaneEvent::ImportLatex {
                 paper,
@@ -168,7 +224,7 @@ impl Workspace {
                 custom_dir,
             } => {
                 self.start_scholar_latex_import(
-                    paper.clone(),
+                    Arc::clone(paper),
                     *as_new_project,
                     *custom_dir,
                     window,
@@ -216,7 +272,7 @@ impl Workspace {
 
     fn start_scholar_pdf_import(
         &mut self,
-        paper: Paper,
+        paper: Arc<Paper>,
         custom_dir: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -243,7 +299,7 @@ impl Workspace {
 
     fn run_scholar_pdf_download(
         &mut self,
-        paper: Paper,
+        paper: Arc<Paper>,
         dest_dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -252,17 +308,17 @@ impl Workspace {
         let transport: Arc<dyn folio_scholar::HttpTransport> = self
             .scholar
             .pane
-            .read(cx)
-            .service()
+            .as_ref()
+            .and_then(|pane| pane.read(cx).service())
             .map(|svc| svc.transport())
             .unwrap_or_else(|| Arc::new(NativeHttpTransport));
 
-        self.scholar
-            .pane
-            .update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
+        if let Some(pane) = &self.scholar.pane {
+            pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
+        }
 
         cx.spawn_in(window, async move |this, cx| {
-            let paper_bg = paper.clone();
+            let paper_bg = Arc::clone(&paper);
             let dest_bg = dest_dir.clone();
             let outcome = cx
                 .background_executor()
@@ -273,14 +329,18 @@ impl Workspace {
                 Ok(downloaded) => {
                     if let Some(rel) = app.project_relative_path(&downloaded.path) {
                         app.register_imported_pdf_in_project(&paper, &rel, &downloaded.path, cx);
-                        app.scholar.pane.update(cx, |pane, cx| {
-                            pane.mark_pdf_imported(paper_key.clone(), rel.clone(), cx);
-                        });
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.mark_pdf_imported(paper_key.clone(), rel.clone(), cx);
+                            });
+                        }
                         app.report(s::imported_pdf_notice(&rel), cx);
                     } else {
-                        app.scholar.pane.update(cx, |pane, cx| {
-                            pane.mark_download_busy(&paper_key, false, cx);
-                        });
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.mark_download_busy(&paper_key, false, cx);
+                            });
+                        }
                         app.report(
                             s::imported_pdf_notice(&downloaded.path.to_string_lossy()),
                             cx,
@@ -291,9 +351,11 @@ impl Workspace {
                     }
                 }
                 Err(err) => {
-                    app.scholar.pane.update(cx, |pane, cx| {
-                        pane.mark_download_busy(&paper_key, false, cx);
-                    });
+                    if let Some(pane) = &app.scholar.pane {
+                        pane.update(cx, |pane, cx| {
+                            pane.mark_download_busy(&paper_key, false, cx);
+                        });
+                    }
                     app.report(err, cx);
                 }
             });
@@ -303,7 +365,7 @@ impl Workspace {
 
     fn start_scholar_latex_import(
         &mut self,
-        paper: Paper,
+        paper: Arc<Paper>,
         as_new_project: bool,
         custom_dir: bool,
         window: &mut Window,
@@ -342,7 +404,7 @@ impl Workspace {
 
     fn run_scholar_latex_download(
         &mut self,
-        paper: Paper,
+        paper: Arc<Paper>,
         dest_parent: PathBuf,
         as_new_project: bool,
         window: &mut Window,
@@ -352,17 +414,17 @@ impl Workspace {
         let transport: Arc<dyn folio_scholar::HttpTransport> = self
             .scholar
             .pane
-            .read(cx)
-            .service()
+            .as_ref()
+            .and_then(|pane| pane.read(cx).service())
             .map(|svc| svc.transport())
             .unwrap_or_else(|| Arc::new(NativeHttpTransport));
 
-        self.scholar
-            .pane
-            .update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
+        if let Some(pane) = &self.scholar.pane {
+            pane.update(cx, |pane, cx| pane.mark_download_busy(&paper_key, true, cx));
+        }
 
         cx.spawn_in(window, async move |this, cx| {
-            let paper_bg = paper.clone();
+            let paper_bg = Arc::clone(&paper);
             let dest_bg = dest_parent.clone();
             let outcome = cx
                 .background_executor()
@@ -373,9 +435,9 @@ impl Workspace {
 
             let _ = this.update_in(cx, |app, window, cx| match outcome {
                 Ok(LatexDownloadOutcome::PdfOnly) => {
-                    app.scholar
-                        .pane
-                        .update(cx, |pane, cx| pane.mark_latex_pdf_only(&paper_key, cx));
+                    if let Some(pane) = &app.scholar.pane {
+                        pane.update(cx, |pane, cx| pane.mark_latex_pdf_only(&paper_key, cx));
+                    }
                     app.report(s::PDF_ONLY_NOTICE.get(), cx);
                 }
                 Ok(LatexDownloadOutcome::Extracted {
@@ -384,9 +446,11 @@ impl Workspace {
                     file_count,
                 }) => {
                     if as_new_project {
-                        app.scholar.pane.update(cx, |pane, cx| {
-                            pane.mark_download_busy(&paper_key, false, cx);
-                        });
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.mark_download_busy(&paper_key, false, cx);
+                            });
+                        }
                         app.add_folder(&dir, window, cx);
                         if let Some(main) = main_tex
                             && let Some(rel) = app.project_relative_path(&main)
@@ -413,14 +477,18 @@ impl Workspace {
                         app.mark_graph_dirty(cx);
                         app.mark_database_dirty(cx);
                         app.refresh_latex_index(cx);
-                        app.scholar.pane.update(cx, |pane, cx| {
-                            pane.mark_latex_imported(paper_key.clone(), main_rel.clone(), cx);
-                        });
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.mark_latex_imported(paper_key.clone(), main_rel.clone(), cx);
+                            });
+                        }
                         app.report(s::imported_latex_notice(&rel_dir, file_count), cx);
                     } else {
-                        app.scholar.pane.update(cx, |pane, cx| {
-                            pane.mark_download_busy(&paper_key, false, cx);
-                        });
+                        if let Some(pane) = &app.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.mark_download_busy(&paper_key, false, cx);
+                            });
+                        }
                         app.report(
                             s::imported_latex_notice(&dir.to_string_lossy(), file_count),
                             cx,
@@ -431,9 +499,11 @@ impl Workspace {
                     }
                 }
                 Err(err) => {
-                    app.scholar.pane.update(cx, |pane, cx| {
-                        pane.mark_download_busy(&paper_key, false, cx);
-                    });
+                    if let Some(pane) = &app.scholar.pane {
+                        pane.update(cx, |pane, cx| {
+                            pane.mark_download_busy(&paper_key, false, cx);
+                        });
+                    }
                     app.report(err, cx);
                 }
             });

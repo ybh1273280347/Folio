@@ -318,7 +318,7 @@ impl Workspace {
         let cards = CardViews::new(math.clone(), &settings, window, cx);
         let graph = GraphViews::new(window, cx);
         let database = DatabaseViews::default();
-        let scholar = ScholarView::new(&settings.scholar, window, cx);
+        let scholar = ScholarView::default();
         let project_menu = ProjectMenu::new(window, cx);
         let right_panel = RightPanel::new(window, cx);
         let tags = tags::TagPanel::new(window, cx);

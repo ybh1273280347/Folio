@@ -4,7 +4,10 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, Condvar, Mutex, RwLock},
+    sync::{
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::Datelike;
@@ -98,8 +101,11 @@ pub struct ImmediateSearchOutcome {
 }
 
 /// Headless scholar service shared across workspace tabs, import flows, and future AI tools.
+/// Uses a dedicated read-only WAL connection alongside the writer connection so concurrent
+/// autocomplete / cache reads never stall behind background batch writes.
 pub struct ScholarService {
     store: Mutex<ScholarStore>,
+    read_store: Option<Mutex<ScholarStore>>,
     transport: Arc<dyn HttpTransport>,
     arxiv: ArxivClient,
     s2: S2Client,
@@ -128,8 +134,10 @@ impl ScholarService {
         let cleaned_key = s2_api_key
             .map(|k| k.trim().to_owned())
             .filter(|k| !k.is_empty());
+        let read_store = ScholarStore::open_readonly(store.path()).ok().map(Mutex::new);
         Self {
             store: Mutex::new(store),
+            read_store,
             transport,
             arxiv: ArxivClient::new(enforce_pacing),
             s2: S2Client::new(enforce_pacing),
@@ -137,6 +145,14 @@ impl ScholarService {
             query_flight: Singleflight::new(),
             metrics_flight: Singleflight::new(),
         }
+    }
+
+    fn reader(&self) -> std::sync::MutexGuard<'_, ScholarStore> {
+        self.read_store
+            .as_ref()
+            .unwrap_or(&self.store)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_s2_api_key(&self, key: Option<String>) {
@@ -163,17 +179,11 @@ impl ScholarService {
     }
 
     pub fn stats(&self) -> Result<StoreStats, String> {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stats()
+        self.reader().stats()
     }
 
     pub fn get_paper(&self, paper_key: &str) -> Result<Option<Paper>, String> {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_by_key(paper_key)
+        self.reader().get_by_key(paper_key)
     }
 
     pub fn set_latex_source_status(
@@ -188,10 +198,7 @@ impl ScholarService {
     }
 
     pub fn list_recent_queries(&self, limit: usize) -> Result<Vec<RecentQuery>, String> {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .list_recent_queries(limit)
+        self.reader().list_recent_queries(limit)
     }
 
     pub fn record_recent_query(&self, query: &str, mode: SearchMode) {
@@ -202,23 +209,50 @@ impl ScholarService {
             .record_recent_query(query, mode, unix_now());
     }
 
-    /// Instant local SQLite autocomplete (zero network calls).
-    pub fn autocomplete_local(&self, raw_query: &str, limit: usize) -> Result<Vec<AutocompleteItem>, String> {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .autocomplete_local(raw_query, limit)
+    /// Record a recent query and return the updated recent list in one background operation.
+    pub fn record_and_list_recent_queries(
+        &self,
+        query: &str,
+        mode: SearchMode,
+        limit: usize,
+    ) -> Result<Vec<RecentQuery>, String> {
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store.record_recent_query(query, mode, unix_now());
+        store.list_recent_queries(limit)
+    }
+
+    /// Instant local SQLite autocomplete (zero network calls; uses read-only WAL connection).
+    pub fn autocomplete_local(
+        &self,
+        raw_query: &str,
+        limit: usize,
+    ) -> Result<Vec<AutocompleteItem>, String> {
+        self.reader().autocomplete_local(raw_query, limit)
     }
 
     /// Direct Semantic Scholar autocomplete (used when user switches to S2 mode).
-    pub fn autocomplete_s2(&self, raw_query: &str, limit: usize) -> Result<Vec<AutocompleteItem>, String> {
+    pub fn autocomplete_s2(
+        &self,
+        raw_query: &str,
+        limit: usize,
+    ) -> Result<Vec<AutocompleteItem>, String> {
+        self.autocomplete_s2_cancellable(raw_query, limit, None)
+    }
+
+    /// Cancellable Semantic Scholar autocomplete that aborts without consuming rate-limit budget.
+    pub fn autocomplete_s2_cancellable(
+        &self,
+        raw_query: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<AutocompleteItem>, String> {
         let key = self.current_s2_key();
         self.s2
-            .autocomplete(self.transport.as_ref(), raw_query, key.as_deref(), limit)
+            .autocomplete_cancellable(self.transport.as_ref(), raw_query, key.as_deref(), limit, cancel)
             .map_err(|e| e.to_string())
     }
 
-    /// Fast cache/local-first search (SWR phase 1). Never blocks on network I/O.
+    /// Fast cache/local-first search (SWR phase 1). Never blocks on network I/O or background writes.
     pub fn search_immediate(&self, query: &SearchQuery) -> Result<ImmediateSearchOutcome, String> {
         let now = unix_now();
         let intent = classify_query(&query.text);
@@ -226,7 +260,7 @@ impl ScholarService {
             return Ok(ImmediateSearchOutcome::default());
         }
 
-        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let store = self.reader();
         let qkey = make_query_key(query);
 
         // 1. Exact ID lookup works identically in both modes.
@@ -321,12 +355,25 @@ impl ScholarService {
     /// Online SWR refresh / supplement (phase 2), coalesced via Singleflight.
     /// On network or rate-limit failure, preserves cached results and returns a warning instead of wiping data.
     pub fn search_online(&self, query: &SearchQuery) -> Result<SearchResponse, String> {
+        self.search_online_cancellable(query, None)
+    }
+
+    /// Cancellable online SWR refresh that aborts during pacing without burning rate-limit slots.
+    pub fn search_online_cancellable(
+        &self,
+        query: &SearchQuery,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<SearchResponse, String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(SearchResponse::default());
+        }
         let intent = classify_query(&query.text);
         if intent == QueryIntent::Empty {
             return Ok(SearchResponse::default());
         }
         let qkey = make_query_key(query);
-        self.query_flight.execute(&qkey, || self.execute_online_search(query, &intent, &qkey))
+        self.query_flight
+            .execute(&qkey, || self.execute_online_search(query, &intent, &qkey, cancel))
     }
 
     fn execute_online_search(
@@ -334,7 +381,11 @@ impl ScholarService {
         query: &SearchQuery,
         intent: &QueryIntent,
         qkey: &str,
+        cancel: Option<&AtomicBool>,
     ) -> Result<SearchResponse, String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(SearchResponse::default());
+        }
         let now = unix_now();
         let api_key = self.current_s2_key();
 
@@ -345,22 +396,29 @@ impl ScholarService {
 
             match id {
                 PaperId::Arxiv(arxiv_id) => {
-                    match self.arxiv.lookup_ids(self.transport.as_ref(), &[arxiv_id.clone()]) {
+                    match self.arxiv.lookup_ids_cancellable(
+                        self.transport.as_ref(),
+                        &[arxiv_id.clone()],
+                        cancel,
+                    ) {
                         Ok(mut list) => fetched.append(&mut list),
+                        Err(e) if e == "cancelled" => return Ok(SearchResponse::default()),
                         Err(e) => warning = Some(e),
                     }
                     // In S2 mode or when arXiv lookup missed, also query S2 directly for immediate metrics.
                     if query.mode == SearchMode::SemanticScholar || fetched.is_empty() {
-                        match self.s2.lookup_batch(
+                        match self.s2.lookup_batch_cancellable(
                             self.transport.as_ref(),
                             &[id.clone()],
                             api_key.as_deref(),
+                            cancel,
                         ) {
                             Ok(rows) => {
                                 if let Some(Some(p)) = rows.into_iter().next() {
                                     fetched.push(p);
                                 }
                             }
+                            Err(S2Error::Cancelled) => return Ok(SearchResponse::default()),
                             Err(e) => {
                                 if warning.is_none() {
                                     warning = Some(e.to_string());
@@ -370,16 +428,18 @@ impl ScholarService {
                     }
                 }
                 PaperId::Doi(_) | PaperId::S2(_) => {
-                    match self.s2.lookup_batch(
+                    match self.s2.lookup_batch_cancellable(
                         self.transport.as_ref(),
                         &[id.clone()],
                         api_key.as_deref(),
+                        cancel,
                     ) {
                         Ok(rows) => {
                             if let Some(Some(p)) = rows.into_iter().next() {
                                 fetched.push(p);
                             }
                         }
+                        Err(S2Error::Cancelled) => return Ok(SearchResponse::default()),
                         Err(e) => warning = Some(e.to_string()),
                     }
                 }
@@ -406,9 +466,16 @@ impl ScholarService {
         // Title / keyword search path.
         match query.mode {
             SearchMode::Arxiv => {
-                let online_res =
-                    self.arxiv
-                        .search(self.transport.as_ref(), &query.text, &query.filter, query.limit);
+                let online_res = self.arxiv.search_cancellable(
+                    self.transport.as_ref(),
+                    &query.text,
+                    &query.filter,
+                    query.limit,
+                    cancel,
+                );
+                if matches!(&online_res, Err(e) if e == "cancelled") {
+                    return Ok(SearchResponse::default());
+                }
                 let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
                 match online_res {
                     Ok(online_papers) => {
@@ -464,13 +531,17 @@ impl ScholarService {
                 }
             }
             SearchMode::SemanticScholar => {
-                let s2_res = self.s2.search(
+                let s2_res = self.s2.search_cancellable(
                     self.transport.as_ref(),
                     &query.text,
                     &query.filter,
                     api_key.as_deref(),
                     query.limit,
+                    cancel,
                 );
+                if matches!(s2_res, Err(S2Error::Cancelled)) {
+                    return Ok(SearchResponse::default());
+                }
                 let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
                 match s2_res {
                     Ok(output) => {
@@ -520,14 +591,23 @@ impl ScholarService {
         paper_keys: &[String],
         force: bool,
     ) -> Result<Vec<Paper>, String> {
-        if paper_keys.is_empty() {
+        self.enrich_metrics_batch_cancellable(paper_keys, force, None)
+    }
+
+    pub fn enrich_metrics_batch_cancellable(
+        &self,
+        paper_keys: &[String],
+        force: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Paper>, String> {
+        if paper_keys.is_empty() || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(Vec::new());
         }
         let now = unix_now();
 
-        // Filter to eligible papers that have an S2-queryable identifier.
+        // Filter to eligible papers using the read-only WAL connection.
         let targets: Vec<(String, PaperId)> = {
-            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let store = self.reader();
             let papers = store.get_many_by_keys(paper_keys)?;
             papers
                 .into_iter()
@@ -550,35 +630,23 @@ impl ScholarService {
             let ids: Vec<PaperId> = targets.iter().map(|(_, id)| id.clone()).collect();
             let target_keys: Vec<String> = targets.iter().map(|(k, _)| k.clone()).collect();
 
-            match self
-                .s2
-                .lookup_batch(self.transport.as_ref(), &ids, api_key.as_deref())
-            {
+            match self.s2.lookup_batch_cancellable(
+                self.transport.as_ref(),
+                &ids,
+                api_key.as_deref(),
+                cancel,
+            ) {
                 Ok(rows) => {
+                    let entries: Vec<(String, Option<Paper>)> =
+                        target_keys.into_iter().zip(rows).collect();
                     let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut updated = Vec::new();
-                    let mut missing_keys = Vec::new();
-                    for (orig_key, maybe_paper) in target_keys.iter().zip(rows.into_iter()) {
-                        if let Some(mut paper) = maybe_paper {
-                            // Ensure merged into the exact requested row key if identifiers match.
-                            if let Ok(Some(existing)) = store.get_by_key(orig_key) {
-                                paper.paper_key = existing.paper_key;
-                            }
-                            if let Ok(saved) = store.upsert_paper(&paper) {
-                                updated.push(saved);
-                            }
-                        } else {
-                            missing_keys.push(orig_key.clone());
-                        }
-                    }
-                    // Mark unindexed papers as checked so they won't trigger repeated requests.
-                    let _ = store.mark_metrics_checked(
-                        &missing_keys,
+                    store.apply_metrics_enrichment_batch(
+                        &entries,
                         unix_now(),
                         MetricsSource::SemanticScholar,
-                    );
-                    Ok(updated)
+                    )
                 }
+                Err(S2Error::Cancelled) => Ok(Vec::new()),
                 Err(err) => {
                     let backoff = match err {
                         S2Error::RateLimited(_) => BACKOFF_RATE_LIMIT_SECS,
@@ -864,5 +932,36 @@ mod tests {
         assert!(!hit.response.stale);
         assert!(!hit.response.needs_online_supplement);
         assert_eq!(hit.response.papers.len(), 1);
+    }
+
+    #[test]
+    fn cancelled_requests_abort_without_hitting_transport() {
+        let dir = tempdir().unwrap();
+        let store = ScholarStore::open(dir.path().join("scholar-cancel.sqlite3")).unwrap();
+        let mock = Arc::new(MockTransport {
+            s2_calls: AtomicUsize::new(0),
+            s2_status: 200,
+            s2_body: b"{}".to_vec(),
+            arxiv_body: Vec::new(),
+        });
+        let svc = ScholarService::with_transport(store, mock.clone(), None, true);
+        let cancel = AtomicBool::new(true);
+
+        let resp = svc
+            .search_online_cancellable(
+                &SearchQuery {
+                    text: "attention".into(),
+                    mode: SearchMode::SemanticScholar,
+                    ..Default::default()
+                },
+                Some(&cancel),
+            )
+            .unwrap();
+        assert!(resp.papers.is_empty());
+        assert!(
+            svc.autocomplete_s2_cancellable("att", 5, Some(&cancel))
+                .is_err()
+        );
+        assert_eq!(mock.s2_calls.load(Ordering::SeqCst), 0);
     }
 }

@@ -1,7 +1,10 @@
 //! arXiv Atom API client (`https://export.arxiv.org/api/query`) using `roxmltree`.
 
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -20,6 +23,7 @@ const ARXIV_ENDPOINT: &str = "https://export.arxiv.org/api/query";
 const ARXIV_MIN_INTERVAL: Duration = Duration::from_millis(3000);
 const ARXIV_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
+const PACE_POLL_SLICE: Duration = Duration::from_millis(40);
 
 pub struct ArxivClient {
     last_request: Mutex<Option<Instant>>,
@@ -40,18 +44,39 @@ impl ArxivClient {
         }
     }
 
-    fn pace(&self) {
-        if !self.enforce_pacing {
-            return;
+    /// Cooperative pacing that never holds the mutex across sleeps and aborts promptly
+    /// when `cancel` is triggered without consuming a rate-limit slot.
+    fn pace(&self, cancel: Option<&AtomicBool>) -> bool {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return false;
         }
-        let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = *guard {
-            let elapsed = prev.elapsed();
-            if elapsed < ARXIV_MIN_INTERVAL {
-                std::thread::sleep(ARXIV_MIN_INTERVAL - elapsed);
+        if !self.enforce_pacing {
+            return true;
+        }
+        loop {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
+            let wait = {
+                let mut guard = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(prev) = *guard {
+                    let elapsed = prev.elapsed();
+                    if elapsed < ARXIV_MIN_INTERVAL {
+                        Some(ARXIV_MIN_INTERVAL - elapsed)
+                    } else {
+                        *guard = Some(Instant::now());
+                        None
+                    }
+                } else {
+                    *guard = Some(Instant::now());
+                    None
+                }
+            };
+            match wait {
+                None => return true,
+                Some(rem) => std::thread::sleep(rem.min(PACE_POLL_SLICE)),
             }
         }
-        *guard = Some(Instant::now());
     }
 
     /// Lookup one or more normalized arXiv IDs via `id_list=`.
@@ -60,10 +85,21 @@ impl ArxivClient {
         transport: &dyn HttpTransport,
         arxiv_ids: &[String],
     ) -> Result<Vec<Paper>, String> {
+        self.lookup_ids_cancellable(transport, arxiv_ids, None)
+    }
+
+    pub fn lookup_ids_cancellable(
+        &self,
+        transport: &dyn HttpTransport,
+        arxiv_ids: &[String],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Paper>, String> {
         if arxiv_ids.is_empty() {
             return Ok(Vec::new());
         }
-        self.pace();
+        if !self.pace(cancel) {
+            return Err("cancelled".to_owned());
+        }
         let id_list = arxiv_ids.join(",");
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("id_list", &id_list)
@@ -94,11 +130,24 @@ impl ArxivClient {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<Paper>, String> {
+        self.search_cancellable(transport, raw_query, filter, limit, None)
+    }
+
+    pub fn search_cancellable(
+        &self,
+        transport: &dyn HttpTransport,
+        raw_query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Paper>, String> {
         let trimmed = raw_query.trim();
         if trimmed.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        self.pace();
+        if !self.pace(cancel) {
+            return Err("cancelled".to_owned());
+        }
 
         let search_expr = build_arxiv_search_query(trimmed, filter.category.as_deref());
         let sort_by = match filter.sort_by {

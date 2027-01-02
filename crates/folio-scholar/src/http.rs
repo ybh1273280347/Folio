@@ -89,25 +89,26 @@ fn env_proxy() -> Option<String> {
 }
 
 #[cfg(windows)]
-fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
-    use std::ffi::c_void;
-    use url::Url;
+mod winhttp_pool {
+    use std::{
+        collections::{HashMap, hash_map::Entry},
+        ffi::c_void,
+        sync::{Arc, Mutex, OnceLock},
+    };
     use windows::{
         Win32::Networking::WinHttp::{
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_DECOMPRESSION_FLAG_DEFLATE,
-            WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
-            WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_DECOMPRESSION,
-            WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_URL, WINHTTP_QUERY_CONTENT_TYPE,
-            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-            WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-            WinHttpSetOption, WinHttpSetTimeouts,
+            ERROR_WINHTTP_INVALID_OPTION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
+            WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, WinHttpCloseHandle, WinHttpOpen,
+            WinHttpSetOption,
         },
-        core::{HSTRING, PCWSTR},
+        core::{HRESULT, HSTRING, PCWSTR},
     };
 
-    struct Handle(*mut c_void);
+    use super::{HttpError, env_proxy};
+
+    pub(super) struct Handle(pub(super) *mut c_void);
+
     impl Drop for Handle {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -117,6 +118,98 @@ fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
             }
         }
     }
+
+    #[derive(Eq, Hash, PartialEq)]
+    enum ProxyPolicy {
+        Direct,
+        System,
+        Named(String),
+    }
+
+    pub(super) struct SessionHandle {
+        pub(super) handle: Handle,
+    }
+
+    // SAFETY: WinHTTP session handles are thread-safe for concurrent requests when
+    // `WinHttpConnect` creation is serialized through the mutex and the Arc keeps the
+    // session alive until every child connect/request handle has been closed.
+    unsafe impl Send for SessionHandle {}
+
+    static SESSIONS: OnceLock<Mutex<HashMap<ProxyPolicy, Arc<Mutex<SessionHandle>>>>> =
+        OnceLock::new();
+
+    pub(super) fn acquire_session(host: &str) -> Result<Arc<Mutex<SessionHandle>>, HttpError> {
+        let policy = if matches!(host, "127.0.0.1" | "localhost" | "::1") {
+            ProxyPolicy::Direct
+        } else if let Some(proxy) = env_proxy() {
+            ProxyPolicy::Named(proxy)
+        } else {
+            ProxyPolicy::System
+        };
+
+        let mut map = SESSIONS
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        match map.entry(policy) {
+            Entry::Occupied(entry) => Ok(Arc::clone(entry.get())),
+            Entry::Vacant(entry) => {
+                let (access_type, named) = match entry.key() {
+                    ProxyPolicy::Direct => (WINHTTP_ACCESS_TYPE_NO_PROXY, None),
+                    ProxyPolicy::System => (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None),
+                    ProxyPolicy::Named(proxy) => (
+                        WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                        Some(HSTRING::from(proxy.as_str())),
+                    ),
+                };
+                let ua = HSTRING::from("FolioScholar/0.1 (desktop; +https://github.com)");
+                let proxy_ptr = named
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+                let raw = unsafe { WinHttpOpen(&ua, access_type, proxy_ptr, PCWSTR::null(), 0) };
+                if raw.is_null() {
+                    return Err(HttpError::Connection(
+                        "failed to open WinHTTP session".into(),
+                    ));
+                }
+                let handle = Handle(raw);
+                if let Err(err) = unsafe {
+                    WinHttpSetOption(
+                        Some(handle.0),
+                        WINHTTP_OPTION_DISABLE_GLOBAL_POOLING,
+                        Some(&1u32.to_ne_bytes()),
+                    )
+                } && err.code() != HRESULT::from_win32(ERROR_WINHTTP_INVALID_OPTION)
+                {
+                    return Err(HttpError::Connection(format!(
+                        "failed to configure WinHTTP session pooling: {err}"
+                    )));
+                }
+                let session = Arc::new(Mutex::new(SessionHandle { handle }));
+                entry.insert(Arc::clone(&session));
+                Ok(session)
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
+    use std::ffi::c_void;
+    use url::Url;
+    use windows::{
+        Win32::Networking::WinHttp::{
+            WINHTTP_DECOMPRESSION_FLAG_DEFLATE, WINHTTP_DECOMPRESSION_FLAG_GZIP,
+            WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+            WINHTTP_OPTION_DECOMPRESSION, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_URL,
+            WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+            WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
+            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        },
+        core::{HSTRING, PCWSTR},
+    };
+    use winhttp_pool::Handle;
 
     let parsed = Url::parse(req.url).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
     let https = match parsed.scheme() {
@@ -136,26 +229,14 @@ fn send_winhttp(req: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
         path_and_query.push_str(q);
     }
 
-    let (access_type, named_proxy) = if matches!(host, "127.0.0.1" | "localhost" | "::1") {
-        (WINHTTP_ACCESS_TYPE_NO_PROXY, None)
-    } else if let Some(proxy) = env_proxy() {
-        (WINHTTP_ACCESS_TYPE_NAMED_PROXY, Some(HSTRING::from(proxy)))
-    } else {
-        (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None)
-    };
-
-    let ua = HSTRING::from("FolioScholar/0.1 (desktop; +https://github.com)");
-    let proxy_ptr = named_proxy
-        .as_ref()
-        .map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
-    let session = unsafe { WinHttpOpen(&ua, access_type, proxy_ptr, PCWSTR::null(), 0) };
-    if session.is_null() {
-        return Err(HttpError::Connection("failed to open WinHTTP session".into()));
-    }
-    let session = Handle(session);
-
+    // Reuse pooled WinHTTP session handle so consecutive requests keep TCP/TLS connections
+    // alive and avoid per-request WPAD/PAC auto-proxy probing.
+    let _session = winhttp_pool::acquire_session(host)?;
     let host_h = HSTRING::from(host);
-    let connect = unsafe { WinHttpConnect(session.0, &host_h, port, 0) };
+    let connect = {
+        let guard = _session.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { WinHttpConnect(guard.handle.0, &host_h, port, 0) }
+    };
     if connect.is_null() {
         return Err(HttpError::Connection(format!("failed to connect to {host}")));
     }

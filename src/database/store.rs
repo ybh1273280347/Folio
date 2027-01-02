@@ -37,6 +37,8 @@ fn ensure_tables(conn: &mut Connection) -> Result<(), String> {
              updated_at INTEGER NOT NULL,
              PRIMARY KEY (path, prop_key)
          );
+         CREATE INDEX IF NOT EXISTS idx_doc_custom_props_key
+             ON document_custom_properties(prop_key);
          DROP INDEX IF EXISTS idx_doc_custom_props_path;
          CREATE TABLE IF NOT EXISTS instant_base_views (
              scope_key TEXT PRIMARY KEY,
@@ -611,19 +613,29 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
     Some(map)
 }
 
-/// Load all non-trashed custom document properties keyed by project-relative path.
-pub(crate) fn load_all_custom_properties(
+/// Load only the requested custom document property keys for non-trashed files,
+/// keyed by project-relative path. Uses `idx_doc_custom_props_key` to avoid scanning
+/// and deserializing unrelated database properties across the whole project.
+pub(crate) fn load_custom_properties_by_keys(
     db_path: &Path,
+    keys: &[&str],
 ) -> Option<HashMap<String, BTreeMap<String, CellValue>>> {
+    if keys.is_empty() {
+        return Some(HashMap::new());
+    }
+    let keys_json = serde_json::to_string(keys).ok()?;
     with_db(db_path, false, |conn| {
         let mut out: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
         let mut stmt = conn
             .prepare_cached(
-                "SELECT path, prop_key, value_json FROM document_custom_properties WHERE path NOT LIKE ':trash/%'",
+                "SELECT path, prop_key, value_json \
+                 FROM document_custom_properties \
+                 WHERE prop_key IN (SELECT value FROM json_each(?1)) \
+                   AND path NOT LIKE ':trash/%'",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![keys_json], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
