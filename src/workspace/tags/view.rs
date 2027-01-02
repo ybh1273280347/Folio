@@ -101,6 +101,40 @@ impl Workspace {
         )
     }
 
+    /// When space is too tight for trailing tag chips/icon, return `(color, tooltip)` for a
+    /// zero-width colored dot badge overlaid on the file icon's bottom-right corner.
+    pub(in crate::workspace) fn file_tag_icon_badge(
+        &self,
+        path: &str,
+        name: &str,
+        depth: usize,
+    ) -> Option<(u32, SharedString)> {
+        let ids = self.tags.snapshot.assigned.get(path)?;
+        let tags: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.tags.snapshot.tag_by_id(id))
+            .collect();
+        if tags.is_empty() {
+            return None;
+        }
+        let tag_names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
+        if file_tag_layout(
+            self.settings.sidebar_width,
+            depth,
+            name,
+            self.settings.interface_font_size as f32,
+            &tag_names,
+        ) != FileTagLayout::IconBadge
+        {
+            return None;
+        }
+        let (_, _, dot_color) = COLORS
+            .get(tags[0].color as usize)
+            .copied()
+            .unwrap_or(COLORS[0]);
+        Some((dot_color, SharedString::from(tag_names.join("、"))))
+    }
+
     pub(in crate::workspace) fn render_file_tags(
         &self,
         path: &str,
@@ -124,37 +158,10 @@ impl Workspace {
             self.settings.interface_font_size as f32,
             &tag_names,
         );
-        if layout == FileTagLayout::Hidden {
-            return None;
-        }
         let full = SharedString::from(tag_names.join("、"));
         let file = path.to_owned();
         match layout {
-            FileTagLayout::Hidden => return None,
-            FileTagLayout::Dot => {
-                let (_, _, dot_color) = COLORS
-                    .get(tags[0].color as usize)
-                    .copied()
-                    .unwrap_or(COLORS[0]);
-                return Some(
-                    div()
-                        .id(SharedString::from(format!("file-tags-{path}")))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(8.))
-                        .h(px(18.))
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .folio_tooltip("tags-bar", full)
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(dot_color)))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            app.edit_file_tags(vec![file.clone()], window, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
+            FileTagLayout::IconBadge => None,
             FileTagLayout::Icon => {
                 return Some(
                     crate::ui::control(
@@ -1177,8 +1184,8 @@ impl Workspace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileTagLayout {
-    Hidden,
-    Dot,
+    /// Overlay a 5px colored dot on the file icon's bottom-right corner (0px horizontal footprint).
+    IconBadge,
     Icon,
     Chips { limit: usize, max_chip_width: u16 },
 }
@@ -1220,6 +1227,7 @@ fn chips_required_width(tag_names: &[&str], limit: usize, max_chip_width: f32, f
 }
 
 /// Prioritize displaying the full filename over tag chips when horizontal space is tight.
+/// Caller guarantees `tag_names` is non-empty.
 fn file_tag_layout(
     sidebar_width: f32,
     depth: usize,
@@ -1228,7 +1236,7 @@ fn file_tag_layout(
     tag_names: &[&str],
 ) -> FileTagLayout {
     if tag_names.is_empty() {
-        return FileTagLayout::Hidden;
+        return FileTagLayout::IconBadge;
     }
     // Fixed horizontal chrome in a project tree row (excluding the optional tag container & its gap):
     // outer pr(4) + card border(2) + scroll pr(16) + row mx(16) + pl(8) + pr(8)
@@ -1253,12 +1261,7 @@ fn file_tag_layout(
     if remaining >= 28.0 {
         return FileTagLayout::Icon;
     }
-    // When the filename itself needs truncation, keep only a tiny 6px dot if enough width exists.
-    if row_budget >= 96.0 {
-        FileTagLayout::Dot
-    } else {
-        FileTagLayout::Hidden
-    }
+    FileTagLayout::IconBadge
 }
 
 #[cfg(test)]
@@ -1292,11 +1295,10 @@ mod tests {
             }
         );
 
-        // Default 240px sidebar, Chinese filename: must not show chips that crowd filename.
-        let cn_layout = file_tag_layout(240.0, 1, "宽表格渲染.md", 14.0, &["Feat", "UI", "P1"]);
-        assert!(
-            matches!(cn_layout, FileTagLayout::Dot | FileTagLayout::Hidden),
-            "expected compact indicator when chips would crowd filename, got {cn_layout:?}"
+        // Default 240px sidebar, Chinese filename: falls back to zero-width icon badge.
+        assert_eq!(
+            file_tag_layout(240.0, 1, "宽表格渲染.md", 14.0, &["Feat", "UI", "P1"]),
+            FileTagLayout::IconBadge
         );
 
         // Wide sidebar: long filename and tags both fit.
@@ -1306,10 +1308,10 @@ mod tests {
             "expected 2 chips in wide sidebar, got {wide_layout:?}"
         );
 
-        // Extremely narrow sidebar: hide tags completely so filename gets all space.
+        // Extremely narrow sidebar: still shows zero-width icon badge so tags remain discoverable.
         assert_eq!(
-            file_tag_layout(190.0, 2, "卡片样式验收.md", 14.0, &["Pass"]),
-            FileTagLayout::Hidden
+            file_tag_layout(170.0, 2, "卡片样式验收.md", 14.0, &["Pass"]),
+            FileTagLayout::IconBadge
         );
     }
 }
