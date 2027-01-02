@@ -528,13 +528,46 @@ impl DatabasePane {
                                 &self.selected_cell_scroll,
                             )),
                     )
-                    .child(
+                    .child({
+                        let is_manual = self.document.source.is_manual();
+                        let untrack_path = row.path.clone();
                         div()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
+                            .gap(px(2.))
                             .opacity(0.)
                             .group_hover(row_group, |s| s.opacity(1.))
+                            .when(is_manual, |actions| {
+                                actions.child(
+                                    div()
+                                        .id(SharedString::from(format!("db-row-untrack-{row_idx}")))
+                                        .size(px(22.))
+                                        .rounded(RADIUS.chip)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(muted)
+                                        .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                        .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                                        .cursor_pointer()
+                                        .folio_tooltip(
+                                            "db-table",
+                                            i18n_db::ROW_UNTRACK_TOOLTIP.get(),
+                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.remove_tracked_files(
+                                                std::slice::from_ref(&untrack_path),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(crate::ui::icon(IconName::X).size(px(12.))),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("db-row-menu-{row_idx}")))
@@ -568,8 +601,8 @@ impl DatabasePane {
                                     .child(
                                         crate::ui::icon(IconName::Ellipsis).size(px(12.5)),
                                     ),
-                            ),
-                    )
+                            )
+                    })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         if ev.click_count() >= 2 {

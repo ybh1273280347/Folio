@@ -745,7 +745,43 @@ impl DatabasePane {
                             .text_size(px(db_type.body))
                             .font_medium()
                             .text_color(muted)
-                            .child(i18n_db::EMPTY_ROWS.get()),
+                            .child(
+                                if self.document.source.is_manual() && self.query_result.total_rows == 0 {
+                                    i18n_db::EMPTY_MANUAL_HINT.get()
+                                } else {
+                                    i18n_db::EMPTY_ROWS.get()
+                                },
+                            ),
+                    )
+                    .when(
+                        self.document.source.is_manual() && self.query_result.total_rows == 0,
+                        |empty| {
+                            empty.child(
+                                div()
+                                    .id("db-empty-add-files")
+                                    .mt(SPACING.inline)
+                                    .h(px(28.))
+                                    .px(SPACING.inset)
+                                    .rounded(RADIUS.control)
+                                    .bg(palette.accent_alpha(0.11))
+                                    .border_1()
+                                    .border_color(palette.accent_alpha(0.20))
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline)
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.header))
+                                    .font_medium()
+                                    .text_color(accent)
+                                    .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_add_files_overlay("db-btn-add-files", window, cx);
+                                    }))
+                                    .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
+                                    .child(i18n_db::BTN_ADD_FILES.get()),
+                            )
+                        },
                     ),
             );
         } else {

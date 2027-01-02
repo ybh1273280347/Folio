@@ -88,6 +88,10 @@ pub struct DatabasePane {
     pub(crate) new_file_ext: &'static str,
     pub(crate) new_file_folder_input: Entity<InputState>,
     pub(crate) new_file_open_preview: bool,
+    pub(crate) file_picker_search_input: Entity<InputState>,
+    pub(crate) file_picker_selected: std::collections::BTreeSet<String>,
+    pub(crate) file_picker_scroll: ScrollHandle,
+    pub(crate) source_folder_scroll: ScrollHandle,
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
     pub(crate) col_resize_hover: Option<ColumnKey>,
     pub(crate) col_drag: Option<ColumnDragState>,
@@ -566,6 +570,16 @@ impl DatabasePane {
         })
         .detach();
 
+        let file_picker_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::PICKER_SEARCH_PLACEHOLDER.get())
+        });
+        cx.subscribe(&file_picker_search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
         Self {
             mode,
             document,
@@ -614,6 +628,10 @@ impl DatabasePane {
             new_file_ext: "md",
             new_file_folder_input,
             new_file_open_preview: false,
+            file_picker_search_input,
+            file_picker_selected: std::collections::BTreeSet::new(),
+            file_picker_scroll: ScrollHandle::new(),
+            source_folder_scroll: ScrollHandle::new(),
             col_resize: None,
             col_resize_hover: None,
             col_drag: None,
@@ -808,6 +826,9 @@ impl DatabasePane {
         });
         self.new_file_folder_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_PATH.get(), window, cx);
+        });
+        self.file_picker_search_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PICKER_SEARCH_PLACEHOLDER.get(), window, cx);
         });
         cx.notify();
     }

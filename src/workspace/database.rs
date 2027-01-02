@@ -734,7 +734,7 @@ impl Workspace {
                 properties,
                 open_in_reading_pane,
             } => {
-                if let Err(error) = self.create_file_from_database(
+                match self.create_file_from_database(
                     folder.as_deref(),
                     title,
                     ext,
@@ -743,7 +743,16 @@ impl Workspace {
                     window,
                     cx,
                 ) {
-                    self.report(error, cx);
+                    Ok(created_path) => {
+                        if let Some(pane) = source_pane
+                            && pane.read(cx).document().source.is_manual()
+                        {
+                            pane.update(cx, |pane, cx| {
+                                pane.add_tracked_files([created_path], cx);
+                            });
+                        }
+                    }
+                    Err(error) => self.report(error, cx),
                 }
             }
             DatabaseEvent::RenameFile { path, new_name } => {
@@ -948,7 +957,7 @@ impl Workspace {
         open_in_reading_pane: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<()> {
+    ) -> io::Result<String> {
         let Some(project) = self.projects.directory() else {
             return Err(io::Error::other(
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
@@ -1033,7 +1042,7 @@ impl Workspace {
         if open_in_reading_pane {
             self.open_reading_pane(&file, window, cx);
         }
-        Ok(())
+        Ok(file.path)
     }
 
     pub(super) fn relocate_database_properties(

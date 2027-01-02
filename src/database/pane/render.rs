@@ -96,11 +96,98 @@ impl Render for DatabasePane {
 
         // 1. Folio Page Header
         let is_instant = matches!(self.mode, PaneMode::Instant { .. });
+        let is_manual = self.document.source.is_manual();
+        let has_missing_files = is_manual && !self.document.source.missing_files(&self.rows).is_empty();
         let header_title = self.document_title();
         let count_text = i18n_db::doc_count_label(
             self.query_result.filtered_rows,
             self.query_result.total_rows,
         );
+
+        let source_capsule = (!is_instant).then(|| {
+            let open_here = self.overlay == ActiveOverlay::SourceConfig;
+            let capsule_label = if is_manual {
+                i18n_db::SOURCE_MODE_MANUAL.get().to_owned()
+            } else {
+                i18n_db::source_folder_capsule(self.document.source.folder.as_deref())
+            };
+            let capsule_icon = if is_manual {
+                IconName::ListTodo
+            } else {
+                IconName::Folder
+            };
+            let highlighted = is_manual || open_here;
+            div()
+                .id("db-btn-source")
+                .relative()
+                .h(px(23.))
+                .max_w(px(200.))
+                .px(SPACING.inset_compact)
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(if highlighted {
+                    palette.accent_alpha(0.30)
+                } else {
+                    palette.paper_border()
+                })
+                .bg(if highlighted {
+                    palette.accent_alpha(0.10)
+                } else {
+                    palette.paper_surface()
+                })
+                .flex()
+                .items_center()
+                .gap(SPACING.inline_tight)
+                .cursor_pointer()
+                .text_size(px(db_type.meta))
+                .font_medium()
+                .text_color(if highlighted { accent } else { muted })
+                .hover(move |s| {
+                    s.bg(palette.accent_alpha(0.15))
+                        .border_color(palette.accent_alpha(0.40))
+                        .text_color(accent)
+                })
+                .child(self.anchor_marker("db-btn-source"))
+                .child(
+                    crate::ui::icon(capsule_icon)
+                        .size(px(11.5))
+                        .flex_shrink_0()
+                        .text_color(if highlighted { accent } else { muted }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(capsule_label),
+                )
+                .when(has_missing_files, |d| {
+                    d.child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(palette.danger)),
+                    )
+                })
+                .child(
+                    crate::ui::icon(IconName::ChevronDown)
+                        .size(px(11.))
+                        .flex_shrink_0(),
+                )
+                .folio_tooltip("db-toolbar", i18n_db::SOURCE_POP_TITLE.get())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_anchored_overlay(
+                        "db-btn-source",
+                        false,
+                        ActiveOverlay::SourceConfig,
+                        cx,
+                    );
+                }))
+        });
 
         let save_base_btn = if let PaneMode::Instant {
             scope_label,
@@ -219,6 +306,7 @@ impl Render for DatabasePane {
                                     )
                                     .into_any_element()
                             })
+                            .when_some(source_capsule, |d, capsule| d.child(capsule))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -315,35 +403,97 @@ impl Render for DatabasePane {
             .gap(SPACING.inline)
             .child(
                 div()
-                    .id("db-btn-new-note")
-                    .relative()
-                    .h(px(26.))
-                    .px(if ultra_compact {
-                        SPACING.inset_compact
-                    } else {
-                        SPACING.inset
-                    })
-                    .rounded(RADIUS.control)
-                    .bg(palette.accent_alpha(0.11))
-                    .border_1()
-                    .border_color(palette.accent_alpha(0.18))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(SPACING.inline)
-                    .cursor_pointer()
-                    .text_size(px(db_type.header))
-                    .font_medium()
-                    .text_color(accent)
-                    .hover(move |s| s.bg(palette.accent_alpha(0.17)))
-                    .active(move |s| s.bg(palette.accent_alpha(0.22)))
-                    .child(self.anchor_marker("db-btn-new-note"))
-                    .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
-                    .when(!ultra_compact, |d| d.child(i18n_db::BTN_NEW_NOTE.get()))
-                    .folio_tooltip("db-toolbar", i18n_db::BTN_NEW_NOTE.get())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_new_note_overlay("db-btn-new-note", window, cx);
-                    })),
+                    .when(is_manual, |left| {
+                        left.child(
+                            div()
+                                .id("db-btn-add-files")
+                                .relative()
+                                .h(px(26.))
+                                .px(if ultra_compact {
+                                    SPACING.inset_compact
+                                } else {
+                                    SPACING.inset
+                                })
+                                .rounded(RADIUS.control)
+                                .bg(palette.accent_alpha(0.11))
+                                .border_1()
+                                .border_color(palette.accent_alpha(0.18))
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .font_medium()
+                                .text_color(accent)
+                                .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                                .active(move |s| s.bg(palette.accent_alpha(0.22)))
+                                .child(self.anchor_marker("db-btn-add-files"))
+                                .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
+                                .when(!ultra_compact, |d| d.child(i18n_db::BTN_ADD_FILES.get()))
+                                .folio_tooltip("db-toolbar", i18n_db::BTN_ADD_FILES.get())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_add_files_overlay("db-btn-add-files", window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("db-btn-new-note")
+                            .relative()
+                            .h(px(26.))
+                            .px(if ultra_compact || is_manual {
+                                SPACING.inset_compact
+                            } else {
+                                SPACING.inset
+                            })
+                            .rounded(RADIUS.control)
+                            .when(!is_manual, |d| {
+                                d.bg(palette.accent_alpha(0.11))
+                                    .border_1()
+                                    .border_color(palette.accent_alpha(0.18))
+                                    .font_medium()
+                                    .text_color(accent)
+                                    .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                                    .active(move |s| s.bg(palette.accent_alpha(0.22)))
+                            })
+                            .when(is_manual, |d| {
+                                d.text_color(muted)
+                                    .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)).text_color(text_color))
+                                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .child(self.anchor_marker("db-btn-new-note"))
+                            .child(
+                                crate::ui::icon(if is_manual {
+                                    IconName::FileText
+                                } else {
+                                    IconName::Plus
+                                })
+                                .size(px(13.))
+                                .text_color(if is_manual { muted } else { accent }),
+                            )
+                            .when(!ultra_compact, |d| {
+                                d.child(if is_manual {
+                                    i18n_db::BTN_NEW_SHORT.get()
+                                } else {
+                                    i18n_db::BTN_NEW_NOTE.get()
+                                })
+                            })
+                            .folio_tooltip("db-toolbar", i18n_db::BTN_NEW_NOTE.get())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_new_note_overlay("db-btn-new-note", window, cx);
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -535,6 +685,34 @@ impl Render for DatabasePane {
                                 .child(i18n_db::selected_count(count)),
                         )
                         .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
+                        .when(is_manual, |bar| {
+                            bar.child(
+                                div()
+                                    .id("db-batch-untrack")
+                                    .h(px(26.))
+                                    .px(SPACING.inset)
+                                    .rounded(RADIUS.chip)
+                                    .bg(palette.accent_alpha(0.12))
+                                    .border_1()
+                                    .border_color(palette.accent_alpha(0.24))
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline)
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .font_medium()
+                                    .text_color(accent)
+                                    .hover(move |s| s.bg(palette.accent_alpha(0.18)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let paths = this.selected_paths_in_order();
+                                        this.remove_tracked_files(&paths, cx);
+                                        this.clear_row_selection(cx);
+                                    }))
+                                    .child(crate::ui::icon(IconName::X).size(px(12.5)).text_color(accent))
+                                    .child(i18n_db::BTN_BATCH_UNTRACK.get()),
+                            )
+                        })
                         .child(
                             div()
                                 .id("db-batch-move")

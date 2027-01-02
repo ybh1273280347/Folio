@@ -4,6 +4,7 @@ mod columns_note;
 mod filter;
 mod quick_filter;
 mod sort_group;
+mod source;
 
 use gpui_kit::{component::input::Input, *};
 
@@ -38,6 +39,8 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match self.overlay.clone() {
+            ActiveOverlay::SourceConfig => self.render_source_config_overlay(cx),
+            ActiveOverlay::AddFiles => self.render_add_files_overlay(cx),
             ActiveOverlay::Filter => self.render_filter_overlay(window, cx),
             ActiveOverlay::Sort => self.render_sort_overlay(cx),
             ActiveOverlay::Group => self.render_group_overlay(window, cx),

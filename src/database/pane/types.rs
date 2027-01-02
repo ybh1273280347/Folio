@@ -149,6 +149,8 @@ pub(crate) enum PaneMode {
 pub(crate) enum ActiveOverlay {
     #[default]
     None,
+    SourceConfig,
+    AddFiles,
     Filter,
     Sort,
     Group,
