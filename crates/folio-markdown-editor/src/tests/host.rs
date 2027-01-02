@@ -84,6 +84,28 @@ fn replace_captured_with_link_inserts_link_clears_stored_link_and_undoes_in_one_
 }
 
 #[test]
+fn replace_captured_with_markdown_embeds_image_and_undoes_in_one_step() {
+    let mut editor = model("![[arch");
+    editor.select_end().unwrap();
+    let mut capture = editor.capture_suffix("![[arch".len()).unwrap();
+    editor
+        .replace_captured_with_markdown(&mut capture, "![arch](../assets/arch.png)")
+        .unwrap();
+    assert_eq!(editor.source().trim(), "![arch](../assets/arch.png)");
+    assert!(
+        editor
+            .document()
+            .leaves()
+            .any(|leaf| leaf.kind == BlockKind::Image),
+        "expected rendered image block, got: {}",
+        editor.source()
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.caret_prefix(), Some("![[arch"));
+    assert_invariants(&editor);
+}
+
+#[test]
 fn edit_link_span_updates_text_url_and_unlinks_in_single_undo_steps() {
     let mut editor = model("查看 [旧名称](https://old.example.com) 文档");
     let block = editor.document().leaves().next().unwrap().id();

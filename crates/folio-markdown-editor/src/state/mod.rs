@@ -1742,6 +1742,20 @@ impl BlockEditorState {
         Ok(())
     }
 
+    pub fn replace_captured_with_markdown(
+        &mut self,
+        range: &mut super::CapturedRange,
+        markdown: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), super::CapturedRangeError> {
+        if self.readonly || self.marked.is_some() {
+            return Err(super::CapturedRangeError::Stale);
+        }
+        self.model.replace_captured_with_markdown(range, markdown)?;
+        self.after_edit(EditOrigin::Api, cx);
+        Ok(())
+    }
+
     /// Updates a specific link span's text and/or URL (or removes the link mark when `url` is `None`/empty)
     /// in one undoable transaction.
     pub fn edit_link_span(

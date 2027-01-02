@@ -1,6 +1,7 @@
 //! Slash command catalog, [[ wikilink quick-insert candidates, execution, and menu popover.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 
 #[derive(Clone, Copy)]
 pub(super) struct SlashCommand {
@@ -314,11 +315,12 @@ fn quick_insert_items(prefix: &str) -> Option<(usize, String, Vec<&'static Slash
 
 #[derive(Clone, Debug)]
 pub(super) struct WikiLinkCandidate {
-    title: String,
-    subtitle: String,
-    target_rel: String,
-    anchor: Option<String>,
-    icon: IconName,
+    pub(super) title: String,
+    pub(super) subtitle: String,
+    pub(super) target_rel: String,
+    pub(super) anchor: Option<String>,
+    pub(super) icon: IconName,
+    pub(super) is_image: bool,
 }
 
 pub(super) type ProjectFiles = Box<dyn for<'a> Fn(&'a App) -> &'a [ProjectFile]>;
@@ -334,6 +336,7 @@ pub(super) enum QuickInsertMenu {
     WikiLink {
         token_len: usize,
         query: String,
+        embed: bool,
         items: Vec<WikiLinkCandidate>,
     },
 }
@@ -349,23 +352,48 @@ impl QuickInsertMenu {
 }
 
 fn wikilink_file_icon(rel_path: &str) -> IconName {
-    match std::path::Path::new(rel_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("md") => IconName::FileText,
-        Some("canvas") => IconName::ListTree,
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg") => IconName::Image,
-        _ => IconName::FileCode,
+    if crate::files::is_markdown(rel_path) {
+        IconName::FileText
+    } else if crate::files::is_canvas(rel_path) {
+        IconName::ListTree
+    } else if crate::files::is_embeddable_image(rel_path) {
+        IconName::Image
+    } else {
+        IconName::FileCode
     }
 }
 
+fn format_wikilink_image_markdown(target_rel: &str, fallback_title: &str, url: &str) -> String {
+    let raw_alt = std::path::Path::new(target_rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_title);
+    let mut alt = String::with_capacity(raw_alt.len());
+    for ch in raw_alt.chars() {
+        match ch {
+            '[' | ']' => {
+                alt.push('\\');
+                alt.push(ch);
+            }
+            '\r' | '\n' => alt.push(' '),
+            other => alt.push(other),
+        }
+    }
+    format!("![{alt}]({url})")
+}
+
 impl MarkdownPane {
-    pub(super) fn wikilink_candidates(&self, query: &str, cx: &App) -> Vec<WikiLinkCandidate> {
+    pub(super) fn wikilink_candidates(
+        &self,
+        query: &str,
+        embed: bool,
+        cx: &App,
+    ) -> Vec<WikiLinkCandidate> {
         let current_rel = self.current_rel_path().unwrap_or_default();
-        if let Some((file_part, heading_part)) = query.split_once('#') {
+        if !embed
+            && let Some((file_part, heading_part)) = query.split_once('#')
+        {
             let file_q = file_part.trim();
             let heading_q = heading_part.trim().to_lowercase();
             if file_q.is_empty() {
@@ -388,6 +416,7 @@ impl MarkdownPane {
                         target_rel: current_rel.clone(),
                         anchor: Some(h.title.clone()),
                         icon: IconName::Heading,
+                        is_image: false,
                     })
                     .collect();
             }
@@ -457,6 +486,7 @@ impl MarkdownPane {
                     target_rel: target_rel.clone(),
                     anchor: Some(h.title.clone()),
                     icon: IconName::Heading,
+                    is_image: false,
                 })
                 .collect();
         }
@@ -479,6 +509,10 @@ impl MarkdownPane {
                 }
             })
             .filter_map(|rel| {
+                let is_image = crate::files::is_embeddable_image(rel);
+                if embed && !is_image {
+                    return None;
+                }
                 let is_md = crate::files::is_markdown(rel);
                 let path = std::path::Path::new(rel);
                 let file_name = path
@@ -506,7 +540,14 @@ impl MarkdownPane {
                 } else {
                     return None;
                 };
-                Some((match_rank, !is_md, rel_lower, rel, if is_md { stem } else { file_name }))
+                Some((
+                    match_rank,
+                    !is_md,
+                    rel_lower,
+                    rel,
+                    if is_md { stem } else { file_name },
+                    is_image,
+                ))
             })
             .collect();
 
@@ -515,7 +556,10 @@ impl MarkdownPane {
                 .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| a.2.cmp(&b.2))
         });
-        scored.into_iter().take(20).map(|(_, _, _, rel, title)| {
+        scored
+            .into_iter()
+            .take(20)
+            .map(|(_, _, _, rel, title, is_image)| {
                 let path = std::path::Path::new(rel);
                 let parent = path
                     .parent()
@@ -536,30 +580,35 @@ impl MarkdownPane {
                     target_rel: rel.to_owned(),
                     anchor: None,
                     icon: wikilink_file_icon(rel),
+                    is_image,
                 }
             })
             .collect()
     }
 
     pub(super) fn quick_insert_menu(&self, prefix: &str, cx: &App) -> Option<QuickInsertMenu> {
-        if let Some((token_len, query)) = crate::markdown::links::extract_wikilink_query(prefix) {
+        if let Some(trigger) = crate::markdown::links::extract_wikilink_trigger(prefix) {
             // Rendering and keyboard navigation reuse the same ranking for a query.
             // Expiration lets an open menu pick up changes to other files.
             let mut cache = self.wiki_menu_cache.borrow_mut();
-            if cache.as_ref().is_none_or(|(cached_query, time, _)| {
-                *cached_query != query || time.elapsed() >= std::time::Duration::from_secs(2)
+            if cache.as_ref().is_none_or(|(cached_embed, cached_query, time, _)| {
+                *cached_embed != trigger.embed
+                    || *cached_query != trigger.query
+                    || time.elapsed() >= std::time::Duration::from_secs(2)
             }) {
                 *cache = Some((
-                    query.clone(),
+                    trigger.embed,
+                    trigger.query.clone(),
                     std::time::Instant::now(),
-                    self.wikilink_candidates(&query, cx),
+                    self.wikilink_candidates(&trigger.query, trigger.embed, cx),
                 ));
             }
-            let items = &cache.as_ref().unwrap().2;
+            let items = &cache.as_ref().unwrap().3;
             if !items.is_empty() {
                 return Some(QuickInsertMenu::WikiLink {
-                    token_len,
-                    query,
+                    token_len: trigger.token_len,
+                    query: trigger.query,
+                    embed: trigger.embed,
                     items: items.clone(),
                 });
             }
@@ -601,6 +650,7 @@ impl MarkdownPane {
         &mut self,
         candidate: &WikiLinkCandidate,
         mut range: CapturedRange,
+        embed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -630,11 +680,27 @@ impl MarkdownPane {
                 candidate.anchor.as_deref(),
             )
         };
-        self.visual_editor.update(cx, |editor, cx| {
-            if editor.replace_captured_with_link(&mut range, &candidate.title, &url, cx).is_ok() {
-                editor.focus(window, cx);
-            }
-        });
+        if embed && candidate.is_image {
+            let markdown =
+                format_wikilink_image_markdown(&candidate.target_rel, &candidate.title, &url);
+            self.visual_editor.update(cx, |editor, cx| {
+                if editor
+                    .replace_captured_with_markdown(&mut range, &markdown, cx)
+                    .is_ok()
+                {
+                    editor.focus(window, cx);
+                }
+            });
+        } else {
+            self.visual_editor.update(cx, |editor, cx| {
+                if editor
+                    .replace_captured_with_link(&mut range, &candidate.title, &url, cx)
+                    .is_ok()
+                {
+                    editor.focus(window, cx);
+                }
+            });
+        }
         cx.notify();
     }
 
@@ -952,18 +1018,37 @@ impl MarkdownPane {
             QuickInsertMenu::WikiLink {
                 token_len,
                 query,
+                embed,
                 items,
             } => {
                 let range = self.visual_editor.read(cx).capture_suffix(token_len).ok()?;
-                let header = (!query.is_empty())
-                    .then(|| crate::i18n::markdown::wikilink_header_query(&query));
+                let header = if embed {
+                    Some(crate::i18n::markdown::wikilink_embed_header_query(&query))
+                } else {
+                    (!query.is_empty())
+                        .then(|| crate::i18n::markdown::wikilink_header_query(&query))
+                };
                 let rows = items
                     .into_iter()
                     .enumerate()
                     .map(|(ix, item)| {
                         let selected = ix == active_ix;
                         let candidate = item.clone();
+                        let alt_candidate = item.clone();
                         let range = range.clone();
+                        let alt_range = range.clone();
+                        let default_embed = embed && item.is_image;
+                        let alt_embed = !default_embed;
+                        let alt_icon = if alt_embed {
+                            IconName::Image
+                        } else {
+                            IconName::Link
+                        };
+                        let alt_tooltip = if alt_embed {
+                            crate::i18n::markdown::WIKILINK_EMBED_IMAGE_TOOLTIP.get()
+                        } else {
+                            crate::i18n::markdown::WIKILINK_INSERT_LINK_TOOLTIP.get()
+                        };
                         div()
                             .id(("wikilink-item", ix))
                             .flex()
@@ -1018,7 +1103,7 @@ impl MarkdownPane {
                             .when(!item.subtitle.is_empty(), |row| {
                                 row.child(
                                     div()
-                                        .max_w(px(128.))
+                                        .max_w(px(120.))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1031,9 +1116,50 @@ impl MarkdownPane {
                                         .child(item.subtitle),
                                 )
                             })
+                            .when(item.is_image, |row| {
+                                row.child(
+                                    div()
+                                        .id(("wikilink-alt-action", ix))
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .flex_shrink_0()
+                                        .rounded(RADIUS.control)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(if selected { text_fg } else { muted_fg })
+                                        .hover(move |h| h.bg(pressed_bg).text_color(text_fg))
+                                        .folio_tooltip("md-wikilink-alt", alt_tooltip)
+                                        .child(
+                                            crate::ui::icon(alt_icon)
+                                                .w(px(13.))
+                                                .h(px(13.)),
+                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |pane, _, window, cx| {
+                                            cx.stop_propagation();
+                                            pane.execute_wikilink_insert(
+                                                &alt_candidate,
+                                                alt_range.clone(),
+                                                alt_embed,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |pane, _, window, cx| {
-                                pane.execute_wikilink_insert(&candidate, range.clone(), window, cx);
+                                pane.execute_wikilink_insert(
+                                    &candidate,
+                                    range.clone(),
+                                    default_embed,
+                                    window,
+                                    cx,
+                                );
                             }))
                             .into_any_element()
                     })

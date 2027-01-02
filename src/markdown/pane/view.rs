@@ -1073,6 +1073,27 @@ impl Render for MarkdownPane {
                 pane.child(hud)
             })
             .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter"
+                    && ev.keystroke.modifiers.shift
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.platform
+                    && let Some(QuickInsertMenu::WikiLink {
+                        token_len,
+                        embed,
+                        items,
+                        ..
+                    }) = pane.active_quick_insert_menu(cx)
+                {
+                    let chosen = pane.slash_index.min(items.len().saturating_sub(1));
+                    let candidate = items[chosen].clone();
+                    let effective_embed = candidate.is_image && !embed;
+                    if let Ok(range) = pane.visual_editor.read(cx).capture_suffix(token_len) {
+                        pane.execute_wikilink_insert(&candidate, range, effective_embed, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if ev.keystroke.key == "escape" {
                     if pane.active_quick_insert_menu(cx).is_some()
                     {

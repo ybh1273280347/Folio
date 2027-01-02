@@ -106,7 +106,19 @@ pub fn slash_header_query(query: &str) -> String {
 pub fn wikilink_header_query(query: &str) -> String {
     format!("[[{query}")
 }
+pub fn wikilink_embed_header_query(query: &str) -> String {
+    if query.is_empty() {
+        match locale() {
+            Locale::ZhCn => "嵌入图片".to_owned(),
+            Locale::En => "Embed image".to_owned(),
+        }
+    } else {
+        format!("![[{query}")
+    }
+}
 pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This doc");
+pub const WIKILINK_EMBED_IMAGE_TOOLTIP: BiText = BiText::new("嵌入图片 (Shift+Enter)", "Embed image (Shift+Enter)");
+pub const WIKILINK_INSERT_LINK_TOOLTIP: BiText = BiText::new("插入链接 (Shift+Enter)", "Insert link (Shift+Enter)");
 
 pub const BLOCK_ACTION_TURN_INTO: BiText = BiText::new("转换成", "Turn into");
 pub const BLOCK_ACTION_COLOR: BiText = BiText::new("颜色", "Color");

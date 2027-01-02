@@ -426,8 +426,18 @@ impl BlockEditorState {
     }
     /// Shift+Enter (Ctrl+Enter in composer mode): a cell soft break;
     /// structural Enter elsewhere, without submission.
-    pub(crate) fn on_soft_break(&mut self, _: &SoftBreak, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_soft_break(
+        &mut self,
+        _: &SoftBreak,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.readonly || self.is_composing() {
+            return;
+        }
+        if let Some(h) = self.slash_key_handler.clone()
+            && h(self, "shift-enter", window, cx)
+        {
             return;
         }
         self.end_composition();

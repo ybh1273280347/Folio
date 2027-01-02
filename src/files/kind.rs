@@ -84,6 +84,13 @@ pub(crate) fn is_base(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Base)
 }
 
+/// Files that Markdown can embed and render as inline/block images, including
+/// `.drawio.svg` diagrams whose SVG container renders directly via `folio-svg`.
+pub(crate) fn is_embeddable_image(path: &str) -> bool {
+    let p = Path::new(path);
+    document_kind(p) == Some(FileKind::Image) || is_drawio_svg(p)
+}
+
 pub(crate) fn is_tex(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("tex"))
 }

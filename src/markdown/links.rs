@@ -401,14 +401,38 @@ pub fn format_heading_fragment(title: &str) -> Option<String> {
     (!title.is_empty()).then(|| format!("#{}", encode_destination(title, false, false)))
 }
 
-/// Detects an active `[[query` trigger at the end of `prefix`, returning `(token_bytes, query)`.
-pub fn extract_wikilink_query(prefix: &str) -> Option<(usize, String)> {
+/// Parsed `[[query` or `![[query` quick-insert trigger at the end of a caret prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiLinkTrigger {
+    pub token_len: usize,
+    pub query: String,
+    pub embed: bool,
+}
+
+/// Detects an active `[[query` or `![[query` trigger at the end of `prefix`.
+pub fn extract_wikilink_trigger(prefix: &str) -> Option<WikiLinkTrigger> {
     let open_pos = prefix.rfind("[[")?;
     let query = &prefix[open_pos + 2..];
     if query.len() > 80 || query.contains("]]") || query.contains('\n') || query.contains('\r') {
         return None;
     }
-    Some((prefix.len() - open_pos, query.to_owned()))
+    let before = &prefix[..open_pos];
+    let embed = if let Some(before_bang) = before.strip_suffix('!') {
+        let backslashes = before_bang
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
+        backslashes % 2 == 0
+    } else {
+        false
+    };
+    let start = if embed { open_pos - 1 } else { open_pos };
+    Some(WikiLinkTrigger {
+        token_len: prefix.len() - start,
+        query: query.to_owned(),
+        embed,
+    })
 }
 
 fn normalize_lexical(base_dir: &str, rel: &str) -> Option<String> {
@@ -1492,10 +1516,38 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
     #[test]
     fn wikilink_query_and_url_formatting() {
         assert_eq!(
-            extract_wikilink_query("参考[[设计文档#架构"),
-            Some(("[[设计文档#架构".len(), "设计文档#架构".to_owned()))
+            extract_wikilink_trigger("参考[[设计文档#架构"),
+            Some(WikiLinkTrigger {
+                token_len: "[[设计文档#架构".len(),
+                query: "设计文档#架构".to_owned(),
+                embed: false,
+            })
         );
-        assert_eq!(extract_wikilink_query("已完成[[a]]后续"), None);
+        assert_eq!(
+            extract_wikilink_trigger("配图![[fig/arch"),
+            Some(WikiLinkTrigger {
+                token_len: "![[fig/arch".len(),
+                query: "fig/arch".to_owned(),
+                embed: true,
+            })
+        );
+        assert_eq!(
+            extract_wikilink_trigger("转义\\![[fig"),
+            Some(WikiLinkTrigger {
+                token_len: "[[fig".len(),
+                query: "fig".to_owned(),
+                embed: false,
+            })
+        );
+        assert_eq!(
+            extract_wikilink_trigger("双斜杠\\\\![[fig"),
+            Some(WikiLinkTrigger {
+                token_len: "![[fig".len(),
+                query: "fig".to_owned(),
+                embed: true,
+            })
+        );
+        assert_eq!(extract_wikilink_trigger("已完成[[a]]后续"), None);
         assert_eq!(
             format_relative_link_url("notes/sub/a.md", "docs/my guide.md", Some("快速开始")),
             "../../docs/my%20guide.md#快速开始"
@@ -1522,5 +1574,28 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
         assert_eq!(files::percent_decode(links[0].anchor.as_deref().unwrap()), "完成 50%");
         assert!(editor.undo());
         assert_eq!(editor.caret_prefix(), Some("参考 [[引导"));
+    }
+
+    #[test]
+    fn embed_wikilink_completion_inserts_image_and_undoes_in_one_step() {
+        let mut editor = markdown_editor::BlockEditorModel::from_markdown(
+            "![[架构",
+            gpui_kit::base::text::MarkdownExtensions::default(),
+        )
+        .unwrap();
+        editor.select_end().unwrap();
+        let trigger = extract_wikilink_trigger(editor.caret_prefix().unwrap()).unwrap();
+        assert!(trigger.embed);
+        let mut capture = editor.capture_suffix(trigger.token_len).unwrap();
+        let url = format_relative_link_url("notes/a.md", "assets/架构 v1.drawio.svg", None);
+        editor
+            .replace_captured_with_markdown(&mut capture, &format!("![架构 v1.drawio]({url})"))
+            .unwrap();
+        let links = extract_markdown_links("notes/a.md", &editor.source());
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].kind, MarkdownLinkKind::Image);
+        assert_eq!(links[0].target_path, "assets/架构 v1.drawio.svg");
+        assert!(editor.undo());
+        assert_eq!(editor.caret_prefix(), Some("![[架构"));
     }
 }

@@ -377,6 +377,46 @@ impl BlockEditorModel {
         Ok(())
     }
 
+    /// Replaces a captured range with parsed Markdown blocks (such as an image
+    /// block from `![alt](url)`) in one undoable transaction, falling back to
+    /// plain text insertion in contexts that do not accept block-level Markdown.
+    pub fn replace_captured_with_markdown(
+        &mut self,
+        capture: &mut CapturedRange,
+        markdown: &str,
+    ) -> Result<(), CapturedRangeError> {
+        if !self.is_capture_current(capture) {
+            return Err(CapturedRangeError::Stale);
+        }
+        self.doc
+            .resolve_selection(&capture.range)
+            .map_err(|_| CapturedRangeError::InvalidRange)?;
+        let before = self.selection.clone();
+        self.break_coalescing();
+        self.history.begin_transaction();
+        self.selection = capture.range.clone();
+        if let Err(error) = self.insert_text("", EditOrigin::Api) {
+            self.selection = before;
+            self.history.commit_transaction();
+            return Err(CapturedRangeError::Edit(error));
+        }
+        let inserted = match self.paste_blocks_markdown(markdown) {
+            Ok(inserted) => inserted,
+            Err(error) => {
+                self.history.commit_transaction();
+                return Err(CapturedRangeError::Edit(error));
+            }
+        };
+        if !inserted && let Err(error) = self.insert_text(markdown, EditOrigin::Api) {
+            self.history.commit_transaction();
+            return Err(CapturedRangeError::Edit(error));
+        }
+        self.history.commit_transaction();
+        self.break_coalescing();
+        *capture = self.capture(self.selection.clone());
+        Ok(())
+    }
+
     /// Updates a link span's text and/or URL (or clears the link mark when `url` is `None`/empty)
     /// in a single undoable transaction.
     pub fn edit_link_span(

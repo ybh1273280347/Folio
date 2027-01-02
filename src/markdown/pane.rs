@@ -262,7 +262,7 @@ pub struct MarkdownPane {
     project_files: ProjectFiles,
     tag_color_lookup: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>>,
     property_schemas: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>>,
-    wiki_menu_cache: RefCell<Option<(String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
+    wiki_menu_cache: RefCell<Option<(bool, String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
     wiki_heading_cache: RefCell<Option<(PathBuf, std::time::SystemTime, u64, Vec<OutlineHeading>)>>,
     title_input: Entity<InputState>,
     headings: Vec<OutlineHeading>,
@@ -818,7 +818,7 @@ impl MarkdownPane {
         let weak_pane = cx.weak_entity();
         visual_editor.update(cx, |editor, _| {
             editor.set_slash_key_handler(move |editor, key, window, cx| {
-                if !matches!(key, "up" | "down" | "enter" | "tab") {
+                if !matches!(key, "up" | "down" | "enter" | "tab" | "shift-enter") {
                     return false;
                 }
                 // Completion belongs to prose; code and IME composition keep
@@ -863,11 +863,14 @@ impl MarkdownPane {
                         });
                         true
                     }
-                    "enter" | "tab" => {
+                    "enter" | "tab" | "shift-enter" => {
                         let chosen = slash_index.min(count - 1);
                         let weak_for_defer = weak_pane.clone();
                         match menu {
                             QuickInsertMenu::Slash { token_len, items, .. } => {
+                                if key == "shift-enter" {
+                                    return false;
+                                }
                                 let cmd_id = items[chosen].id;
                                 window.defer(cx, move |window, cx| {
                                     if let Some(pane) = weak_for_defer.upgrade() {
@@ -877,15 +880,31 @@ impl MarkdownPane {
                                     }
                                 });
                             }
-                            QuickInsertMenu::WikiLink { token_len, items, .. } => {
+                            QuickInsertMenu::WikiLink {
+                                token_len,
+                                embed,
+                                items,
+                                ..
+                            } => {
                                 let Ok(range) = editor.capture_suffix(token_len) else {
                                     return false;
                                 };
                                 let candidate = items[chosen].clone();
+                                let effective_embed = if key == "shift-enter" {
+                                    candidate.is_image && !embed
+                                } else {
+                                    candidate.is_image && embed
+                                };
                                 window.defer(cx, move |window, cx| {
                                     if let Some(pane) = weak_for_defer.upgrade() {
                                         pane.update(cx, |pane, cx| {
-                                            pane.execute_wikilink_insert(&candidate, range, window, cx);
+                                            pane.execute_wikilink_insert(
+                                                &candidate,
+                                                range,
+                                                effective_embed,
+                                                window,
+                                                cx,
+                                            );
                                         });
                                     }
                                 });
