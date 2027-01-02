@@ -1867,10 +1867,14 @@ impl Workspace {
         if refresh_markdown_backlinks {
             self.refresh_active_markdown_backlinks(cx);
         }
+        let mut card_changed = refresh_tree && changed.is_empty();
         if refresh_tree {
             self.reconcile_rag_on_tree_change(&previous);
             self.schedule_rag_sync();
             self.mark_database_dirty(cx);
+            card_changed |= changed
+                .iter()
+                .any(|path| files::is_card_markdown_path(&path.to_string_lossy()));
         } else if !changed.is_empty() {
             self.schedule_rag_sync();
             for path in &changed {
@@ -1881,6 +1885,9 @@ impl Workspace {
                 } else {
                     path.to_string_lossy().into_owned()
                 };
+                if files::is_card_markdown_path(&key) {
+                    card_changed = true;
+                }
                 self.mark_database_file_dirty(&key, cx);
             }
         }
@@ -1931,7 +1938,13 @@ impl Workspace {
             self.documents.source_changed(&path);
             if files::is_markdown(&path) {
                 self.sync_markdown_panes(&path, window, cx);
+                if files::is_card_markdown_path(&path) {
+                    card_changed = true;
+                }
             }
+        }
+        if card_changed {
+            self.mark_cards_dirty(cx);
         }
         let pdf_keys: Vec<_> = self.documents.pdf_panes
             .keys()

@@ -1,6 +1,6 @@
 # 卡片笔记（Card Notes）开发路线图
 
-> 状态：阶段一已完成，阶段二开发中（分支 `feat/card-notes`）  
+> 状态：阶段一～三开发完成，待验收后合入 `main`（分支 `feat/card-notes`）  
 > 所属模块：Markdown / 知识空间 / Canvas / 全局排版设置
 
 ## 1. 设计目标
@@ -21,7 +21,7 @@
 
 ## 3. 分阶段实施计划
 
-### 阶段一：基础能力、统一便签容器、卡片墙与手绘字体解耦（当前阶段）
+### 阶段一：基础能力、统一便签容器、卡片墙与手绘字体解耦（已完成）
 
 1. **全局手绘字体设置与画布解耦**
    - `AppSettings` 新增 `handwritten_font`（空值代表默认 `Excalifont + Xiaolai` 组合）、`cards_directory`（默认 `"Cards"`）与 `card_use_handwritten_font`（默认 `true`）；
@@ -39,7 +39,7 @@
    - 卡片墙优先叠加已打开的 `DocumentBuffer` 草稿，保存与删除走统一文档与回收站链路；
    - 文件树为 `.card.md` 提供便签图标及右键「转为普通笔记 / 转为卡片笔记」入口。
 
-### 阶段二：Markdown 嵌入与 Canvas 便签集成
+### 阶段二：Markdown 嵌入与 Canvas 便签集成（已完成）
 
 1. **Markdown 嵌入**
    - `src/markdown/pane/slash.rs` 将 `![[` 候选扩展至 `.card.md`，保留 `[[` ↔ `![[` 双向切换；
@@ -50,10 +50,10 @@
    - 普通文档节点与卡片便签自然混排，完整保留移动、连线、反链与路径重构；
    - `folio-canvas/src/export.rs` 增加卡片便签的 SVG/PNG/PDF 导出绘制。
 
-### 阶段三：体验打磨与 AI 写作集成
+### 阶段三：体验打磨与 AI 写作集成（已完成）
 
-1. 结合真实使用反馈微调视觉质感、快捷键（全局快记）、卡片墙筛选与性能。
-2. 在 AI 写作指导与技能说明中引导 AI 按需创建 `.card.md` 卡片笔记并在文档/画布中复用。
+1. 结合真实使用反馈完成跨场景原地编辑、连续话题录入、更新时间持久化与外部写入热同步。
+2. 在 [folio-markdown 技能](../../../pi-host/skills/folio-markdown/SKILL.md) 与 [pi-host/host.mjs](../../../pi-host/host.mjs) 系统提示中引导 AI 按需创建 `.card.md` 卡片笔记并在文档/画布中复用。
 
 ## 4. 验收标准
 
