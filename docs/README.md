@@ -14,6 +14,7 @@
 | 文档与 Markdown | [编辑器内核](../crates/folio-markdown-editor/README.md) · [源码与快照](development/modules/MARKDOWN_SOURCE.md) | [保存、批注与大纲](development/acceptance/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) · [卡片笔记路线图](development/roadmap/CARD_NOTES_ROADMAP.md) · [编辑样例](fixtures/) |
 | LaTeX | [编译诊断与 SyncTeX](../crates/folio-latex-core/README.md) · [扩展公式语法](development/modules/LATEX_EXTENSION_GUIDE.md) | [验收手册](development/acceptance/FOLIO_LATEX_ACCEPTANCE_SPEC.md) |
 | 原生画布 | [当前模块分工](../ARCHITECTURE.md#修改原生知识画布) | [AI 接入路线图](development/roadmap/CANVAS_AI_ROADMAP.md) |
+| 数据库 | [无头内核](../crates/folio-database/src/lib.rs) · [多视图拓展指南](development/modules/DATABASE_MULTIVIEW_GUIDE.md) | [模块边界](../ARCHITECTURE.md) |
 | 界面与交互 | [UI/UX 设计准则](development/guidelines/UI_UX_DESIGN.md) · [前端经验](development/guidelines/FrontExperience.md) · [共享组件](../crates/folio-ui/README.md) | [Windows 帧调度](benchmarks/windows-frames/README.md) |
 | AI 助手 | [Pi 宿主、工具与打包](../pi-host/README.md) | [Pi 启动优化基准](benchmarks/audits/2026-12-30-pi-startup/PI_STARTUP_BENCHMARK.md) · [Pi 工具原生化报告](benchmarks/audits/2026-12-30-pi-native-tools/REPORT.md) · [流式 Markdown](benchmarks/STREAMED_CODE_BENCH.md) |
 | GPUI 依赖 | [Fork 补丁流程](development/workflow/GPUI-FORK-PATCHING.md) · [维护边界](../vendor/GPUI-1.0-MAINTENANCE.md) | [补丁记录](../vendor/FOLIO-PATCHES.md) |
