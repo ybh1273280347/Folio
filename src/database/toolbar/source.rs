@@ -31,7 +31,7 @@ impl DatabasePane {
         let is_manual = self.document.source.is_manual();
         let current_folder = self.document.source.folder.clone();
         let include_subfolders = self.document.source.include_subfolders;
-        let current_rows_count = self.query_result.filtered_rows;
+        let current_rows_count = self.matched_rows.filtered_rows();
         let missing = &self.missing_files;
 
         let mode_card = |id: &'static str,

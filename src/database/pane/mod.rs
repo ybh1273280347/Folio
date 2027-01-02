@@ -7,7 +7,7 @@ mod types;
 pub use types::DatabaseEvent;
 pub(crate) use types::{
     ActiveDropdown, ActiveOverlay, ColumnDragState, ColumnDropSettle, DatabaseRowDrag,
-    DatabaseRowDragPreview, DbType, DropdownItem, PaneMode,
+    DatabaseRowDragPreview, DbType, DropdownItem, PaneMode, ViewState,
 };
 
 use std::{
@@ -19,8 +19,7 @@ use std::{
 };
 
 use gpui::{
-    Anchor, Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Point, ScrollHandle, Size,
-    Window,
+    Anchor, Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Point, ScrollHandle, Window,
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -30,7 +29,8 @@ use gpui_kit::{
 use folio_properties::{CellValue, PropertySchema};
 use super::{
     model::{BaseDocument, ColumnKey, DocumentRow, FilterValue},
-    query::{ColumnQuickFilter, MultiFilterMode, QueryResult},
+    query::{ColumnQuickFilter, MatchedRows, MultiFilterMode},
+    table_view::TableViewState,
 };
 use crate::{i18n::database as i18n_db, tags::Tag};
 
@@ -51,7 +51,8 @@ pub struct DatabasePane {
     pub(crate) tag_manager_creating: bool,
     pub(crate) tag_manager_renaming: Option<String>,
     pub(crate) tag_manager_coloring: Option<String>,
-    pub(crate) query_result: QueryResult,
+    pub(crate) matched_rows: MatchedRows,
+    pub(crate) view_state: ViewState,
     pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
     pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
     pub(crate) quick_filter_search: String,
@@ -65,15 +66,8 @@ pub struct DatabasePane {
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_query: String,
     pub(crate) find_open: bool,
-    pub(crate) group_folds: BTreeMap<String, crate::ui::FoldClip>,
-    pub(crate) table_scroll: ScrollHandle,
-    pub(crate) selected_cell_scroll: ScrollHandle,
-    pub(crate) hscroll: super::table_view::TableHScrollHandle,
-    // A file can appear in several groups, each with its own focus and editor position.
-    pub(crate) selected_cell: Option<(String, ColumnKey, SharedString)>,
     pub(crate) selected_rows: std::collections::BTreeSet<String>,
     pub(crate) selection_anchor: Option<(String, SharedString)>,
-    pub(crate) editing_cell: Option<(String, ColumnKey)>,
     pub(crate) cell_input: Entity<InputState>,
     pub(crate) option_search_input: Entity<InputState>,
     pub(crate) rename_input: Entity<InputState>,
@@ -94,15 +88,6 @@ pub struct DatabasePane {
     pub(crate) file_picker_tag_filters: std::collections::BTreeSet<String>,
     pub(crate) file_picker_scroll: ScrollHandle,
     pub(crate) source_folder_scroll: ScrollHandle,
-    pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
-    pub(crate) col_resize_hover: Option<ColumnKey>,
-    pub(crate) col_drag: Option<ColumnDragState>,
-    pub(crate) col_drop_settle: Option<ColumnDropSettle>,
-    pub(crate) col_ripple: RefCell<folio_ui::RippleField<ColumnKey>>,
-    pub(crate) col_drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
-    pub(crate) table_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(crate) suppress_next_th_click: bool,
-    pub(crate) col_insert_hover: Option<usize>,
     pub(crate) dragged_paths: Vec<String>,
     pub(crate) batch_untrack_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) batch_move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
@@ -116,7 +101,6 @@ pub struct DatabasePane {
     pub(crate) anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub(crate) anchor_seen: Rc<RefCell<HashMap<SharedString, u64>>>,
     pub(crate) anchor_gen: u64,
-    pub(crate) viewport_size: Rc<Cell<Size<Pixels>>>,
     pub(crate) pane_width: Rc<Cell<f32>>,
     pub(crate) last_measured_view_w: f32,
     pub(crate) last_measured_pane_w: f32,
@@ -248,7 +232,7 @@ impl DatabasePane {
                     this.commit_cell_edit(val, true, window, cx);
                 }
                 InputEvent::Blur => {
-                    if this.editing_cell.is_some() {
+                    if this.table().editing_cell.is_some() {
                         let val = state.read(cx).value().to_string();
                         this.commit_cell_edit(val, false, window, cx);
                     }
@@ -598,7 +582,8 @@ impl DatabasePane {
             tag_manager_creating: false,
             tag_manager_renaming: None,
             tag_manager_coloring: None,
-            query_result: QueryResult::default(),
+            matched_rows: MatchedRows::default(),
+            view_state: ViewState::new_table(),
             quick_filters: BTreeMap::new(),
             quick_filter_multi_modes: BTreeMap::new(),
             quick_filter_search: String::new(),
@@ -612,14 +597,8 @@ impl DatabasePane {
             search_input,
             search_query: String::new(),
             find_open: false,
-            group_folds: BTreeMap::new(),
-            table_scroll: ScrollHandle::new(),
-            selected_cell_scroll: ScrollHandle::new(),
-            hscroll: super::table_view::TableHScrollHandle::new(),
-            selected_cell: None,
             selected_rows: std::collections::BTreeSet::new(),
             selection_anchor: None,
-            editing_cell: None,
             cell_input,
             option_search_input,
             rename_input,
@@ -640,15 +619,6 @@ impl DatabasePane {
             file_picker_tag_filters: std::collections::BTreeSet::new(),
             file_picker_scroll: ScrollHandle::new(),
             source_folder_scroll: ScrollHandle::new(),
-            col_resize: None,
-            col_resize_hover: None,
-            col_drag: None,
-            col_drop_settle: None,
-            col_ripple: RefCell::new(folio_ui::RippleField::new(folio_ui::RipplePreset::Card)),
-            col_drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
-            table_bounds: Rc::new(Cell::new(Bounds::default())),
-            suppress_next_th_click: false,
-            col_insert_hover: None,
             dragged_paths: Vec::new(),
             batch_untrack_bounds: Arc::new(Mutex::new(None)),
             batch_move_bounds: Arc::new(Mutex::new(None)),
@@ -662,13 +632,20 @@ impl DatabasePane {
             anchors: Rc::new(RefCell::new(HashMap::new())),
             anchor_seen: Rc::new(RefCell::new(HashMap::new())),
             anchor_gen: 0,
-            viewport_size: Rc::new(Cell::new(Size::default())),
             pane_width: Rc::new(Cell::new(0.0)),
             last_measured_view_w: 0.0,
             last_measured_pane_w: 0.0,
             fullscreen: false,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    pub(crate) fn table(&self) -> &TableViewState {
+        self.view_state.as_table()
+    }
+
+    pub(crate) fn table_mut(&mut self) -> &mut TableViewState {
+        self.view_state.as_table_mut()
     }
 
     pub fn set_fullscreen(&mut self, fullscreen: bool, cx: &mut Context<Self>) {
@@ -683,8 +660,7 @@ impl DatabasePane {
     /// True while the pane has an active popover, inline edit, search bar, column drag,
     /// or row selection that should consume `Escape` before closing fullscreen.
     pub fn has_escape_target(&self) -> bool {
-        self.col_drag.is_some()
-            || self.editing_cell.is_some()
+        self.view_state.has_escape_target()
             || self.dropdown.is_some()
             || self.overlay != ActiveOverlay::None
             || self.new_note_active
@@ -711,8 +687,7 @@ impl DatabasePane {
         self.overlay = ActiveOverlay::None;
         self.overlay_anchor = None;
         self.overlay_trigger_key = None;
-        self.editing_cell = None;
-        self.selected_cell = None;
+        self.view_state.clear_selection_and_edits();
         self.selected_rows.clear();
         self.selection_anchor = None;
         self.document
@@ -731,7 +706,8 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         let query_changed = !Arc::ptr_eq(&self.rows, &rows)
-            || self.rows_current != rows_current || self.project_schemas != schemas;
+            || self.rows_current != rows_current
+            || self.project_schemas != schemas;
         self.rows_current = rows_current;
         if query_changed {
             self.dragged_paths.clear();
@@ -740,17 +716,18 @@ impl DatabasePane {
         self.tags = tags;
         self.project_schemas = schemas;
         self.project_folders = folders;
-        if query_changed && rows_current && (!self.selected_rows.is_empty()
-            || !self.file_picker_selected.is_empty() || self.selection_anchor.is_some()) {
+        if query_changed && rows_current {
             let live: std::collections::HashSet<&str> =
                 self.rows.iter().map(|r| r.path.as_str()).collect();
             self.selected_rows.retain(|p| live.contains(p.as_str()));
-            self.file_picker_selected.retain(|p| live.contains(p.as_str()));
+            self.file_picker_selected
+                .retain(|p| live.contains(p.as_str()));
             if let Some((anchor, _)) = &self.selection_anchor
                 && !live.contains(anchor.as_str())
             {
                 self.selection_anchor = None;
             }
+            self.view_state.prune_stale_targets(&live);
         }
         if query_changed && self.parse_error.is_none() {
             self.document
@@ -778,6 +755,7 @@ impl DatabasePane {
         }
         self.last_synced_json = text.to_owned();
         self.dragged_paths.clear();
+        self.view_state.clear_transient_interactions();
         match BaseDocument::from_json(text) {
             Ok(mut doc) => {
                 doc.sync_discovered_properties_with_project(&self.rows, &self.project_schemas);

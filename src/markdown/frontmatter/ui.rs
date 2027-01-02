@@ -429,7 +429,7 @@ pub(crate) fn render_preview(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::AnyElement {
-    use crate::database::cell_editor::{property_type_icon, render_colored_pill};
+    use crate::ui::{property_type_icon, render_colored_pill};
     use crate::i18n::database as i18n_db;
     use crate::ui::{PopoverDirection, popover_card, popover_enter};
     use gpui_kit::assets::IconName;
@@ -1707,7 +1707,7 @@ fn render_fm_list_value(
     pill_px: f32,
     cx: &gpui_kit::App,
 ) -> gpui_kit::AnyElement {
-    use crate::database::cell_editor::pill_colors;
+    use crate::ui::pill_colors;
     use crate::i18n::database as i18n_db;
     use gpui_kit::assets::IconName;
     use gpui_kit::component::input::Input;

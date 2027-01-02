@@ -462,7 +462,8 @@ impl DatabasePane {
                                 .folio_tooltip("db-popover", i18n_db::BTN_COLLAPSE_ALL.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let keys: Vec<String> = this
-                                        .query_result
+                                        .table()
+                                        .projection
                                         .groups
                                         .iter()
                                         .map(|g| g.key().to_owned())
