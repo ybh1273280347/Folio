@@ -74,25 +74,6 @@ pub fn results_count(shown: usize, total: Option<usize>) -> String {
     }
 }
 
-pub fn cached_papers_count(count: u64) -> String {
-    match locale() {
-        Locale::ZhCn => {
-            if count >= 10_000 {
-                format!("已缓存 {:.1} 万篇论文", count as f64 / 10_000.0)
-            } else {
-                format!("已缓存 {count} 篇论文")
-            }
-        }
-        Locale::En => {
-            if count >= 1_000 {
-                format!("{:.1}k cached papers", count as f64 / 1_000.0)
-            } else {
-                format!("{count} cached papers")
-            }
-        }
-    }
-}
-
 pub fn imported_pdf_notice(rel_path: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("已导入 PDF：{rel_path}"),

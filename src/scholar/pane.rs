@@ -9,11 +9,11 @@ use std::{
 use chrono::Datelike;
 use folio_scholar::{
     AutocompleteItem, BibtexVariants, LatexSourceStatus, Paper, RecentQuery, ScholarService,
-    SearchFilter, SearchMode, SearchQuery, SortBy, StoreStats, bibtex_variants,
+    SearchFilter, SearchMode, SearchQuery, SortBy, bibtex_variants,
 };
 use gpui_kit::{
     assets::IconName,
-    base::StyledExt,
+    base::{ElementExt, SelectableText, StyledExt, TextSelection},
     component::{
         ActiveTheme as _,
         button::{Button, ButtonVariants},
@@ -24,10 +24,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    i18n::scholar as s,
+    i18n::{common as i18n_common, media as i18n_media, scholar as s},
     model::ScholarSettings,
     storage,
     theme::{self, Palette},
+    translate::TranslatePopover,
     ui::{FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip},
 };
 
@@ -55,6 +56,14 @@ struct CiteModalState {
     paper_title: String,
     variants: BibtexVariants,
     use_arxiv_variant: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SelectionToolbarState {
+    text: String,
+    pill_anchor: Point<Pixels>,
+    translate_anchor: Point<Pixels>,
+    scroll_offset: Point<Pixels>,
 }
 
 const CS_CATEGORIES: &[(&str, Option<&str>)] = &[
@@ -146,7 +155,11 @@ pub struct ScholarPane {
     imported_latex: HashMap<String, String>,
 
     recent_queries: Vec<RecentQuery>,
-    stats: StoreStats,
+
+    translate: TranslatePopover,
+    selection_toolbar: Option<SelectionToolbarState>,
+    selection_toolbar_hovered: bool,
+    sel_press_origin: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<ScholarPaneEvent> for ScholarPane {}
@@ -174,10 +187,6 @@ impl ScholarPane {
             Err(err) => (None, Some(err)),
         };
 
-        let stats = service
-            .as_ref()
-            .and_then(|svc| svc.stats().ok())
-            .unwrap_or_default();
         let recent_queries = service
             .as_ref()
             .and_then(|svc| svc.list_recent_queries(6).ok())
@@ -240,7 +249,10 @@ impl ScholarPane {
             imported_pdfs: HashMap::new(),
             imported_latex: HashMap::new(),
             recent_queries,
-            stats,
+            translate: TranslatePopover::default(),
+            selection_toolbar: None,
+            selection_toolbar_hovered: false,
+            sel_press_origin: None,
         }
     }
 
@@ -412,6 +424,7 @@ impl ScholarPane {
         self.active_query = trimmed.clone();
         self.autocomplete_open = false;
         self.warning = None;
+        self.dismiss_selection_ui();
 
         if trimmed.is_empty() {
             self.results.clear();
@@ -497,20 +510,11 @@ impl ScholarPane {
                 .spawn(async move { online_svc.search_online(&online_q) })
                 .await;
 
-            let stats_svc = svc.clone();
-            let stats = cx
-                .background_executor()
-                .spawn(async move { stats_svc.stats().ok() })
-                .await;
-
             let _ = this.update(cx, |pane, cx| {
                 if pane.search_gen != seq {
                     return;
                 }
                 pane.searching_online = false;
-                if let Some(st) = stats {
-                    pane.stats = st;
-                }
                 match online {
                     Ok(resp) => {
                         if !resp.papers.is_empty() || pane.results.is_empty() {
@@ -645,7 +649,10 @@ impl ScholarPane {
         }
     }
 
-    fn open_cite_modal(&mut self, paper: &Paper, cx: &mut Context<Self>) {
+    fn open_cite_modal(&mut self, paper: &Paper, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_selection_ui();
+        TextSelection::clear(window, cx);
+        self.focus.focus(window, cx);
         self.cite_scroll.set_offset(point(px(0.), px(0.)));
         self.cite_modal = Some(CiteModalState {
             paper_key: paper.paper_key.clone(),
@@ -659,6 +666,15 @@ impl ScholarPane {
     fn close_cite_modal(&mut self, cx: &mut Context<Self>) {
         if self.cite_modal.take().is_some() {
             cx.notify();
+        }
+    }
+
+    fn dismiss_selection_ui(&mut self) {
+        self.selection_toolbar = None;
+        self.selection_toolbar_hovered = false;
+        self.sel_press_origin = None;
+        if self.translate.is_open() {
+            self.translate.dismiss();
         }
     }
 }
@@ -698,6 +714,15 @@ fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
 
 impl Render for ScholarPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .selection_toolbar
+            .as_ref()
+            .is_some_and(|tb| tb.scroll_offset != self.scroll.offset())
+        {
+            self.selection_toolbar = None;
+            self.selection_toolbar_hovered = false;
+        }
+
         let palette = theme::palette();
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
@@ -1021,6 +1046,89 @@ impl Render for ScholarPane {
             .min_w_0()
             .min_h_0()
             .bg(gpui_kit::rgb(palette.surface))
+            .capture_any_mouse_down(cx.listener(|pane, event: &MouseDownEvent, _window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                if pane.selection_toolbar_hovered || pane.translate.is_hovered() {
+                    return;
+                }
+                let mut changed = false;
+                if pane.selection_toolbar.take().is_some() {
+                    pane.selection_toolbar_hovered = false;
+                    changed = true;
+                }
+                if pane.translate.is_open() {
+                    pane.translate.dismiss();
+                    changed = true;
+                }
+                if pane.cite_modal.is_none() {
+                    pane.sel_press_origin = Some(event.position);
+                } else {
+                    pane.sel_press_origin = None;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|pane, event: &MouseUpEvent, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                let Some(start_pos) = pane.sel_press_origin.take() else {
+                    return;
+                };
+                if pane.cite_modal.is_some() {
+                    return;
+                }
+                let end_pos = event.position;
+                let view = cx.entity().downgrade();
+                window.defer(cx, move |window, cx| {
+                    let selected = TextSelection::selected_text(window, cx);
+                    let trimmed = selected.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    let _ = view.update(cx, |pane, cx| {
+                        if pane.cite_modal.is_some() || pane.translate.is_hovered() {
+                            return;
+                        }
+                        // Move focus away from the search input so Ctrl+C and Esc act on the selection.
+                        pane.focus.focus(window, cx);
+                        let mid_x = (start_pos.x + end_pos.x) * 0.5;
+                        let top_y = start_pos.y.min(end_pos.y);
+                        let bottom_y = start_pos.y.max(end_pos.y);
+                        pane.selection_toolbar = Some(SelectionToolbarState {
+                            text: trimmed.to_owned(),
+                            pill_anchor: point(mid_x, top_y),
+                            translate_anchor: point(start_pos.x.min(end_pos.x), bottom_y),
+                            scroll_offset: pane.scroll.offset(),
+                        });
+                        cx.notify();
+                    });
+                });
+            }))
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if pane.cite_modal.is_some() {
+                        pane.close_cite_modal(cx);
+                        cx.stop_propagation();
+                    } else if pane.translate.is_open() {
+                        pane.translate.dismiss();
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if pane.selection_toolbar.take().is_some() {
+                        pane.selection_toolbar_hovered = false;
+                        TextSelection::clear(window, cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if pane.autocomplete_open {
+                        pane.autocomplete_open = false;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .child(
                 div()
                     .id("scholar-scroll")
@@ -1066,6 +1174,16 @@ impl Render for ScholarPane {
                     .inset_0()
                     .child(crate::ui::scrollbar_vertical(&self.scroll)),
             )
+            .children(self.render_selection_toolbar(palette, cx))
+            .children(self.translate.render(
+                "scholar-translate",
+                None,
+                None,
+                None,
+                window,
+                cx,
+                |this| &mut this.translate,
+            ))
             .when_some(self.cite_modal.clone(), |root, modal| {
                 root.child(self.render_cite_modal(&modal, palette, cx))
             })
@@ -1084,67 +1202,6 @@ impl ScholarPane {
             .flex()
             .flex_col()
             .gap(SPACING.group);
-
-        // Compact status bar: local DB count + S2 key dot.
-        let s2_ready = self
-            .service
-            .as_ref()
-            .is_some_and(|svc| svc.has_s2_api_key());
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(px(12.))
-                .text_color(muted)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(gpui_kit::rgb(if self.stats.paper_count > 0 {
-                                    0x22c55e
-                                } else {
-                                    palette.muted
-                                })),
-                        )
-                        .child(s::cached_papers_count(self.stats.paper_count)),
-                )
-                .child(
-                    div()
-                        .id("scholar-open-s2-settings")
-                        .px(SPACING.inline_tight)
-                        .py(px(2.))
-                        .rounded(RADIUS.chip)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .hover(move |st| st.bg(hover_bg))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(ScholarPaneEvent::OpenApiSettings);
-                        }))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(gpui_kit::rgb(if s2_ready {
-                                    0x22c55e
-                                } else {
-                                    palette.muted
-                                })),
-                        )
-                        .child(if s2_ready {
-                            "S2 Key 已配置"
-                        } else {
-                            "前往「AI 与服务」配置 S2 Key"
-                        }),
-                ),
-        );
 
         // Only render recent queries when data actually exists (UI_UX_DESIGN §1).
         if !self.recent_queries.is_empty() {
@@ -1522,8 +1579,8 @@ impl ScholarPane {
             .gap(SPACING.inline)
             .hover(move |st| st.bg(card_hover));
 
-        // Row 1: Title + imported status dot
-        let title_key = key.clone();
+        // Row 1: Title (selectable) + imported status dot
+        let card_uid = format!("{}-{idx}-{}", self.search_gen, paper.paper_key);
         card = card.child(
             div()
                 .w_full()
@@ -1533,20 +1590,20 @@ impl ScholarPane {
                 .gap(SPACING.stack)
                 .child(
                     div()
-                        .id(SharedString::from(format!("scholar-title-{idx}")))
                         .flex_1()
                         .min_w_0()
-                        .cursor_pointer()
                         .text_size(px(15.))
+                        .line_height(relative(1.4))
                         .font_semibold()
                         .text_color(text)
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            if !pane.expanded_cards.remove(&title_key) {
-                                pane.expanded_cards.insert(title_key.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .child(paper.title.clone()),
+                        .cursor(CursorStyle::IBeam)
+                        .child(
+                            SelectableText::new(
+                                SharedString::from(format!("scholar-title-text-{card_uid}")),
+                                paper.title.clone(),
+                            )
+                            .in_paint_order(),
+                        ),
                 )
                 .when(has_imported, |row| {
                     row.child(
@@ -1564,7 +1621,7 @@ impl ScholarPane {
                 }),
         );
 
-        // Row 2: Authors (expandable if >6)
+        // Row 2: Authors (selectable, expandable if >6)
         if !shown_authors.is_empty() {
             let auth_key = key.clone();
             card = card.child(
@@ -1576,7 +1633,19 @@ impl ScholarPane {
                     .gap(SPACING.inline_tight)
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(shown_authors)
+                    .child(
+                        div()
+                            .cursor(CursorStyle::IBeam)
+                            .child(
+                                SelectableText::new(
+                                    SharedString::from(format!(
+                                        "scholar-authors-text-{card_uid}-{authors_expanded}"
+                                    )),
+                                    shown_authors,
+                                )
+                                .in_paint_order(),
+                            ),
+                    )
                     .when(hidden_authors > 0, |row| {
                         row.child(
                             div()
@@ -1597,17 +1666,24 @@ impl ScholarPane {
             );
         }
 
-        // Row 3: Metadata line
+        // Row 3: Metadata line (selectable)
         if !meta_line.is_empty() {
             card = card.child(
                 div()
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(meta_line),
+                    .cursor(CursorStyle::IBeam)
+                    .child(
+                        SelectableText::new(
+                            SharedString::from(format!("scholar-meta-text-{card_uid}")),
+                            meta_line,
+                        )
+                        .in_paint_order(),
+                    ),
             );
         }
 
-        // Row 4: TLDR (rendered on demand only when present)
+        // Row 4: TLDR (selectable, rendered on demand only when present)
         if let Some(tldr) = paper.tldr.as_deref() {
             card = card.child(
                 div()
@@ -1633,19 +1709,29 @@ impl ScholarPane {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(12.5))
+                            .line_height(relative(1.48))
                             .text_color(text)
-                            .child(tldr.to_owned()),
+                            .cursor(CursorStyle::IBeam)
+                            .child(
+                                SelectableText::new(
+                                    SharedString::from(format!("scholar-tldr-text-{card_uid}")),
+                                    tldr.to_owned(),
+                                )
+                                .in_paint_order(),
+                            ),
                     ),
             );
         }
 
-        // Row 5: Abstract (3-line preview, click to expand/collapse in place)
+        // Row 5: Abstract (selectable, 3-line preview, click link to expand/collapse in place)
+        let has_extras = paper.doi.is_some() || paper.comments.is_some();
         if let Some(abs) = paper.abstract_text.as_deref() {
             let (display_abs, was_truncated) = if expanded {
                 (abs.to_owned(), true)
             } else {
                 truncate_chars(abs, 260)
             };
+            let show_toggle = was_truncated || has_extras;
             let exp_key = key.clone();
             card = card.child(
                 div()
@@ -1655,11 +1741,22 @@ impl ScholarPane {
                     .gap(px(4.))
                     .child(
                         div()
+                            .w_full()
                             .text_size(px(12.5))
+                            .line_height(relative(1.52))
                             .text_color(fg_alpha(palette.text, 0.86))
-                            .child(display_abs),
+                            .cursor(CursorStyle::IBeam)
+                            .child(
+                                SelectableText::new(
+                                    SharedString::from(format!(
+                                        "scholar-abs-text-{card_uid}-{expanded}"
+                                    )),
+                                    display_abs,
+                                )
+                                .in_paint_order(),
+                            ),
                     )
-                    .when(was_truncated, |col| {
+                    .when(show_toggle, |col| {
                         col.child(
                             div()
                                 .id(SharedString::from(format!("scholar-expand-{idx}")))
@@ -1683,7 +1780,7 @@ impl ScholarPane {
             );
         }
 
-        // Expanded extra metadata (DOI, comments, official BibTeX preview)
+        // Expanded extra metadata (DOI, comments)
         if expanded {
             let mut extras: Vec<String> = Vec::new();
             if let Some(doi) = paper.doi.as_deref() {
@@ -1698,7 +1795,14 @@ impl ScholarPane {
                         .pt(px(2.))
                         .text_size(px(11.5))
                         .text_color(muted)
-                        .child(extras.join("  ·  ")),
+                        .cursor(CursorStyle::IBeam)
+                        .child(
+                            SelectableText::new(
+                                SharedString::from(format!("scholar-extras-text-{card_uid}")),
+                                extras.join("  ·  "),
+                            )
+                            .in_paint_order(),
+                        ),
                 );
             }
         }
@@ -1751,8 +1855,8 @@ impl ScholarPane {
                         .size(px(12.)),
                 )
                 .label(s::BTN_CITE.get())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.open_cite_modal(&paper_for_cite, cx);
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.open_cite_modal(&paper_for_cite, window, cx);
                 })),
         );
 
@@ -2016,6 +2120,101 @@ impl ScholarPane {
         card.into_any_element()
     }
 
+    fn render_selection_toolbar(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let sel = self.selection_toolbar.as_ref()?;
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let text_color = gpui_kit::rgb(palette.text);
+        let translate_text = sel.text.clone();
+        let copy_text = sel.text.clone();
+        let translate_anchor = sel.translate_anchor;
+
+        let pill = div()
+            .id("scholar-sel-pill")
+            .px(px(4.))
+            .py(px(3.))
+            .rounded(RADIUS.card)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.popover_shadow())
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .occlude()
+            .keep_text_selection("scholar-sel-keep")
+            .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
+                pane.selection_toolbar_hovered = *hovered;
+            }))
+            .child(
+                div()
+                    .id("scholar-sel-translate")
+                    .size(px(26.))
+                    .rounded(RADIUS.chip)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(text_color)
+                    .hover(move |s| s.bg(hover_bg))
+                    .folio_tooltip("scholar-selection", i18n_media::TRANSLATE_TITLE.get())
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.selection_toolbar = None;
+                        pane.selection_toolbar_hovered = false;
+                        TranslatePopover::open_and_translate(
+                            pane,
+                            translate_text.clone(),
+                            Some(translate_anchor),
+                            cx,
+                            |this| &mut this.translate,
+                        );
+                    }))
+                    .child(crate::ui::icon(IconName::Languages).size(px(14.))),
+            )
+            .child(
+                div()
+                    .id("scholar-sel-copy")
+                    .size(px(26.))
+                    .rounded(RADIUS.chip)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(text_color)
+                    .hover(move |s| s.bg(hover_bg))
+                    .folio_tooltip("scholar-selection", i18n_common::COPY.get())
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        pane.selection_toolbar = None;
+                        pane.selection_toolbar_hovered = false;
+                        TextSelection::clear(window, cx);
+                        cx.notify();
+                    }))
+                    .child(crate::ui::icon(IconName::Copy).size(px(13.5))),
+            );
+
+        let pos = point(
+            (sel.pill_anchor.x - px(32.)).max(px(12.)),
+            (sel.pill_anchor.y - px(40.)).max(px(8.)),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .position(pos)
+                    .child(crate::ui::popover_enter(
+                        pill,
+                        "scholar-sel-pill-pop",
+                        crate::ui::PopoverDirection::Up,
+                    )),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
     fn render_cite_modal(
         &self,
         modal: &CiteModalState,
@@ -2073,7 +2272,6 @@ impl ScholarPane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.stack)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
@@ -2189,7 +2387,14 @@ impl ScholarPane {
                                     .text_size(px(12.5))
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .text_color(text)
-                                    .child(bibtex_text),
+                                    .cursor(CursorStyle::IBeam)
+                                    .child(SelectableText::new(
+                                        SharedString::from(format!(
+                                            "scholar-cite-bibtex-{}-{}",
+                                            modal.paper_key, modal.use_arxiv_variant
+                                        )),
+                                        bibtex_text,
+                                    )),
                             ),
                     )
                     .child(

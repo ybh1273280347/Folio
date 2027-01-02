@@ -551,6 +551,8 @@ impl ScholarStore {
     }
 
     /// Record a recent search query (keeping the most recent 12).
+    /// Queries on the same search engine with identical text (case-insensitive, trimmed)
+    /// are merged into a single entry keeping the latest query text and timestamp.
     pub fn record_recent_query(&self, query: &str, mode: SearchMode, now: i64) -> Result<(), String> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -560,6 +562,32 @@ impl ScholarStore {
             SearchMode::Arxiv => "arxiv",
             SearchMode::SemanticScholar => "s2",
         };
+        let norm_key = trimmed.to_lowercase();
+        let mut to_remove: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT query, mode FROM recent_queries")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (existing_q, existing_mode) = row.map_err(|e| e.to_string())?;
+                let parsed_mode = parse_recent_mode(&existing_mode);
+                if parsed_mode == mode && existing_q.trim().to_lowercase() == norm_key {
+                    to_remove.push((existing_q, existing_mode));
+                }
+            }
+        }
+        for (old_q, old_mode) in to_remove {
+            self.conn
+                .execute(
+                    "DELETE FROM recent_queries WHERE query = ?1 AND mode = ?2",
+                    params![old_q, old_mode],
+                )
+                .map_err(|e| e.to_string())?;
+        }
         self.conn
             .execute(
                 "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3) \
@@ -580,15 +608,12 @@ impl ScholarStore {
     pub fn list_recent_queries(&self, limit: usize) -> Result<Vec<RecentQuery>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT query, mode, used_at FROM recent_queries ORDER BY used_at DESC LIMIT ?1")
+            .prepare("SELECT query, mode, used_at FROM recent_queries ORDER BY used_at DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![limit as i64], |row| {
+            .query_map([], |row| {
                 let mode_str: String = row.get(1)?;
-                let mode = match mode_str.as_str() {
-                    "s2" => SearchMode::SemanticScholar,
-                    _ => SearchMode::Arxiv,
-                };
+                let mode = parse_recent_mode(&mode_str);
                 Ok(RecentQuery {
                     query: row.get(0)?,
                     mode,
@@ -596,7 +621,19 @@ impl ScholarStore {
                 })
             })
             .map_err(|e| e.to_string())?;
-        collect_rows(rows)
+        let all = collect_rows(rows)?;
+        let mut seen: HashSet<(SearchMode, String)> = HashSet::new();
+        let mut deduped = Vec::with_capacity(limit.min(all.len()));
+        for item in all {
+            let key = (item.mode, item.query.trim().to_lowercase());
+            if seen.insert(key) {
+                deduped.push(item);
+                if deduped.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(deduped)
     }
 }
 
@@ -1095,7 +1132,68 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             PRIMARY KEY (query, mode)
         );",
     )
-    .map_err(|e| format!("failed to initialize scholar schema: {e}"))
+    .map_err(|e| format!("failed to initialize scholar schema: {e}"))?;
+    normalize_recent_queries(conn)
+}
+
+fn parse_recent_mode(raw: &str) -> SearchMode {
+    match raw {
+        "s2" => SearchMode::SemanticScholar,
+        _ => SearchMode::Arxiv,
+    }
+}
+
+fn normalize_recent_queries(conn: &Connection) -> Result<(), String> {
+    let rows: Vec<(String, String, i64)> = {
+        let mut stmt = conn
+            .prepare("SELECT query, mode, used_at FROM recent_queries ORDER BY used_at DESC")
+            .map_err(|e| e.to_string())?;
+        let iter = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        collect_rows(iter)?
+    };
+    let mut seen: HashSet<(SearchMode, String)> = HashSet::new();
+    let mut cleaned: Vec<(String, &'static str, i64)> = Vec::new();
+    let mut needs_rewrite = false;
+    for (q, mode_str, used_at) in rows {
+        let trimmed = q.trim().to_owned();
+        let mode = parse_recent_mode(&mode_str);
+        let canonical_mode = match mode {
+            SearchMode::Arxiv => "arxiv",
+            SearchMode::SemanticScholar => "s2",
+        };
+        if trimmed.is_empty() || trimmed != q || canonical_mode != mode_str {
+            needs_rewrite = true;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = (mode, trimmed.to_lowercase());
+        if seen.insert(key) {
+            cleaned.push((trimmed, canonical_mode, used_at));
+        } else {
+            needs_rewrite = true;
+        }
+    }
+    if needs_rewrite {
+        conn.execute("DELETE FROM recent_queries", [])
+            .map_err(|e| e.to_string())?;
+        for (q, mode_str, used_at) in cleaned.into_iter().take(12) {
+            conn.execute(
+                "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3)",
+                params![q, mode_str, used_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1165,5 +1263,66 @@ mod tests {
             merged.abstract_text.as_deref(),
             Some("Updated transformer abstract.")
         );
+    }
+
+    #[test]
+    fn merges_recent_queries_per_engine_keeping_latest() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("scholar.sqlite3");
+
+        // Seed a legacy `local_arxiv` row alongside a new `arxiv` row and an `s2` row.
+        {
+            let store = ScholarStore::open(&db_path).unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3)",
+                    params!["Memory", "local_arxiv", 100i64],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3)",
+                    params!["Memory", "arxiv", 200i64],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3)",
+                    params!["Attention", "local_arxiv", 150i64],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recent_queries (query, mode, used_at) VALUES (?1, ?2, ?3)",
+                    params!["Attention", "s2", 180i64],
+                )
+                .unwrap();
+        }
+
+        // Re-opening runs schema normalization and merges same-engine duplicates.
+        let store = ScholarStore::open(&db_path).unwrap();
+        let list = store.list_recent_queries(10).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].query, "Memory");
+        assert_eq!(list[0].mode, SearchMode::Arxiv);
+        assert_eq!(list[0].used_at, 200);
+        assert_eq!(list[1].query, "Attention");
+        assert_eq!(list[1].mode, SearchMode::SemanticScholar);
+        assert_eq!(list[2].query, "Attention");
+        assert_eq!(list[2].mode, SearchMode::Arxiv);
+
+        // Recording a differently-cased query on the same engine replaces the older row.
+        store
+            .record_recent_query("  memory  ", SearchMode::Arxiv, 350)
+            .unwrap();
+        let updated = store.list_recent_queries(10).unwrap();
+        assert_eq!(updated.len(), 3);
+        assert_eq!(updated[0].query, "memory");
+        assert_eq!(updated[0].mode, SearchMode::Arxiv);
+        assert_eq!(updated[0].used_at, 350);
     }
 }
