@@ -986,15 +986,33 @@ impl Workspace {
         cx.notify();
     }
 
-    fn filtered_canvas_note_candidates(&self, query: &str) -> Vec<(String, FileKind)> {
+    fn filtered_canvas_note_candidates(&self, query: &str) -> Vec<(String, FileKind, Option<String>)> {
         let q = query.trim().to_lowercase();
-        let mut items: Vec<(String, FileKind)> = self
+        let mut items: Vec<(String, FileKind, Option<String>)> = self
             .tree
             .files()
             .iter()
             .filter(|f| matches!(f.kind, FileKind::Markdown | FileKind::Pdf))
-            .filter(|f| q.is_empty() || f.path.to_lowercase().contains(&q))
-            .map(|f| (f.path.clone(), f.kind))
+            .filter_map(|f| {
+                let is_card = files::is_card_markdown_path(&f.path);
+                let card_preview = is_card
+                    .then(|| self.resolve_card_document(&f.path))
+                    .flatten()
+                    .map(|doc| {
+                        let fallback = Path::new(&f.path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.strip_suffix(".card").unwrap_or(s))
+                            .unwrap_or(&f.path);
+                        crate::cards::card_preview_title(&doc.body, fallback)
+                    });
+                let matches = q.is_empty()
+                    || f.path.to_lowercase().contains(&q)
+                    || card_preview
+                        .as_deref()
+                        .is_some_and(|title| title.to_lowercase().contains(&q));
+                matches.then(|| (f.path.clone(), f.kind, card_preview))
+            })
             .collect();
         items.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         items
@@ -1046,7 +1064,7 @@ impl Workspace {
         let canvas_path = pending.canvas_path.clone();
         let world_pos = pending.world_pos;
         let attach_to = pending.attach_to_element;
-        if let Some((path, kind)) = self.filtered_canvas_note_candidates(&query).into_iter().next() {
+        if let Some((path, kind, _)) = self.filtered_canvas_note_candidates(&query).into_iter().next() {
             self.insert_picked_note_into_canvas(&canvas_path, world_pos, attach_to, path, kind, cx);
         }
     }
@@ -1113,10 +1131,23 @@ impl Workspace {
                     .child("当前项目中没有匹配的 Markdown 或 PDF 笔记"),
             );
         } else {
-            for (idx, (note_path, kind)) in candidates.into_iter().enumerate() {
+            for (idx, (note_path, kind, card_preview)) in candidates.into_iter().enumerate() {
                 let target_canvas = canvas_path.clone();
                 let picked_path = note_path.clone();
-                let badge = if kind == FileKind::Pdf { "PDF" } else { "MD" };
+                let is_card = files::is_card_markdown_path(&note_path);
+                let icon_name = if is_card {
+                    IconName::StickyNote
+                } else {
+                    IconName::FileText
+                };
+                let badge = if kind == FileKind::Pdf {
+                    "PDF"
+                } else if is_card {
+                    crate::i18n::cards::CANVAS_PICKER_BADGE.get()
+                } else {
+                    "MD"
+                };
+                let display_label = card_preview.unwrap_or(note_path);
                 inner_list = inner_list.child(
                     div()
                         .id(("canvas-note-pick-item", idx))
@@ -1147,7 +1178,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    crate::ui::icon(IconName::FileText)
+                                    crate::ui::icon(icon_name)
                                         .size(px(13.5))
                                         .text_color(rgb(palette.accent)),
                                 )
@@ -1158,7 +1189,7 @@ impl Workspace {
                                         .truncate()
                                         .text_size(px(13.))
                                         .text_color(rgb(palette.text))
-                                        .child(note_path),
+                                        .child(display_label),
                                 ),
                         )
                         .child(

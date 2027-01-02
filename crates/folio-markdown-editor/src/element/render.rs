@@ -1082,6 +1082,7 @@ impl RenderOnce for BlockEditor {
                                             let caption = {
                                                 let st = self.state.read(cx);
                                                 if st.image_policy() != super::ImagePolicy::Placeholder
+                                                    && !st.is_standalone_image_embed(child_id)
                                                     && let Some(image) = st.standalone_image_node(child_id)
                                                 {
                                                     let title = image
@@ -1693,8 +1694,7 @@ impl RenderOnce for BlockEditor {
                         let standalone_image = self
                             .state
                             .read(cx)
-                            .standalone_image_node(unit.id)
-                            .is_some();
+                            .is_standalone_image_block(unit.id);
                         let rendered = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
                         let rendered = if standalone_image {
                             div()
@@ -1710,6 +1710,7 @@ impl RenderOnce for BlockEditor {
                         let caption = {
                             let state = self.state.read(cx);
                             if state.image_policy() != super::ImagePolicy::Placeholder
+                                && !state.is_standalone_image_embed(unit.id)
                                 && let Some(image) = state.standalone_image_node(unit.id)
                             {
                                 let title = image.title.filter(|t| !t.trim().is_empty());

@@ -17,7 +17,9 @@ use std::time::Instant;
 use super::CanvasDraft;
 
 use folio_canvas::assets::{ImageCache, probe_image_dimensions};
-use folio_canvas::export::{ExportFormat, ExportOptions, collect_export_elements, export_to_file};
+use folio_canvas::export::{
+    ExportFormat, ExportOptions, StickyCardExport, collect_export_elements, export_to_file,
+};
 use folio_canvas::platform::{init_pen_input, refresh_cursor};
 use folio_canvas::render::cache::{RenderCache, TextCache};
 use folio_canvas::render::{CanvasFontConfig, HANDWRITTEN_FONT, Handle, measure_text};
@@ -241,6 +243,9 @@ pub struct CanvasPane {
     pub(super) md_extensions: MarkdownExtensions,
     _math_sub: Subscription,
     pub(super) normalized_md_cache: RefCell<HashMap<String, SharedString>>,
+    card_resolver: Option<crate::cards::CardContentResolver>,
+    pub(super) card_use_handwritten: bool,
+    pub(super) markdown_font: String,
     pub(super) pointer_velocity: crate::ui::PointerVelocityTracker,
     pub(super) last_mouse_pos: Option<Point<Pixels>>,
     excerpt_preview: Option<ExcerptPreviewState>,
@@ -360,6 +365,9 @@ impl CanvasPane {
             md_extensions,
             _math_sub: math_sub,
             normalized_md_cache: RefCell::new(HashMap::new()),
+            card_resolver: None,
+            card_use_handwritten: true,
+            markdown_font: String::new(),
             pointer_velocity: crate::ui::PointerVelocityTracker::new(),
             last_mouse_pos: None,
             excerpt_preview: None,
@@ -374,6 +382,43 @@ impl CanvasPane {
 
     pub fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    pub fn with_card_resolver(mut self, resolver: crate::cards::CardContentResolver) -> Self {
+        self.card_resolver = Some(resolver);
+        self
+    }
+
+    pub fn with_card_appearance(mut self, use_handwritten: bool, markdown_font: String) -> Self {
+        self.card_use_handwritten = use_handwritten;
+        self.markdown_font = markdown_font;
+        self
+    }
+
+    pub fn apply_card_appearance(
+        &mut self,
+        use_handwritten: bool,
+        markdown_font: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.card_use_handwritten != use_handwritten || self.markdown_font != markdown_font {
+            self.card_use_handwritten = use_handwritten;
+            self.markdown_font = markdown_font;
+            cx.notify();
+        }
+    }
+
+    pub fn notify_cards_changed(&mut self, cx: &mut Context<Self>) {
+        self.normalized_md_cache.borrow_mut().clear();
+        cx.notify();
+    }
+
+    pub(super) fn resolve_card_doc(
+        &self,
+        rel_path: &str,
+        cx: &App,
+    ) -> Option<crate::cards::CardDocument> {
+        self.card_resolver.as_ref()?(rel_path, cx)
     }
 
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -493,7 +538,25 @@ impl CanvasPane {
         };
         let mut style = ElementStyle::default();
         style.background = None;
-        let el = Element::new_note_card(origin, anchor, Some(note), style);
+        let is_card = crate::files::is_card_markdown_path(anchor.target_path());
+        let card_doc = is_card
+            .then(|| self.resolve_card_doc(anchor.target_path(), cx))
+            .flatten();
+        let mut el = Element::new_note_card(origin, anchor, Some(note), style);
+        if is_card {
+            el.bounds.w = 264.0;
+            let chars = card_doc.as_ref().map_or(40, |c| c.metrics.effective_chars);
+            let lines = card_doc
+                .as_ref()
+                .map_or(3, |c| c.body.lines().count().max(1));
+            let est_lines = ((chars as f64 / 18.0).ceil()).max(lines as f64);
+            let topics_h = if card_doc.as_ref().is_some_and(|c| !c.topics.is_empty()) {
+                26.0
+            } else {
+                0.0
+            };
+            el.bounds.h = (64.0 + est_lines * 23.0 + topics_h).clamp(144.0, 300.0);
+        }
         let id = self.scene.add(el);
         self.selection = vec![id];
         self.pending_focus_id = Some(id);
@@ -577,6 +640,33 @@ impl CanvasPane {
         let default_bg = if palette.is_dark() { 0x1e1d1b } else { 0xf7f7f5 };
         let dark_mode = palette.is_dark();
         let font_cfg = self.canvas_font_config();
+        let mut sticky_cards: HashMap<String, StickyCardExport> = HashMap::new();
+        for el in scene.elements() {
+            if let ElementKind::NoteCard { anchor, .. } = &el.kind
+                && crate::files::is_card_markdown_path(anchor.target_path())
+            {
+                let key = anchor.target_path().replace('\\', "/");
+                if sticky_cards.contains_key(&key) {
+                    continue;
+                }
+                if let Some(doc) = self.resolve_card_doc(&key, cx) {
+                    let paper = doc.color.paper(dark_mode);
+                    sticky_cards.insert(
+                        key,
+                        StickyCardExport {
+                            badge: crate::i18n::cards::EMBED_BADGE.get().to_owned(),
+                            bg: paper.bg,
+                            border: paper.border,
+                            text: paper.text,
+                            muted: paper.muted,
+                            lines: crate::cards::card_plain_lines(&doc.body),
+                            topics: doc.topics.clone(),
+                            use_handwritten: self.card_use_handwritten,
+                        },
+                    );
+                }
+            }
+        }
         let pane = cx.entity();
 
         cx.spawn_in(window, async move |_, cx| {
@@ -594,6 +684,7 @@ impl CanvasPane {
                         dark_mode,
                         selected: &selected,
                         font_cfg: &font_cfg,
+                        sticky_cards: (!sticky_cards.is_empty()).then_some(&sticky_cards),
                     };
                     export_to_file(&scene, bg, &opts, format, &dest, &usvg_opts)
                         .map(|_| dest)
@@ -985,6 +1076,23 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((anchor, file)) = self.scene.get(id).and_then(|e| match &e.kind {
+            ElementKind::NoteCard { anchor, file, .. }
+                if crate::files::is_card_markdown_path(anchor.target_path()) =>
+            {
+                Some((anchor.clone(), file.clone()))
+            }
+            _ => None,
+        }) {
+            let fallback_subpath = anchor.to_subpath();
+            self.dismiss_excerpt_preview(cx);
+            cx.emit(CanvasEvent::JumpToAnchor {
+                anchor: Some(anchor),
+                fallback_file: file,
+                fallback_subpath,
+            });
+            return;
+        }
         let initial = match self.scene.get(id).map(|e| &e.kind) {
             Some(ElementKind::NoteCard { note, .. })
             | Some(ElementKind::LinkCard { note, .. }) => note.clone().unwrap_or_default(),

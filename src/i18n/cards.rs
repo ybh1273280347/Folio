@@ -51,6 +51,10 @@ pub const OVER_LIMIT_TOOLTIP: BiText = BiText::new(
     "Exceeds the 280-char card guideline; convert to a regular Markdown note anytime",
 );
 pub const CLOSE_WALL_TOOLTIP: BiText = BiText::new("返回文档", "Back to documents");
+pub const EMBED_BADGE: BiText = BiText::new("随想", "Card");
+pub const CANVAS_PICKER_BADGE: BiText = BiText::new("卡片", "Card");
+pub const EMBED_MISSING: BiText = BiText::new("引用的卡片不存在或已移动", "Referenced card note not found or moved");
+pub const WIKILINK_EMBED_CARD_TOOLTIP: BiText = BiText::new("嵌入便签卡片 (Shift+Enter)", "Embed card note (Shift+Enter)");
 
 pub fn card_count_label(shown: usize, total: usize, filtered: bool) -> String {
     match locale() {

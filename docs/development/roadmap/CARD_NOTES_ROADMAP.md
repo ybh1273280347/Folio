@@ -1,6 +1,6 @@
 # 卡片笔记（Card Notes）开发路线图
 
-> 状态：阶段一开发中（分支 `feat/card-notes`）  
+> 状态：阶段一已完成，阶段二开发中（分支 `feat/card-notes`）  
 > 所属模块：Markdown / 知识空间 / Canvas / 全局排版设置
 
 ## 1. 设计目标

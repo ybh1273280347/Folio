@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use roughr::core::OpSetType;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -32,12 +32,26 @@ impl ExportFormat {
     }
 }
 
+/// Pre-resolved sticky card payload passed from the host into Canvas SVG/PNG/PDF export.
+#[derive(Clone, Debug)]
+pub struct StickyCardExport {
+    pub badge: String,
+    pub bg: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub lines: Vec<String>,
+    pub topics: Vec<String>,
+    pub use_handwritten: bool,
+}
+
 pub struct ExportOptions<'a> {
     pub canvas_dir: &'a Path,
     pub default_bg: u32,
     pub dark_mode: bool,
     pub selected: &'a [ElementId],
     pub font_cfg: &'a CanvasFontConfig,
+    pub sticky_cards: Option<&'a HashMap<String, StickyCardExport>>,
 }
 
 /// Collect elements to export: selected elements (plus their bound labels) or the whole scene.
@@ -108,14 +122,22 @@ pub fn render_svg(
                 );
             }
             ElementKind::NoteCard { anchor, note, .. } => {
-                write_note_card_svg(
-                    &mut body,
-                    el,
-                    anchor,
-                    note.as_deref(),
-                    opts.dark_mode,
-                    opts.font_cfg,
-                );
+                let target_key = anchor.target_path().replace('\\', "/");
+                if let Some(sticky) = opts
+                    .sticky_cards
+                    .and_then(|map| map.get(&target_key).or_else(|| map.get(anchor.target_path())))
+                {
+                    write_sticky_card_svg(&mut body, el, sticky, opts.font_cfg);
+                } else {
+                    write_note_card_svg(
+                        &mut body,
+                        el,
+                        anchor,
+                        note.as_deref(),
+                        opts.dark_mode,
+                        opts.font_cfg,
+                    );
+                }
             }
             ElementKind::LinkCard { url, title, note } => {
                 write_link_card_svg(
@@ -370,6 +392,80 @@ fn write_text_svg(
             r#"  <text x="{x:.2}" y="{y:.2}" fill="{fill_hex}" fill-opacity="{opacity:.3}" font-family="{}" font-size="{font_size:.2}px" text-anchor="{anchor}">{}</text>"#,
             escape_xml(&family_attr),
             escape_xml(line)
+        );
+    }
+}
+
+fn write_sticky_card_svg(
+    body: &mut String,
+    el: &Element,
+    card: &StickyCardExport,
+    font_cfg: &CanvasFontConfig,
+) {
+    let b = &el.bounds;
+    let card_bg = hex_color(card.bg);
+    let border = hex_color(card.border);
+    let text_color = hex_color(card.text);
+    let muted_color = hex_color(card.muted);
+    let ui_font = escape_xml(&svg_font_family(SYSTEM_FONT, font_cfg));
+    let body_font = escape_xml(&svg_font_family(
+        if card.use_handwritten {
+            HANDWRITTEN_FONT
+        } else {
+            SYSTEM_FONT
+        },
+        font_cfg,
+    ));
+
+    let _ = writeln!(
+        body,
+        r#"  <rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="8" ry="8" fill="{card_bg}" stroke="{border}" stroke-width="1"/>"#,
+        b.x, b.y, b.w, b.h
+    );
+
+    let mut y = b.y + 22.0;
+    let _ = writeln!(
+        body,
+        r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="{ui_font}" font-size="11.5px">{}</text>"#,
+        b.x + 14.0,
+        escape_xml(&card.badge)
+    );
+    y += 8.0;
+
+    let max_chars = ((b.w - 28.0) / 8.5).max(10.0) as usize;
+    let topic_reserve = if card.topics.is_empty() { 12.0 } else { 30.0 };
+    for raw_line in &card.lines {
+        for wrapped in wrap_simple(raw_line, max_chars) {
+            y += 20.0;
+            if y > b.bottom() - topic_reserve {
+                break;
+            }
+            let _ = writeln!(
+                body,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{text_color}" font-family="{body_font}" font-size="13.5px">{}</text>"#,
+                b.x + 14.0,
+                escape_xml(&wrapped)
+            );
+        }
+        if y > b.bottom() - topic_reserve {
+            break;
+        }
+    }
+
+    if !card.topics.is_empty() && b.h >= 100.0 {
+        let footer = card
+            .topics
+            .iter()
+            .take(4)
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(
+            body,
+            r#"  <text x="{:.2}" y="{:.2}" fill="{muted_color}" font-family="{ui_font}" font-size="11px">{}</text>"#,
+            b.x + 14.0,
+            b.bottom() - 12.0,
+            escape_xml(&footer)
         );
     }
 }
@@ -702,18 +798,44 @@ mod tests {
             ..font_cfg.clone()
         };
         assert!(svg_font_family(HANDWRITTEN_FONT, &custom_cfg).starts_with("LXGW WenKai, Excalifont"));
+        let mut sticky_cards = HashMap::new();
+        sticky_cards.insert(
+            "Cards/idea.card.md".to_owned(),
+            StickyCardExport {
+                badge: "随想".to_owned(),
+                bg: 0xF7F0DB,
+                border: 0xEAE0C0,
+                text: 0x2D271B,
+                muted: 0x81755A,
+                lines: vec!["优先复用成熟的 Agent Loop。".to_owned()],
+                topics: vec!["Agent".to_owned(), "架构".to_owned()],
+                use_handwritten: true,
+            },
+        );
+        scene.add(Element::new_note_card(
+            WPoint::new(200.0, 290.0),
+            KnowledgeAnchor::MarkdownFile {
+                path: "Cards/idea.card.md".into(),
+            },
+            None,
+            ElementStyle::default(),
+        ));
         let opts = ExportOptions {
             canvas_dir: Path::new("."),
             default_bg: 0xf7f7f5,
             dark_mode: false,
             selected: &[],
             font_cfg: &font_cfg,
+            sticky_cards: Some(&sticky_cards),
         };
         let svg = render_svg(&scene, None, &opts).unwrap();
         assert!(svg.contains("<svg "));
         assert!(svg.contains("stroke-dasharray"));
         assert!(svg.contains("demo.md"));
         assert!(svg.contains("Boundless Repo"));
+        assert!(svg.contains("#f7f0db"));
+        assert!(svg.contains("优先复用成熟的 Agent Loop。"));
+        assert!(svg.contains("#Agent #架构"));
 
         let usvg_opts = usvg::Options::default();
         let png = svg_to_png(&svg, &usvg_opts).unwrap();

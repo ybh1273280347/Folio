@@ -675,6 +675,25 @@ impl Documents {
         }
     }
 
+    /// Notify all open Markdown panes (embedded sticky cards) and Canvas panes (sticky nodes)
+    /// that one or more `.card.md` notes changed. Optionally skips `skip_path` so live typing
+    /// inside a `.card.md` tab does not invalidate its own projection cache.
+    pub(super) fn notify_card_consumers(&self, cx: &mut App) {
+        self.notify_card_consumers_except(None, cx);
+    }
+
+    pub(super) fn notify_card_consumers_except(&self, skip_path: Option<&str>, cx: &mut App) {
+        for (key, pane) in &self.markdown_panes {
+            if skip_path.is_some_and(|p| key.path == p) {
+                continue;
+            }
+            pane.update(cx, |pane, cx| pane.notify_card_embeds_changed(cx));
+        }
+        for pane in self.canvas_panes.values() {
+            pane.update(cx, |pane, cx| pane.notify_cards_changed(cx));
+        }
+    }
+
     pub(super) fn apply_editor_appearance(&self, previous: &AppSettings, settings: &AppSettings, window: &mut Window, cx: &mut App) {
         if previous.show_line_numbers != settings.show_line_numbers {
             for document in self.open.values() {
@@ -694,6 +713,9 @@ impl Documents {
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
             // Open panes keep their code fills in the editor's style refinements.
             || previous.theme.palette.code_background != settings.theme.palette.code_background
+            || previous.theme.palette != settings.theme.palette
+            || previous.handwritten_font != settings.handwritten_font
+            || previous.card_use_handwritten_font != settings.card_use_handwritten_font
             || previous.text_color_presets != settings.text_color_presets
         {
             for pane in self.markdown_panes.values() {
@@ -706,6 +728,19 @@ impl Documents {
         {
             for pane in self.canvas_panes.values() {
                 pane.update(cx, |pane, cx| pane.refresh_typography(cx));
+            }
+        }
+        if previous.card_use_handwritten_font != settings.card_use_handwritten_font
+            || previous.markdown_font != settings.markdown_font
+        {
+            for pane in self.canvas_panes.values() {
+                pane.update(cx, |pane, cx| {
+                    pane.apply_card_appearance(
+                        settings.card_use_handwritten_font,
+                        settings.markdown_font.clone(),
+                        cx,
+                    );
+                });
             }
         }
         if previous.pdf_default_two_page != settings.pdf_default_two_page {
@@ -869,12 +904,17 @@ impl Workspace {
         let properties_changed = files::is_markdown(path)
             && document.buffer.frontmatter_yaml().as_deref()
                 != markdown_editor::split_frontmatter(&text).map(|header| header.yaml);
-        if document.buffer.set_text(text) {
+        let changed = document.buffer.set_text(text);
+        if changed {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
         if properties_changed {
             self.mark_database_file_dirty(path, cx);
+        }
+        if changed && files::is_card_markdown_path(path) {
+            self.cards.mark_dirty_only();
+            self.documents.notify_card_consumers_except(Some(path), cx);
         }
     }
 
@@ -891,12 +931,17 @@ impl Workspace {
         let properties_changed = files::is_markdown(path)
             && document.buffer.frontmatter_yaml().as_deref()
                 != snapshot.frontmatter_yaml().as_deref();
-        if document.buffer.set_snapshot(snapshot) {
+        let changed = document.buffer.set_snapshot(snapshot);
+        if changed {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
         if properties_changed {
             self.mark_database_file_dirty(path, cx);
+        }
+        if changed && files::is_card_markdown_path(path) {
+            self.cards.mark_dirty_only();
+            self.documents.notify_card_consumers_except(Some(path), cx);
         }
     }
 

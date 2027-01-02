@@ -85,7 +85,10 @@ fn is_container_node(node: &BlockNode) -> bool {
         | BlockNode::CodeBlock(_)
         | BlockNode::Blockquote { .. } => true,
         BlockNode::Custom { node, .. } => {
-            matches!(node.name(), code_preview::NAME | super::html_table::NAME)
+            matches!(
+                node.name(),
+                code_preview::NAME | code_preview::IMAGE_EMBED_NAME | super::html_table::NAME
+            )
         }
         _ => false,
     }
@@ -221,7 +224,7 @@ impl BlockEditor {
             })
             .filter_map(|id| {
                 let node = export_cache.top_node(&editor_state.model.doc, id)?;
-                let caption_meta = (!placeholder_mode)
+                let caption_meta = (!placeholder_mode && !editor_state.is_standalone_image_embed(id))
                     .then(|| editor_state.standalone_image_node(id))
                     .flatten()
                     .and_then(|image| {
@@ -263,7 +266,8 @@ impl BlockEditor {
                                 .children(col_id)
                                 .iter()
                                 .map(|&child_id| {
-                                    (!placeholder_mode)
+                                    (!placeholder_mode
+                                        && !editor_state.is_standalone_image_embed(child_id))
                                         .then(|| editor_state.standalone_image_node(child_id))
                                         .flatten()
                                         .and_then(|image| {

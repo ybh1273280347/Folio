@@ -3,12 +3,15 @@
 //! Keeps paper color tokens, border restraint, typography, and Markdown/LaTeX body rendering
 //! in one place so a card maintains a consistent visual identity everywhere it appears.
 
-use super::model::{CardColor, CardPaperPalette};
+use super::model::{CardColor, CardDocument, CardPaperPalette, format_card_time};
+use crate::i18n::cards as copy;
 use crate::math::{MathDisplaySize, MathRenderer};
 use crate::theme::Palette;
 use crate::ui::RADIUS;
 use gpui_kit::{
+    assets::IconName,
     base::text::{MarkdownExtensions, TextView, TextViewStyle},
+    prelude::FluentBuilder,
     *,
 };
 use markdown_editor::{BlockEditorState, BlockEditorStyle, InputRule, SubmitPolicy};
@@ -18,11 +21,9 @@ use markdown_editor::{BlockEditorState, BlockEditorStyle, InputRule, SubmitPolic
 pub enum StickySurfaceMode {
     /// Standalone tile on the Card Wall masonry grid.
     Wall,
-    /// Inline block embed inside a Markdown document (Phase 2).
-    #[allow(dead_code)]
+    /// Inline block embed inside a Markdown document.
     MarkdownEmbed,
-    /// Sticky note node on the Canvas board (Phase 2).
-    #[allow(dead_code)]
+    /// Sticky note node on the Canvas board.
     CanvasNode,
 }
 
@@ -278,6 +279,283 @@ pub fn sync_tweet_card_editor_style(
             cx,
         );
     });
+}
+
+/// Render a card note embedded inside a Markdown document (`![](path.card.md)`).
+///
+/// Matches the unified sticky paper visual identity: low-saturation tinted surface,
+/// subtle `随想 · date` header, restrained top-right `↗` jump button (omitted in PDF export),
+/// Markdown + LaTeX body, and understated `#topic` footer.
+#[allow(clippy::too_many_arguments)]
+pub fn render_markdown_embed_card(
+    id: impl Into<ElementId>,
+    card: Option<&CardDocument>,
+    fallback_label: &str,
+    palette: Palette,
+    use_handwritten: bool,
+    markdown_font: &str,
+    extensions: MarkdownExtensions,
+    interactive: bool,
+    on_open_source: impl Fn(&mut Window, &mut App) + 'static,
+    on_link: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
+    cx: &App,
+) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let color = card.map_or(CardColor::Sand, |c| c.color);
+    let style = StickyCardStyle::resolve(
+        color,
+        palette,
+        use_handwritten,
+        markdown_font,
+        StickySurfaceMode::MarkdownEmbed,
+    );
+    let hover_chip: Hsla = if style.is_dark {
+        gpui_kit::rgba(0xffffff14).into()
+    } else {
+        gpui_kit::rgba(0x0000000c).into()
+    };
+
+    let header_meta = match card {
+        Some(doc) if doc.sort_timestamp > 0 => {
+            let formatted = format_card_time(doc.sort_timestamp);
+            if formatted.is_empty() {
+                copy::EMBED_BADGE.get().to_owned()
+            } else {
+                format!("{} · {formatted}", copy::EMBED_BADGE.get())
+            }
+        }
+        _ => copy::EMBED_BADGE.get().to_owned(),
+    };
+
+    let open_btn = interactive.then(|| {
+        let btn_id: ElementId = format!("{elem_id:?}-open").into();
+        let tip_id: ElementId = format!("{elem_id:?}-open-tip").into();
+        let muted = style.muted();
+        let text_fg = style.text();
+        folio_ui::with_folio_tooltip(
+            tip_id,
+            "md-card-embed",
+            copy::ACTION_OPEN_SOURCE.get(),
+            div()
+                .id(btn_id)
+                .size(px(24.))
+                .rounded(RADIUS.control)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(move |s| s.bg(hover_chip).text_color(text_fg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_open_source(window, cx);
+                })
+                .child(crate::ui::icon(IconName::ExternalLink).size(px(12.5))),
+        )
+    });
+
+    let body_el = match card {
+        Some(doc) if !doc.body.trim().is_empty() => {
+            let body_id: ElementId = format!("{elem_id:?}-body").into();
+            render_sticky_body(body_id, &doc.body, &style, extensions, on_link, cx)
+        }
+        Some(_) => div()
+            .text_size(px(style.body_size))
+            .text_color(style.muted())
+            .child(fallback_label.to_owned())
+            .into_any_element(),
+        None => div()
+            .text_size(px(12.5))
+            .text_color(style.muted())
+            .child(format!("{} ({fallback_label})", copy::EMBED_MISSING.get()))
+            .into_any_element(),
+    };
+
+    let topics = card.map(|c| c.topics.as_slice()).unwrap_or(&[]);
+
+    div()
+        .id(elem_id)
+        .w_full()
+        .my(px(4.))
+        .rounded(RADIUS.card)
+        .bg(style.bg())
+        .border_1()
+        .border_color(style.border())
+        .shadow(style.shadow(false))
+        .px(px(16.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(style.muted())
+                        .child(crate::ui::icon(IconName::StickyNote).size(px(12.5)))
+                        .child(header_meta),
+                )
+                .children(open_btn),
+        )
+        .child(body_el)
+        .when(!topics.is_empty(), |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .pt(px(2.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(topics.iter().map(|topic| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(style.muted())
+                            .child(format!("#{topic}"))
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+/// Render a card note placed on the Canvas board as a unified sticky note node.
+///
+/// Reuses the exact same paper palette, border restraint, and typography as Card Wall and
+/// Markdown embeds, scaled smoothly with `zoom`. Navigation and hover previews stay scoped
+/// strictly to the caller-provided `open_button` in the top-right corner.
+#[allow(clippy::too_many_arguments)]
+pub fn render_canvas_sticky_card(
+    id: impl Into<ElementId>,
+    card: Option<&CardDocument>,
+    fallback_label: &str,
+    local_tl: Point<Pixels>,
+    sw: f32,
+    sh: f32,
+    zoom: f32,
+    selected: bool,
+    opacity: f32,
+    palette: Palette,
+    use_handwritten: bool,
+    markdown_font: &str,
+    extensions: MarkdownExtensions,
+    open_button: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let color = card.map_or(CardColor::Wheat, |c| c.color);
+    let mut style = StickyCardStyle::resolve(
+        color,
+        palette,
+        use_handwritten,
+        markdown_font,
+        StickySurfaceMode::CanvasNode,
+    );
+    style.body_size = (style.body_size * zoom).clamp(9.5, 22.0);
+
+    let border_color: Hsla = if selected {
+        gpui_kit::rgb(palette.accent).into()
+    } else {
+        style.border()
+    };
+
+    let show_content = zoom >= 0.35;
+    let pad_x = (14.0 * zoom).clamp(6.0, 20.0);
+    let pad_y = (11.0 * zoom).clamp(5.0, 16.0);
+    let header_font = (11.5 * zoom).clamp(8.5, 14.5);
+    let topic_font = (11.0 * zoom).clamp(8.5, 13.5);
+    let radius = (8.0 * zoom).clamp(4.0, 12.0);
+    let topics = card.map(|c| c.topics.as_slice()).unwrap_or(&[]);
+
+    div()
+        .id(elem_id.clone())
+        .absolute()
+        .left(local_tl.x)
+        .top(local_tl.y)
+        .w(px(sw))
+        .h(px(sh))
+        .rounded(px(radius))
+        .bg(style.bg())
+        .border_1()
+        .border_color(border_color)
+        .shadow(style.shadow(selected))
+        .opacity(opacity.clamp(0.0, 1.0))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .when(show_content, |card_el| {
+            let body_el = match card {
+                Some(doc) if !doc.body.trim().is_empty() => {
+                    let body_id: ElementId = format!("{elem_id:?}-canvas-body").into();
+                    render_sticky_body(body_id, &doc.body, &style, extensions, |_, _, _| {}, cx)
+                }
+                Some(_) => div()
+                    .text_size(px(style.body_size))
+                    .text_color(style.muted())
+                    .child(fallback_label.to_owned())
+                    .into_any_element(),
+                None => div()
+                    .text_size(px(header_font))
+                    .text_color(style.muted())
+                    .child(copy::EMBED_MISSING.get())
+                    .into_any_element(),
+            };
+
+            card_el
+                .px(px(pad_x))
+                .py(px(pad_y))
+                .gap(px((6.0 * zoom).clamp(3.0, 10.0)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px((4.5 * zoom).clamp(2.5, 6.0)))
+                                .text_size(px(header_font))
+                                .text_color(style.muted())
+                                .child(
+                                    crate::ui::icon(IconName::StickyNote)
+                                        .size(px((11.5 * zoom).clamp(8.5, 14.0))),
+                                )
+                                .child(copy::EMBED_BADGE.get()),
+                        )
+                        .child(open_button),
+                )
+                .child(div().flex_1().min_h_0().overflow_hidden().child(body_el))
+                .when(!topics.is_empty() && sh >= 110.0, |el| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px((6.0 * zoom).clamp(3.0, 9.0)))
+                            .children(topics.iter().take(4).map(|topic| {
+                                div()
+                                    .text_size(px(topic_font))
+                                    .text_color(style.muted())
+                                    .child(format!("#{topic}"))
+                            })),
+                    )
+                })
+        })
+        .into_any_element()
 }
 
 /// Shared compact 14px circular paper-color swatch used in quick composer, inline editor,

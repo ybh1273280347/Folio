@@ -373,6 +373,21 @@ fn with_live_surfaces_inner<'a>(
             span: None,
         });
     }
+    if matches!(node, BlockNode::Paragraph(_))
+        && let Some((image, renderer)) = state.standalone_image_embed_for(id)
+    {
+        return Cow::Owned(BlockNode::Custom {
+            node: code_preview::image_embed_node(
+                editor.clone(),
+                id,
+                image,
+                renderer,
+                live.map(|live| live.code_previews.clone()),
+                !force_preview,
+            ),
+            state: BlockState::default(),
+        });
+    }
     if let BlockNode::CodeBlock(code) = node {
         let is_frontmatter = matches!(
             doc.kind(id),

@@ -260,6 +260,7 @@ pub struct MarkdownPane {
     path: PathBuf,
     project_root: Option<PathBuf>,
     project_files: ProjectFiles,
+    card_resolver: Arc<std::sync::RwLock<Option<crate::cards::CardContentResolver>>>,
     tag_color_lookup: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>>,
     property_schemas: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>>,
     wiki_menu_cache: RefCell<Option<(bool, String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
@@ -696,10 +697,14 @@ impl MarkdownPane {
         let tag_color_lookup: Arc<
             std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>,
         > = Arc::new(std::sync::RwLock::new(None));
+        let card_resolver: Arc<
+            std::sync::RwLock<Option<crate::cards::CardContentResolver>>,
+        > = Arc::new(std::sync::RwLock::new(None));
         let property_schemas: Arc<
             std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>,
         > = Arc::new(std::sync::RwLock::new(None));
         let tag_pane = cx.weak_entity();
+        let card_pane = cx.weak_entity();
         let pick_tags: crate::markdown::frontmatter::TagPicker = Arc::new(move |_, cx| {
             let _ = tag_pane.update(cx, |_, cx| cx.emit(MarkdownEvent::PickTags));
         });
@@ -812,6 +817,67 @@ impl MarkdownPane {
                 },
                 cx,
             );
+            let card_math = math.clone();
+            editor.set_standalone_image_embed(
+                |image| {
+                    let raw = image.url.as_ref().split(['#', '?']).next().unwrap_or("");
+                    let decoded = crate::files::percent_decode(raw);
+                    crate::files::is_card_markdown_path(&decoded)
+                },
+                move |block_id, image, interactive, _window, cx| {
+                    let url_str = image.url.to_string();
+                    let fallback = image
+                        .alt
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(url_str.as_str())
+                        .to_owned();
+                    let (card_doc, use_handwritten, markdown_font) = card_pane
+                        .upgrade()
+                        .map(|pane| {
+                            let p = pane.read(cx);
+                            let current_rel = p.current_rel_path().unwrap_or_default();
+                            let card = crate::markdown::links::resolve_local_markdown_target(
+                                &current_rel,
+                                &url_str,
+                            )
+                            .and_then(|rel| p.resolve_card_doc(&rel, cx));
+                            (
+                                card,
+                                p.settings.card_use_handwritten_font,
+                                p.settings.markdown_font.clone(),
+                            )
+                        })
+                        .unwrap_or_else(|| (None, true, String::new()));
+                    let extensions = crate::cards::sticky::card_math_extensions(&card_math, cx);
+                    let open_pane = card_pane.clone();
+                    let open_url = url_str.clone();
+                    let link_pane = card_pane.clone();
+                    crate::cards::sticky::render_markdown_embed_card(
+                        ("md-card-embed", block_id.as_u64() as usize),
+                        card_doc.as_ref(),
+                        &fallback,
+                        crate::theme::palette(),
+                        use_handwritten,
+                        &markdown_font,
+                        extensions,
+                        interactive,
+                        move |_, cx| {
+                            let _ = open_pane.update(cx, |_, cx| {
+                                cx.emit(MarkdownEvent::OpenLink(open_url.clone()));
+                            });
+                        },
+                        move |href, _, cx| {
+                            let href = href.to_owned();
+                            let _ = link_pane.update(cx, |_, cx| {
+                                cx.emit(MarkdownEvent::OpenLink(href));
+                            });
+                        },
+                        cx,
+                    )
+                },
+                cx,
+            );
             editor.set_scrollbar_theme(crate::ui::scrollbar_theme());
             editor
         });
@@ -891,9 +957,9 @@ impl MarkdownPane {
                                 };
                                 let candidate = items[chosen].clone();
                                 let effective_embed = if key == "shift-enter" {
-                                    candidate.is_image && !embed
+                                    candidate.is_embeddable() && !embed
                                 } else {
-                                    candidate.is_image && embed
+                                    candidate.is_embeddable() && embed
                                 };
                                 window.defer(cx, move |window, cx| {
                                     if let Some(pane) = weak_for_defer.upgrade() {
@@ -1384,6 +1450,7 @@ impl MarkdownPane {
             path,
             project_root: None,
             project_files: Box::new(|_| &[]),
+            card_resolver,
             tag_color_lookup,
             property_schemas,
             wiki_menu_cache: RefCell::new(None),
@@ -1721,6 +1788,34 @@ impl MarkdownPane {
         self
     }
 
+    pub fn with_card_resolver(self, resolver: crate::cards::CardContentResolver) -> Self {
+        *self.card_resolver.write().expect("card resolver lock") = Some(resolver);
+        self
+    }
+
+    pub(super) fn resolve_card_doc(
+        &self,
+        rel_path: &str,
+        cx: &App,
+    ) -> Option<crate::cards::CardDocument> {
+        let resolver = self
+            .card_resolver
+            .read()
+            .expect("card resolver lock")
+            .clone()?;
+        resolver(rel_path, cx)
+    }
+
+    /// Refresh embedded `.card.md` sticky note blocks when any card note changes.
+    pub fn notify_card_embeds_changed(&mut self, cx: &mut Context<Self>) {
+        self.wiki_menu_cache.get_mut().take();
+        self.visual_editor.update(cx, |editor, cx| {
+            editor.clear_projection_cache();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub fn with_tag_colors(
         self,
         lookup: crate::markdown::frontmatter::TagColorLookup,
@@ -1799,7 +1894,17 @@ impl MarkdownPane {
                 );
             });
         }
+        let card_style_changed = self.settings.handwritten_font != settings.handwritten_font
+            || self.settings.card_use_handwritten_font != settings.card_use_handwritten_font
+            || self.settings.markdown_font != settings.markdown_font
+            || self.settings.theme.palette != settings.theme.palette;
         self.settings.clone_from(settings);
+        if card_style_changed {
+            self.visual_editor.update(cx, |editor, cx| {
+                editor.clear_projection_cache();
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 

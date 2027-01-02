@@ -321,6 +321,13 @@ pub(super) struct WikiLinkCandidate {
     pub(super) anchor: Option<String>,
     pub(super) icon: IconName,
     pub(super) is_image: bool,
+    pub(super) is_card: bool,
+}
+
+impl WikiLinkCandidate {
+    pub(super) fn is_embeddable(&self) -> bool {
+        self.is_image || self.is_card
+    }
 }
 
 pub(super) type ProjectFiles = Box<dyn for<'a> Fn(&'a App) -> &'a [ProjectFile]>;
@@ -352,7 +359,9 @@ impl QuickInsertMenu {
 }
 
 fn wikilink_file_icon(rel_path: &str) -> IconName {
-    if crate::files::is_markdown(rel_path) {
+    if crate::files::is_card_markdown_path(rel_path) {
+        IconName::StickyNote
+    } else if crate::files::is_markdown(rel_path) {
         IconName::FileText
     } else if crate::files::is_canvas(rel_path) {
         IconName::ListTree
@@ -363,12 +372,21 @@ fn wikilink_file_icon(rel_path: &str) -> IconName {
     }
 }
 
-fn format_wikilink_image_markdown(target_rel: &str, fallback_title: &str, url: &str) -> String {
-    let raw_alt = std::path::Path::new(target_rel)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(fallback_title);
+fn format_wikilink_embed_markdown(
+    target_rel: &str,
+    fallback_title: &str,
+    url: &str,
+    prefer_title: bool,
+) -> String {
+    let raw_alt = if prefer_title && !fallback_title.trim().is_empty() {
+        fallback_title
+    } else {
+        std::path::Path::new(target_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_title)
+    };
     let mut alt = String::with_capacity(raw_alt.len());
     for ch in raw_alt.chars() {
         match ch {
@@ -417,6 +435,7 @@ impl MarkdownPane {
                         anchor: Some(h.title.clone()),
                         icon: IconName::Heading,
                         is_image: false,
+                        is_card: false,
                     })
                     .collect();
             }
@@ -487,6 +506,7 @@ impl MarkdownPane {
                     anchor: Some(h.title.clone()),
                     icon: IconName::Heading,
                     is_image: false,
+                    is_card: false,
                 })
                 .collect();
         }
@@ -510,7 +530,8 @@ impl MarkdownPane {
             })
             .filter_map(|rel| {
                 let is_image = crate::files::is_embeddable_image(rel);
-                if embed && !is_image {
+                let is_card = crate::files::is_card_markdown_path(rel);
+                if embed && !is_image && !is_card {
                     return None;
                 }
                 let is_md = crate::files::is_markdown(rel);
@@ -523,17 +544,40 @@ impl MarkdownPane {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or(file_name);
+                let card_doc = is_card.then(|| self.resolve_card_doc(rel, cx)).flatten();
+                let display_title = if let Some(doc) = &card_doc {
+                    crate::cards::card_preview_title(&doc.body, stem.strip_suffix(".card").unwrap_or(stem))
+                } else if is_card {
+                    stem.strip_suffix(".card").unwrap_or(stem).to_owned()
+                } else if is_md {
+                    stem.to_owned()
+                } else {
+                    file_name.to_owned()
+                };
+                let title_lower = display_title.to_lowercase();
                 let stem_lower = stem.to_lowercase();
                 let name_lower = file_name.to_lowercase();
                 let rel_lower = rel.to_lowercase();
+                let topics_match = card_doc.as_ref().is_some_and(|doc| {
+                    doc.topics
+                        .iter()
+                        .any(|t| t.to_lowercase().contains(&q))
+                });
 
                 let match_rank = if q.is_empty() {
                     0u8
-                } else if stem_lower == q || name_lower == q {
+                } else if title_lower == q || stem_lower == q || name_lower == q {
                     0
-                } else if stem_lower.starts_with(&q) || name_lower.starts_with(&q) {
+                } else if title_lower.starts_with(&q)
+                    || stem_lower.starts_with(&q)
+                    || name_lower.starts_with(&q)
+                {
                     1
-                } else if stem_lower.contains(&q) || name_lower.contains(&q) {
+                } else if title_lower.contains(&q)
+                    || stem_lower.contains(&q)
+                    || name_lower.contains(&q)
+                    || topics_match
+                {
                     2
                 } else if rel_lower.contains(&q) {
                     3
@@ -542,11 +586,12 @@ impl MarkdownPane {
                 };
                 Some((
                     match_rank,
-                    !is_md,
+                    !(is_md || is_card),
                     rel_lower,
                     rel,
-                    if is_md { stem } else { file_name },
+                    display_title,
                     is_image,
+                    is_card,
                 ))
             })
             .collect();
@@ -559,13 +604,19 @@ impl MarkdownPane {
         scored
             .into_iter()
             .take(20)
-            .map(|(_, _, _, rel, title, is_image)| {
+            .map(|(_, _, _, rel, title, is_image, is_card)| {
                 let path = std::path::Path::new(rel);
                 let parent = path
                     .parent()
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
-                let subtitle = if parent.is_empty() {
+                let subtitle = if is_card {
+                    if parent.is_empty() {
+                        crate::i18n::cards::EMBED_BADGE.get().to_owned()
+                    } else {
+                        format!("{} · {parent}", crate::i18n::cards::EMBED_BADGE.get())
+                    }
+                } else if parent.is_empty() {
                     path
                         .extension()
                         .and_then(|e| e.to_str())
@@ -575,12 +626,13 @@ impl MarkdownPane {
                     parent
                 };
                 WikiLinkCandidate {
-                    title: title.to_owned(),
+                    title,
                     subtitle,
                     target_rel: rel.to_owned(),
                     anchor: None,
                     icon: wikilink_file_icon(rel),
                     is_image,
+                    is_card,
                 }
             })
             .collect()
@@ -680,9 +732,13 @@ impl MarkdownPane {
                 candidate.anchor.as_deref(),
             )
         };
-        if embed && candidate.is_image {
-            let markdown =
-                format_wikilink_image_markdown(&candidate.target_rel, &candidate.title, &url);
+        if embed && candidate.is_embeddable() {
+            let markdown = format_wikilink_embed_markdown(
+                &candidate.target_rel,
+                &candidate.title,
+                &url,
+                candidate.is_card,
+            );
             self.visual_editor.update(cx, |editor, cx| {
                 if editor
                     .replace_captured_with_markdown(&mut range, &markdown, cx)
@@ -1037,15 +1093,24 @@ impl MarkdownPane {
                         let alt_candidate = item.clone();
                         let range = range.clone();
                         let alt_range = range.clone();
-                        let default_embed = embed && item.is_image;
+                        let is_embeddable = item.is_embeddable();
+                        let default_embed = embed && is_embeddable;
                         let alt_embed = !default_embed;
                         let alt_icon = if alt_embed {
-                            IconName::Image
+                            if item.is_card {
+                                IconName::StickyNote
+                            } else {
+                                IconName::Image
+                            }
                         } else {
                             IconName::Link
                         };
                         let alt_tooltip = if alt_embed {
-                            crate::i18n::markdown::WIKILINK_EMBED_IMAGE_TOOLTIP.get()
+                            if item.is_card {
+                                crate::i18n::cards::WIKILINK_EMBED_CARD_TOOLTIP.get()
+                            } else {
+                                crate::i18n::markdown::WIKILINK_EMBED_IMAGE_TOOLTIP.get()
+                            }
                         } else {
                             crate::i18n::markdown::WIKILINK_INSERT_LINK_TOOLTIP.get()
                         };
@@ -1116,7 +1181,7 @@ impl MarkdownPane {
                                         .child(item.subtitle),
                                 )
                             })
-                            .when(item.is_image, |row| {
+                            .when(is_embeddable, |row| {
                                 row.child(
                                     div()
                                         .id(("wikilink-alt-action", ix))

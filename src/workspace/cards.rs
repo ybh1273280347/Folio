@@ -2,25 +2,28 @@
 
 use super::Workspace;
 use crate::cards::{
-    CARD_CHAR_LIMIT, CardColor, CardDocument, CardWallEvent, CardWallPane, build_new_card_source,
-    current_iso_timestamp, extract_inline_hashtags, generate_card_filename, measure_card_length,
-    parse_card_document, update_card_source,
+    CARD_CHAR_LIMIT, CardColor, CardContentResolver, CardDocument, CardWallEvent, CardWallPane,
+    build_new_card_source, current_iso_timestamp, extract_inline_hashtags, generate_card_filename,
+    measure_card_length, parse_card_document, update_card_source,
 };
 use crate::files::{self, FileKind, ProjectFile};
 use crate::math::MathRenderer;
 use crate::model::AppSettings;
 use crate::storage;
 use gpui_kit::*;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 pub(super) struct CardViews {
     pane: Entity<CardWallPane>,
     open: bool,
     dirty: bool,
+    disk_cache: RefCell<HashMap<String, Option<CardDocument>>>,
 }
 
 impl CardViews {
@@ -39,6 +42,7 @@ impl CardViews {
             pane,
             open: false,
             dirty: true,
+            disk_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -64,6 +68,11 @@ impl CardViews {
 
     pub(super) fn notify(&self, cx: &mut App) {
         self.pane.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(super) fn mark_dirty_only(&mut self) {
+        self.dirty = true;
+        self.disk_cache.borrow_mut().clear();
     }
 }
 
@@ -105,19 +114,108 @@ impl Workspace {
 
     pub(in crate::workspace) fn mark_cards_dirty(&mut self, cx: &mut Context<Self>) {
         self.cards.dirty = true;
+        self.cards.disk_cache.borrow_mut().clear();
         if self.cards.open {
             self.refresh_cards_data(cx);
+        } else {
+            self.documents.notify_card_consumers(cx);
         }
     }
 
     pub(super) fn reset_cards_after_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cards.dirty = true;
+        self.cards.disk_cache.borrow_mut().clear();
         if self.cards.open {
             self.refresh_cards_data(cx);
+        } else {
+            self.documents.notify_card_consumers(cx);
         }
     }
 
+    /// Build a decoupled live card resolver for Markdown embeds and Canvas sticky nodes.
+    pub(in crate::workspace) fn card_content_resolver(
+        weak: WeakEntity<Self>,
+    ) -> CardContentResolver {
+        Arc::new(move |rel_path, cx| {
+            let app = weak.upgrade()?;
+            app.read(cx).resolve_card_document(rel_path)
+        })
+    }
+
+    /// Resolve a `.card.md` document by project-relative path, preferring any open
+    /// `DocumentBuffer` draft and caching closed disk reads until `mark_cards_dirty`.
+    pub(in crate::workspace) fn resolve_card_document(&self, rel_path: &str) -> Option<CardDocument> {
+        let normalized = rel_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_owned();
+        if !files::is_card_markdown_path(&normalized) {
+            return None;
+        }
+        let project = self.projects.directory()?;
+        let root = project.root_path();
+
+        let open_match = self.documents.open_buffer(&normalized).or_else(|| {
+            #[cfg(windows)]
+            {
+                self.documents
+                    .open_buffers()
+                    .find(|(path, _)| path.eq_ignore_ascii_case(&normalized))
+                    .map(|(_, buf)| buf)
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        });
+        if let Some(buffer) = open_match {
+            let abs_path = root.join(&normalized);
+            let mtime = fs::metadata(&abs_path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            return Some(parse_card_document(
+                normalized,
+                buffer.text().to_owned(),
+                mtime,
+                buffer.is_dirty(),
+            ));
+        }
+
+        let cache_key = {
+            #[cfg(windows)]
+            {
+                normalized.to_ascii_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                normalized.clone()
+            }
+        };
+        if let Some(cached) = self.cards.disk_cache.borrow().get(&cache_key) {
+            return cached.clone();
+        }
+        let abs_path = root.join(&normalized);
+        let parsed = fs::read_to_string(&abs_path).ok().map(|raw| {
+            let mtime = fs::metadata(&abs_path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            parse_card_document(normalized, raw, mtime, false)
+        });
+        self.cards
+            .disk_cache
+            .borrow_mut()
+            .insert(cache_key, parsed.clone());
+        parsed
+    }
+
     pub(super) fn refresh_cards_data(&mut self, cx: &mut Context<Self>) {
+        self.cards.disk_cache.borrow_mut().clear();
+        self.documents.notify_card_consumers(cx);
         let Some(project) = self.projects.directory() else {
             self.cards
                 .pane

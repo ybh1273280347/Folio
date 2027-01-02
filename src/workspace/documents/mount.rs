@@ -1240,7 +1240,14 @@ impl Workspace {
         let draft = self.documents.open.get_mut(path).unwrap().buffer.canvas_draft();
         let full = self.documents.open[path].path.clone();
         let math = self.math.clone();
-        let pane = cx.new(|cx| CanvasPane::new(draft, full, math, window, cx));
+        let card_resolver = Self::card_content_resolver(cx.weak_entity());
+        let use_handwritten = self.settings.card_use_handwritten_font;
+        let markdown_font = self.settings.markdown_font.clone();
+        let pane = cx.new(|cx| {
+            CanvasPane::new(draft, full, math, window, cx)
+                .with_card_resolver(card_resolver)
+                .with_card_appearance(use_handwritten, markdown_font)
+        });
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app
@@ -1367,6 +1374,7 @@ impl Workspace {
         let settings = self.settings.clone();
         let math = self.math.clone();
         let workspace = cx.weak_entity();
+        let card_resolver = Self::card_content_resolver(cx.weak_entity());
         let tag_workspace = cx.weak_entity();
         let schema_list_ws = cx.weak_entity();
         let schema_upsert_ws = cx.weak_entity();
@@ -1376,6 +1384,7 @@ impl Workspace {
                     // Completion uses the same file listing as the sidebar.
                     workspace.upgrade().map_or(&[], |app| app.read(cx).tree.files())
                 }))
+                .with_card_resolver(card_resolver)
                 .with_tag_colors(std::sync::Arc::new(move |tag_name, cx| {
                     let app = tag_workspace.upgrade()?;
                     let key = crate::tags::name_key(tag_name);

@@ -7,7 +7,7 @@ use gpui::{
 use gpui_kit::{
     assets::IconName,
     base::text::{
-        editor_host::CodeBlock,
+        editor_host::{CodeBlock, ImageNode},
         MarkdownExtensions, MarkdownNode,
     },
     component::{button::{Button, ButtonVariants}, ActiveTheme as _, Icon},
@@ -16,8 +16,11 @@ use gpui_kit::{
 use crate::{BlockEditorState, BlockId};
 
 pub(crate) const NAME: &str = "editor-code-preview";
+pub(crate) const IMAGE_EMBED_NAME: &str = "editor-image-embed";
 pub(crate) type BoundsMap = Arc<Mutex<HashMap<BlockId, gpui::Bounds<gpui::Pixels>>>>;
 pub(crate) type Renderer = Arc<dyn Fn(BlockId, u64, &CodeBlock, bool, &mut Window, &mut App) -> AnyElement + Send + Sync>;
+pub(crate) type ImageEmbedMatcher = Arc<dyn Fn(&ImageNode) -> bool + Send + Sync>;
+pub(crate) type ImageEmbedRenderer = Arc<dyn Fn(BlockId, &ImageNode, bool, &mut Window, &mut App) -> AnyElement + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Registration {
@@ -126,11 +129,90 @@ pub(crate) fn render_frontmatter_surface(
         )
 }
 
+pub(crate) struct ImageEmbedData {
+    pub(crate) state: Entity<BlockEditorState>,
+    pub(crate) block: BlockId,
+    pub(crate) image: ImageNode,
+    pub(crate) renderer: ImageEmbedRenderer,
+    pub(crate) bounds: Option<BoundsMap>,
+    pub(crate) interactive: bool,
+}
+
+pub(crate) fn image_embed_node(
+    state: Entity<BlockEditorState>,
+    block: BlockId,
+    image: ImageNode,
+    renderer: ImageEmbedRenderer,
+    bounds: Option<BoundsMap>,
+    interactive: bool,
+) -> MarkdownNode {
+    let label = image
+        .alt
+        .clone()
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(|| image.url.to_string().into());
+    MarkdownNode::new(
+        IMAGE_EMBED_NAME,
+        ImageEmbedData {
+            state,
+            block,
+            image,
+            renderer,
+            bounds,
+            interactive,
+        },
+    )
+    .text(SharedString::default())
+    .accessibility_label(label)
+}
+
 pub(crate) fn register_renderer(extensions: &mut MarkdownExtensions) {
-    *extensions = std::mem::take(extensions).block_renderer(NAME, |node, window, cx| {
-        let data = node.data::<Data>().expect("editor code preview data");
-        render(data, window, cx)
-    });
+    *extensions = std::mem::take(extensions)
+        .block_renderer(NAME, |node, window, cx| {
+            let data = node.data::<Data>().expect("editor code preview data");
+            render(data, window, cx)
+        })
+        .block_renderer(IMAGE_EMBED_NAME, |node, window, cx| {
+            let data = node.data::<ImageEmbedData>().expect("editor image embed data");
+            render_image_embed(data, window, cx)
+        });
+}
+
+fn render_image_embed(data: &ImageEmbedData, window: &mut Window, cx: &mut App) -> AnyElement {
+    let content = (data.renderer)(data.block, &data.image, data.interactive, window, cx);
+    if !data.interactive {
+        return div().w_full().child(content).into_any_element();
+    }
+    let state = data.state.clone();
+    let block = data.block;
+    let bounds = data.bounds.clone();
+    div()
+        .id(("editor-image-embed", block.as_u64() as usize))
+        .relative()
+        .w_full()
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            cx.stop_propagation();
+            state.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_code_preview(block, event.modifiers.shift, cx);
+            });
+        })
+        .child(content)
+        .child(
+            canvas(
+                move |area, _, _| {
+                    if let Some(bounds) = &bounds {
+                        bounds.lock().expect("image embed bounds").insert(block, area);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {

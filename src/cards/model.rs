@@ -3,7 +3,14 @@
 use crate::i18n::cards as copy;
 use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
 use folio_properties::{FrontMatterValue, yaml};
+use gpui_kit::App;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Read-only resolver injected by `Workspace` so Markdown embeds and Canvas nodes can
+/// read live `.card.md` content (open `DocumentBuffer` first, disk fallback) without
+/// coupling domain modules back to `workspace`.
+pub type CardContentResolver = Arc<dyn Fn(&str, &App) -> Option<CardDocument> + Send + Sync>;
 
 /// Soft character guideline for cards (and hard cap when converting `.md` -> `.card.md`).
 pub const CARD_CHAR_LIMIT: usize = 280;
@@ -828,6 +835,92 @@ pub fn generate_card_filename() -> String {
 /// Current local ISO timestamp suitable for frontmatter `created`.
 pub fn current_iso_timestamp() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// Extract a concise single-line preview title from a card body for completion menus
+/// and pickers, falling back to the file stem when the body has no plain text.
+pub fn card_preview_title(body: &str, fallback: &str) -> String {
+    for raw_line in body.lines() {
+        let cleaned = strip_block_prefix(raw_line.trim()).trim();
+        if cleaned.is_empty() || cleaned.starts_with("$$") || cleaned.starts_with("```") {
+            continue;
+        }
+        let plain = strip_inline_syntax_for_preview(cleaned);
+        let trimmed = plain.trim();
+        if !trimmed.is_empty() {
+            let mut preview: String = trimmed.chars().take(42).collect();
+            if trimmed.chars().count() > 42 {
+                preview.push('…');
+            }
+            return preview;
+        }
+    }
+    fallback.to_owned()
+}
+
+/// Convert card Markdown body into compact readable plain lines (for vector SVG/PDF export).
+pub fn card_plain_lines(body: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut in_fence = false;
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_owned());
+            }
+            continue;
+        }
+        if trimmed.is_empty() || trimmed == "$$" {
+            continue;
+        }
+        let content = strip_block_prefix(trimmed);
+        let plain = strip_inline_syntax_for_preview(content);
+        let plain = plain.trim();
+        if !plain.is_empty() {
+            lines.push(plain.to_owned());
+        }
+    }
+    lines
+}
+
+fn strip_inline_syntax_for_preview(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            if let Some((alt, consumed)) = parse_bracket_link(&line[i + 1..]) {
+                if !alt.trim().is_empty() {
+                    out.push_str(alt.trim());
+                }
+                i += 1 + consumed;
+                continue;
+            }
+        }
+        if b == b'[' {
+            if let Some((label, consumed)) = parse_bracket_link(&line[i..]) {
+                out.push_str(&strip_inline_syntax_for_preview(label));
+                i += consumed;
+                continue;
+            }
+        }
+        if matches!(b, b'*' | b'_' | b'~' | b'`') {
+            i += 1;
+            continue;
+        }
+        if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

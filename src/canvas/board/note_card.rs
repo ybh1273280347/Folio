@@ -45,6 +45,86 @@ impl CanvasPane {
             .world_to_screen(WPoint::new(el.bounds.x, el.bounds.y), point(px(0.0), px(0.0)));
         let sw = f32::from(self.camera.scale(el.bounds.w)).max(24.0);
         let sh = f32::from(self.camera.scale(el.bounds.h)).max(24.0);
+        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.0, 1.0);
+
+        if crate::files::is_card_markdown_path(anchor.target_path()) {
+            let card_doc = self.resolve_card_doc(anchor.target_path(), cx);
+            let card_color = card_doc
+                .as_ref()
+                .map_or(crate::cards::CardColor::Wheat, |c| c.color);
+            let paper = card_color.paper(palette.is_dark());
+            let muted_fg: Hsla = gpui_kit::rgb(paper.muted).into();
+            let text_fg: Hsla = gpui_kit::rgb(paper.text).into();
+            let hover_chip: Hsla = if palette.is_dark() {
+                gpui_kit::rgba(0xffffff18).into()
+            } else {
+                gpui_kit::rgba(0x00000010).into()
+            };
+            let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
+            let open_button = div()
+                .id(SharedString::from(format!("folio-sticky-open-icon-{id}")))
+                .w(px(icon_btn_sz))
+                .h(px(icon_btn_sz))
+                .rounded(RADIUS.chip)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(muted_fg)
+                .hover(move |s| s.bg(hover_chip).text_color(text_fg))
+                .on_hover(cx.listener(move |pane, hovered: &bool, window, cx| {
+                    let instant = crate::ui::is_instant_hover_modifier(window.modifiers());
+                    if !*hovered {
+                        pane.set_excerpt_trigger_hovered(id, false, false, cx);
+                    } else if pane.can_open_hover_preview() {
+                        pane.set_excerpt_trigger_hovered(id, true, instant, cx);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click({
+                    let a = Some(anchor.clone());
+                    let f = file.map(str::to_owned);
+                    let sp = anchor.to_subpath();
+                    cx.listener(move |pane, _, _, cx| {
+                        pane.dismiss_excerpt_preview(cx);
+                        cx.emit(CanvasEvent::JumpToAnchor {
+                            anchor: a.clone(),
+                            fallback_file: f.clone(),
+                            fallback_subpath: sp.clone(),
+                        });
+                    })
+                })
+                .child(
+                    crate::ui::icon(IconName::ExternalLink)
+                        .size(px((12.0 * zoom).clamp(9.0, 14.0))),
+                )
+                .into_any_element();
+
+            let fallback_label = Path::new(anchor.target_path())
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(anchor.target_path());
+            return crate::cards::sticky::render_canvas_sticky_card(
+                SharedString::from(format!("folio-sticky-note-card-{id}")),
+                card_doc.as_ref(),
+                fallback_label,
+                local_tl,
+                sw,
+                sh,
+                zoom,
+                selected,
+                eff_opacity,
+                palette,
+                self.card_use_handwritten,
+                &self.markdown_font,
+                self.md_extensions.clone(),
+                open_button,
+                cx,
+            );
+        }
 
         let card_bg: Hsla = card_background(el, palette);
         let border_color: Hsla = if selected {
@@ -77,7 +157,6 @@ impl CanvasPane {
         let radius = (10.0 * zoom).clamp(4.0, 14.0);
         let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
         let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
-        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.0, 1.0);
 
         div()
             .id(SharedString::from(format!("folio-note-card-{id}")))

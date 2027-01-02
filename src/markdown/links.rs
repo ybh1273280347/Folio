@@ -143,6 +143,7 @@ enum PathStyle {
 
 #[derive(Debug)]
 struct LocatedLink {
+    node_start: usize,
     dest_start: usize,
     dest_end: usize,
     angle_bracketed: bool,
@@ -150,6 +151,12 @@ struct LocatedLink {
     label: String,
     line: usize,
     kind: MarkdownLinkKind,
+}
+
+/// Resolve a project-local Markdown link or embed URL relative to `source_path`
+/// into a normalized project-relative path (forward slashes, percent-decoded).
+pub fn resolve_local_markdown_target(source_path: &str, url: &str) -> Option<String> {
+    parse_local_target(&normalize_slash(source_path), url).map(|parsed| parsed.target_path)
 }
 
 pub(super) fn markdown_parse_options() -> markdown::ParseOptions {
@@ -237,6 +244,27 @@ pub fn rewrite_markdown_links(
             None => formatted_path,
         };
         edits.push((item.dest_start, item.dest_end, replacement));
+        // When a `.card.md` note is converted to a regular `.md` note, degrade
+        // block card embeds `![alt](old.card.md)` cleanly into standard links `[alt](new.md)`
+        // instead of leaving broken image syntax pointing at a regular Markdown file.
+        if item.kind == MarkdownLinkKind::Image
+            && files::is_card_markdown_path(&parsed.target_path)
+            && !files::is_card_markdown_path(next_target)
+            && text.as_bytes().get(item.node_start) == Some(&b'!')
+        {
+            if item.label.trim().is_empty()
+                && text.as_bytes().get(item.node_start..item.node_start + 3) == Some(b"![]")
+            {
+                let stem = std::path::Path::new(next_target)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(next_target);
+                edits.push((item.node_start, item.node_start + 3, format!("[{stem}]")));
+            } else {
+                edits.push((item.node_start, item.node_start + 1, String::new()));
+            }
+        }
     }
 
     if edits.is_empty() {
@@ -519,6 +547,7 @@ fn walk_ast(node: &Node, source: &str, quote_depth: usize, out: &mut Vec<Located
             {
                 let label = extract_plain_text(node);
                 out.push(LocatedLink {
+                    node_start: pos.start.offset,
                     dest_start: span.start,
                     dest_end: span.end,
                     angle_bracketed: span.angle_bracketed,
@@ -539,6 +568,7 @@ fn walk_ast(node: &Node, source: &str, quote_depth: usize, out: &mut Vec<Located
                 && let Some(span) = locate_inline_image_dest(source, pos.start.offset, pos.end.offset, quote_depth)
             {
                 out.push(LocatedLink {
+                    node_start: pos.start.offset,
                     dest_start: span.start,
                     dest_end: span.end,
                     angle_bracketed: span.angle_bracketed,
@@ -556,6 +586,7 @@ fn walk_ast(node: &Node, source: &str, quote_depth: usize, out: &mut Vec<Located
             {
                 let label = def.label.clone().unwrap_or_else(|| def.identifier.clone());
                 out.push(LocatedLink {
+                    node_start: pos.start.offset,
                     dest_start: span.start,
                     dest_end: span.end,
                     angle_bracketed: span.angle_bracketed,
@@ -1597,5 +1628,23 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
         assert_eq!(links[0].target_path, "assets/架构 v1.drawio.svg");
         assert!(editor.undo());
         assert_eq!(editor.caret_prefix(), Some("![[架构"));
+    }
+
+    #[test]
+    fn converting_card_to_markdown_degrades_card_embeds_to_standard_links() {
+        let src = "见下方卡片：\n\n![Agent Loop](../Cards/idea.card.md)\n\n![](../Cards/idea.card.md)\n";
+        let moves = vec![("Cards/idea.card.md".to_owned(), "Cards/idea.md".to_owned())];
+        let (updated, _) =
+            rewrite_markdown_links(src, "notes/design.md", "notes/design.md", &moves, false)
+                .expect("card conversion should rewrite embeds");
+        assert!(
+            updated.contains("[Agent Loop](../Cards/idea.md)"),
+            "labeled card embed should degrade to standard link, got:\n{updated}"
+        );
+        assert!(
+            updated.contains("[idea](../Cards/idea.md)"),
+            "empty-alt card embed should degrade with filename stem, got:\n{updated}"
+        );
+        assert!(!updated.contains("!["));
     }
 }
