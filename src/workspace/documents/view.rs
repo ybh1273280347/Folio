@@ -685,9 +685,10 @@ impl Workspace {
             Rgba { r, g, b, a: alpha }
         };
         let palette = crate::theme::palette();
+        let cards_open = self.cards.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
-        let special_open = graph_open || database_open;
+        let special_open = cards_open || graph_open || database_open;
         let active_tab_bg = gpui_kit::rgb(palette.selection);
         let mut bar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -1183,6 +1184,45 @@ impl Workspace {
                         .child(tab)
                         .into_any_element()
                 }))
+                .when(cards_open, |strip| {
+                    let cards_probe = crate::ui::TruncationProbe::new();
+                    strip.child(
+                        tab_shell(
+                            SharedString::from("editor-tab-cards"),
+                            crate::i18n::cards::WALL_TITLE.get().to_owned(),
+                            true,
+                            false,
+                            false,
+                            false,
+                            Some(cards_probe.clone()),
+                        )
+                        .folio_tooltip_when(
+                            "tab-bar",
+                            crate::i18n::cards::WALL_TITLE.get(),
+                            cards_probe,
+                        )
+                        .child(with_folio_tooltip(
+                            "close-editor-tab-cards-tip",
+                            "tab-bar",
+                            crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                            Button::new("close-editor-tab-cards")
+                                .ghost()
+                                .compact()
+                                .with_size(px(16.))
+                                .w(px(18.))
+                                .h(px(18.))
+                                .flex_shrink_0()
+                                .icon(crate::ui::icon(IconName::Close).size(px(12.)))
+                                .accessibility_label(
+                                    crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.close_cards(window, cx);
+                                })),
+                        )),
+                    )
+                })
                 .when(graph_open, |strip| {
                     let graph_probe = crate::ui::TruncationProbe::new();
                     strip.child(
@@ -1818,6 +1858,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let cards_open = self.cards.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
         let tab_more_panel = if !self.zen_mode {
@@ -1826,7 +1867,8 @@ impl Workspace {
             None
         };
         let has_open_document = self.documents.open.contains_key(&self.documents.active);
-        let show_background = !graph_open
+        let show_background = !cards_open
+            && !graph_open
             && !database_open
             && self.has_visible_background()
             && (self.documents.active.is_empty() || has_open_document);
@@ -1845,7 +1887,7 @@ impl Workspace {
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
         let mut tab_overlays = Vec::new();
-        if !self.zen_mode && (!self.documents.tabs.is_empty() || graph_open || database_open) {
+        if !self.zen_mode && (!self.documents.tabs.is_empty() || cards_open || graph_open || database_open) {
             let (tab_bar, overlays) = self.render_editor_tab_bar(show_background, window, cx);
             area = area.child(tab_bar);
             tab_overlays = overlays;
@@ -1867,7 +1909,9 @@ impl Workspace {
             .min_h_0()
             .min_w_0()
             .overflow_hidden();
-        if graph_open {
+        if cards_open {
+            content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.cards.render_wall()));
+        } else if graph_open {
             content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
         } else if database_open {
             if let Some(instant) = self.database.render_instant() {

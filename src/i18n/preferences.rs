@@ -81,6 +81,7 @@ pub const COLOR_DANGER: BiText = BiText::new("错误与删除", "Danger & Error"
 // Fonts & Typography section
 pub const SYSTEM_DEFAULT: BiText = BiText::new("系统默认", "System Default");
 pub const DEFAULT_MONOSPACE: BiText = BiText::new("默认等宽字体", "Default Monospace");
+pub const DEFAULT_HANDWRITTEN: BiText = BiText::new("默认手绘（Excalifont / 小赖）", "Default (Excalifont / Xiaolai)");
 pub const SECTION_SURFACE_FONTS: BiText = BiText::new("各区域字体", "Surface Fonts");
 pub const SECTION_SURFACE_FONTS_DESC: BiText = BiText::new("分别为界面、阅读、AI 对话、源码编辑器与终端设置字体和字号。", "Configure font families and sizes across each workspace area.");
 pub const FONT_INTERFACE: BiText = BiText::new("界面字体", "Interface");
@@ -109,6 +110,12 @@ pub const INLINE_MATH_SCALE: BiText = BiText::new("行内公式比例", "Inline 
 pub const BLOCK_MATH_SCALE: BiText = BiText::new("块级公式比例", "Display Math Scale");
 pub const CJK_FALLBACK_LABEL: BiText = BiText::new("中文字体回退与西文比例", "CJK Fallback and Latin Scale");
 pub const CJK_FALLBACK_DESC: BiText = BiText::new("中文保持原字号，百分比调整西文字母、数字、半角标点和空格。", "Keeps CJK at the base size and scales Latin letters, digits, ASCII punctuation and spaces.");
+pub const HANDWRITTEN_FONT_LABEL: BiText = BiText::new("手绘字体", "Hand-drawn Font");
+pub const HANDWRITTEN_FONT_DESC: BiText = BiText::new("用于知识画布手绘模式与卡片便签；默认使用内置 Excalifont / 小赖组合，也可选任意已安装字体。", "Used by Canvas hand-drawn text and sticky card notes; defaults to bundled Excalifont / Xiaolai.");
+pub const CARD_USE_HANDWRITTEN: BiText = BiText::new("卡片便签使用手绘字体", "Use Hand-drawn Font for Card Notes");
+pub const SECTION_EDITOR_CARDS: BiText = BiText::new("卡片笔记", "Card Notes");
+pub const CARDS_DIRECTORY: BiText = BiText::new("默认保存目录", "Default Cards Folder");
+pub const CARDS_DIRECTORY_DESC: BiText = BiText::new("快速新建 `.card.md` 卡片时的默认相对目录（卡片墙会聚合扫描整个空间）。", "Default workspace-relative folder for newly created `.card.md` cards (Card Wall scans the entire workspace).");
 
 // Editor section
 pub const SECTION_EDITOR_BEHAVIOR: BiText = BiText::new("编辑体验", "Editing Experience");

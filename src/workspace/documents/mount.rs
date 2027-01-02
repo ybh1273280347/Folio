@@ -684,6 +684,7 @@ impl Workspace {
     ) -> io::Result<()> {
         self.tree.cancel_pending_selection(cx);
         self.trash.dismiss();
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.clear_reading_focus();

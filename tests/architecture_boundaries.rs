@@ -7,6 +7,7 @@ const INDEPENDENT_FEATURES: &[&str] = &[
     "annotations",
     "build",
     "canvas",
+    "cards",
     "database",
     "files",
     "graph",

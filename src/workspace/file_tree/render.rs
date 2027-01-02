@@ -1086,12 +1086,46 @@ impl Workspace {
                         let display_name = name.to_string();
                         let history_file = split.clone();
                         let history_app = app.clone();
+                        let card_convert_app = app.clone();
+                        let card_convert_path = rename.clone();
+                        let is_card_file = files::is_card_markdown_path(&rename);
+                        let is_plain_md_file = files::is_markdown(&rename) && !is_card_file;
                         let menu = menu.min_w(px(216.))
                             .when(matches!(history_file.kind, files::FileKind::Markdown | files::FileKind::Text), |menu| {
                                 menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
                                     .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {
                                         app.open_history(&history_file, window, cx);
                                     })))
+                            })
+                            .when(is_card_file, |menu| {
+                                let convert_app = card_convert_app.clone();
+                                let convert_path = card_convert_path.clone();
+                                menu.item(
+                                    FolioMenuItem::new(crate::i18n::cards::ACTION_CONVERT_TO_MD.get())
+                                        .icon(IconName::FileText)
+                                        .on_click(move |_, window, cx| {
+                                            convert_app.update(cx, |app, cx| {
+                                                if let Err(error) = app.convert_card_to_markdown(&convert_path, window, cx) {
+                                                    app.report(error, cx);
+                                                }
+                                            });
+                                        }),
+                                )
+                            })
+                            .when(is_plain_md_file, |menu| {
+                                let convert_app = card_convert_app.clone();
+                                let convert_path = card_convert_path.clone();
+                                menu.item(
+                                    FolioMenuItem::new(crate::i18n::cards::ACTION_CONVERT_TO_CARD.get())
+                                        .icon(IconName::Bookmark)
+                                        .on_click(move |_, window, cx| {
+                                            convert_app.update(cx, |app, cx| {
+                                                if let Err(error) = app.convert_markdown_to_card(&convert_path, window, cx) {
+                                                    app.report(error, cx);
+                                                }
+                                            });
+                                        }),
+                                )
                             })
                             .when(files::is_relevant(Path::new(&split.path)), |menu| {
                                 menu.item(
@@ -1677,6 +1711,7 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
+            let cards_open = self.cards.is_open();
             let secondary_view_active = self.graph.is_open() || self.database.is_open();
             let more_bounds = self.tree.more_menu_bounds.clone();
             let more_app = cx.entity();
@@ -1753,11 +1788,27 @@ impl Workspace {
                         .icon(crate::ui::icon(IconName::LayoutGrid).size(px(15.)))
                         .accessibility_label(crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get())
                         .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                            let cards_open = more_app.read(cx).cards.is_open();
                             let graph_open = more_app.read(cx).graph.is_open();
                             let database_open = more_app.read(cx).database.is_open();
+                            let cards_app = more_app.clone();
                             let graph_app = more_app.clone();
                             let db_app = more_app.clone();
                             menu.min_w(px(184.))
+                                .item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::cards::NAV_TOOLTIP.get(),
+                                    )
+                                    .icon(IconName::Bookmark)
+                                    .checked(cards_open)
+                                    .on_click(move |_, window, cx| {
+                                        cards_app.update(cx, |app, cx| {
+                                            app.trash.dismiss();
+                                            app.dismiss_sidebar_peek(cx);
+                                            app.toggle_cards(window, cx);
+                                        });
+                                    }),
+                                )
                                 .item(
                                     FolioMenuItem::new(
                                         crate::i18n::workspace::MENU_GLOBAL_GRAPH.get(),
@@ -1799,6 +1850,25 @@ impl Workspace {
                             .bg(accent),
                     )
                 });
+            let cards_btn = with_folio_tooltip(
+                "sidebar-cards-wall-tip",
+                "file-tree-footer",
+                crate::i18n::cards::NAV_TOOLTIP.get(),
+                Button::new("sidebar-cards-wall")
+                    .ghost()
+                    .compact()
+                    .with_size(px(15.))
+                    .size(px(26.))
+                    .rounded(RADIUS.chip)
+                    .when(cards_open, |btn| btn.bg(active_bg))
+                    .icon(crate::ui::icon(IconName::Bookmark).size(px(15.)))
+                    .accessibility_label(crate::i18n::cards::NAV_TOOLTIP.get())
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.trash.dismiss();
+                        app.dismiss_sidebar_peek(cx);
+                        app.toggle_cards(window, cx);
+                    })),
+            );
             div()
                 .flex_shrink_0()
                 .h(px(34.))
@@ -1815,6 +1885,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(SPACING.inline_tight)
+                        .child(cards_btn)
                         .child(trash_btn)
                         .child(more_btn),
                 )

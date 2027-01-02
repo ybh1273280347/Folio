@@ -168,10 +168,12 @@ pub struct Preferences {
     pub(super) markdown_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) ai_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) cjk_fallback_font: Entity<SelectState<SearchableVec<String>>>,
+    pub(super) handwritten_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) inline_code_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) block_code_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) math_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) line_height_input: Entity<InputState>,
+    pub(super) cards_directory_input: Entity<InputState>,
     pub(super) background_image_opacity: Entity<SliderState>,
     pub(super) background_image_error: Option<String>,
     pub(super) theme_name: Entity<InputState>,
@@ -427,6 +429,37 @@ impl Preferences {
         let ai_font = font_selector();
         let cjk_fallback_font = font_selector();
 
+        fonts[0] = p::DEFAULT_HANDWRITTEN.get().into();
+        let handwritten_font = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(fonts.clone()), None, window, cx).searchable(true)
+        });
+        handwritten_font.update(cx, |state, cx| {
+            state.set_selected_value(
+                &if settings.handwritten_font.is_empty() {
+                    p::DEFAULT_HANDWRITTEN.get().into()
+                } else {
+                    settings.handwritten_font.clone()
+                },
+                window,
+                cx,
+            );
+        });
+        cx.subscribe(
+            &handwritten_font,
+            |panel, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                if let SelectEvent::Confirm(Some(font)) = event {
+                    panel.settings.handwritten_font =
+                        if font == p::DEFAULT_HANDWRITTEN.zh || font == p::DEFAULT_HANDWRITTEN.en {
+                            String::new()
+                        } else {
+                            font.clone()
+                        };
+                    panel.changed(cx);
+                }
+            },
+        )
+        .detach();
+
         fonts[0] = p::DEFAULT_MONOSPACE.get().into();
         let inline_code_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(fonts.clone()), None, window, cx).searchable(true)
@@ -538,6 +571,52 @@ impl Preferences {
                         });
                         panel.changed(cx);
                     }
+                }
+                _ => {}
+            },
+        )
+        .detach();
+
+        let cards_directory_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Cards");
+            input.set_value(settings.cards_directory.clone(), window, cx);
+            input
+        });
+        cx.subscribe_in(
+            &cards_directory_input,
+            window,
+            |panel, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let value = input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_owned();
+                    if !value.is_empty() && panel.settings.cards_directory != value {
+                        panel.settings.cards_directory = value;
+                        panel.changed(cx);
+                    }
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let value = input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_owned();
+                    let next = if value.is_empty() {
+                        "Cards".to_owned()
+                    } else {
+                        value
+                    };
+                    panel.settings.cards_directory = next.clone();
+                    input.update(cx, |state, cx| {
+                        state.set_value(next, window, cx);
+                    });
+                    panel.changed(cx);
                 }
                 _ => {}
             },
@@ -775,10 +854,12 @@ impl Preferences {
             markdown_font,
             ai_font,
             cjk_fallback_font,
+            handwritten_font,
             inline_code_font,
             block_code_font,
             math_font,
             line_height_input,
+            cards_directory_input,
             background_image_opacity,
             background_image_error: None,
             theme_name,
@@ -894,6 +975,17 @@ impl Preferences {
                 );
             });
         }
+        self.handwritten_font.update(cx, |state, cx| {
+            state.set_selected_value(
+                &if settings.handwritten_font.is_empty() {
+                    p::DEFAULT_HANDWRITTEN.get().into()
+                } else {
+                    settings.handwritten_font.clone()
+                },
+                window,
+                cx,
+            );
+        });
         for (selector, selected) in [
             (&self.inline_code_font, &settings.inline_code_font),
             (&self.block_code_font, &settings.block_code_font),
@@ -921,6 +1013,11 @@ impl Preferences {
                 });
             }
         }
+        self.cards_directory_input.update(cx, |input, cx| {
+            if input.value().trim() != settings.cards_directory {
+                input.set_value(settings.cards_directory.clone(), window, cx);
+            }
+        });
         self.terminal_shell.update(cx, |input, cx| {
             input.set_value(settings.terminal.shell.clone(), window, cx);
         });
@@ -1030,6 +1127,22 @@ impl Preferences {
                 );
             });
         }
+        let default_handwritten = p::DEFAULT_HANDWRITTEN.get().to_owned();
+        let handwritten_items: Vec<String> = std::iter::once(default_handwritten.clone())
+            .chain(self.system_fonts.iter().cloned())
+            .collect();
+        self.handwritten_font.update(cx, |state, cx| {
+            state.set_items(SearchableVec::new(handwritten_items), window, cx);
+            state.set_selected_value(
+                if self.settings.handwritten_font.is_empty() {
+                    &default_handwritten
+                } else {
+                    &self.settings.handwritten_font
+                },
+                window,
+                cx,
+            );
+        });
         let default_mono = p::DEFAULT_MONOSPACE.get().to_owned();
         let mono_items: Vec<String> = std::iter::once(default_mono.clone())
             .chain(self.system_fonts.iter().cloned())
@@ -1126,6 +1239,8 @@ impl Preferences {
                     || s.markdown_font != d.markdown_font
                     || s.ai_font != d.ai_font
                     || s.cjk_fallback_font != d.cjk_fallback_font
+                    || s.handwritten_font != d.handwritten_font
+                    || s.card_use_handwritten_font != d.card_use_handwritten_font
                     || (s.latin_font_scale - d.latin_font_scale).abs() > 1e-4
                     || s.inline_code_font != d.inline_code_font
                     || s.block_code_font != d.block_code_font
@@ -1147,6 +1262,7 @@ impl Preferences {
                     || s.line_width_limited != d.line_width_limited
                     || s.markdown_line_height != d.markdown_line_height
                     || s.pdf_default_two_page != d.pdf_default_two_page
+                    || s.cards_directory != d.cards_directory
             }
             PreferencesTab::Terminal => s.terminal != d.terminal,
             PreferencesTab::Shortcuts => !s.keybindings.is_empty(),
@@ -1172,6 +1288,8 @@ impl Preferences {
                 self.settings.markdown_font = d.markdown_font;
                 self.settings.ai_font = d.ai_font;
                 self.settings.cjk_fallback_font = d.cjk_fallback_font;
+                self.settings.handwritten_font = d.handwritten_font;
+                self.settings.card_use_handwritten_font = d.card_use_handwritten_font;
                 self.settings.latin_font_scale = d.latin_font_scale;
                 self.settings.inline_code_font = d.inline_code_font;
                 self.settings.block_code_font = d.block_code_font;
@@ -1193,6 +1311,7 @@ impl Preferences {
                 self.settings.line_width_limited = d.line_width_limited;
                 self.settings.markdown_line_height = d.markdown_line_height;
                 self.settings.pdf_default_two_page = d.pdf_default_two_page;
+                self.settings.cards_directory = d.cards_directory;
             }
             PreferencesTab::Terminal => {
                 self.settings.terminal = d.terminal;

@@ -203,7 +203,7 @@ struct OpenDocument {
     _bracket_highlight: [Subscription; 2],
 }
 
-enum SaveMode<'a> {
+pub(super) enum SaveMode<'a> {
     Auto,
     Explicit,
     Overwrite,
@@ -702,6 +702,7 @@ impl Documents {
         }
         if previous.interface_font != settings.interface_font
             || previous.cjk_fallback_font != settings.cjk_fallback_font
+            || previous.handwritten_font != settings.handwritten_font
         {
             for pane in self.canvas_panes.values() {
                 pane.update(cx, |pane, cx| pane.refresh_typography(cx));
@@ -1087,6 +1088,9 @@ impl Workspace {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);
                     self.refresh_active_markdown_backlinks(cx);
+                    if files::is_card_markdown_path(path) {
+                        self.mark_cards_dirty(cx);
+                    }
                 }
                 self.mark_database_file_dirty(path, cx);
                 self.schedule_rag_sync();
@@ -1105,6 +1109,22 @@ impl Workspace {
                 Ok(false)
             }
         }
+    }
+
+    pub(super) fn replace_open_document_and_save(
+        &mut self,
+        path: &str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        if let Some(doc) = self.documents.open.get_mut(path) {
+            doc.buffer.set_text(text.into());
+        }
+        self.save_with_mode(path, SaveMode::Explicit, cx)?;
+        self.documents.source_changed(path);
+        self.sync_markdown_panes(path, window, cx);
+        Ok(())
     }
 
     pub(super) fn read_workspace_document(&self, path: &str) -> io::Result<files::DiskDocument> {
@@ -1398,6 +1418,7 @@ impl Workspace {
     }
 
     pub(super) fn select_tab_from_tree(&mut self, path: &str, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.record_tab_switch(path);
@@ -1419,6 +1440,7 @@ impl Workspace {
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.cancel_pending_selection(cx);
         if self.documents.active == path
+            && !self.cards.is_open()
             && !self.graph.is_open()
             && !self.database.is_open()
         {
@@ -1426,6 +1448,7 @@ impl Workspace {
             return;
         }
         self.trash.dismiss();
+        self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.clear_reading_focus();
@@ -1655,14 +1678,14 @@ impl Workspace {
             let active = self.documents.active.clone();
             self.documents.touch_recent_tab(&active);
             self.sync_graph_active_document(&active, cx);
-            if !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
+            if !self.cards.is_open() && !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
                 self.focus_document_tab(&active, window, cx);
             }
         }
         if role == PaneRole::Tab && self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
         }
-        if self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
+        if self.cards.is_open() || self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             self.refresh_active_backlinks(cx);
         }
         if let Err(error) = self.remember_session() {

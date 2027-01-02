@@ -1,0 +1,12 @@
+//! Card Notes (`.card.md`) domain model, unified sticky note surface, and Card Wall view.
+
+pub mod model;
+pub mod sticky;
+pub mod wall;
+
+pub use model::{
+    CARD_CHAR_LIMIT, CardColor, CardDocument, build_new_card_source, current_iso_timestamp,
+    extract_inline_hashtags, generate_card_filename, measure_card_length, parse_card_document,
+    update_card_source,
+};
+pub use wall::{CardWallEvent, CardWallPane};

@@ -76,6 +76,39 @@ pub(crate) fn is_markdown(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Markdown)
 }
 
+/// True when `path` is a Folio card note (`.card.md`, case-insensitive, with a non-empty stem).
+pub(crate) fn is_card_markdown(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.len() > ".card.md".len() && lower.ends_with(".card.md")
+}
+
+pub(crate) fn is_card_markdown_path(path: &str) -> bool {
+    is_card_markdown(Path::new(path))
+}
+
+/// Convert `foo.card.md` -> `foo.md`. Returns `None` if `file_name` is not a `.card.md` name.
+pub(crate) fn card_to_markdown_name(file_name: &str) -> Option<String> {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.len() <= ".card.md".len() || !lower.ends_with(".card.md") {
+        return None;
+    }
+    let stem = &file_name[..file_name.len() - ".card.md".len()];
+    Some(format!("{stem}.md"))
+}
+
+/// Convert `foo.md` -> `foo.card.md`. Returns `None` if already `.card.md` or not `.md`.
+pub(crate) fn markdown_to_card_name(file_name: &str) -> Option<String> {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".card.md") || lower.len() <= ".md".len() || !lower.ends_with(".md") {
+        return None;
+    }
+    let stem = &file_name[..file_name.len() - ".md".len()];
+    Some(format!("{stem}.card.md"))
+}
+
 pub(crate) fn is_canvas(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Canvas)
 }
@@ -195,5 +228,18 @@ mod tests {
         assert!(is_tex(Path::new("chapters/Main.TEX")));
         assert!(!is_tex(Path::new("chapters/notes.md")));
         assert!(!is_tex(Path::new("chapters/Main.ltx")));
+    }
+
+    #[test]
+    fn card_markdown_classifier_and_name_conversions() {
+        assert!(is_card_markdown(Path::new("Cards/idea.card.md")));
+        assert!(is_card_markdown(Path::new("Cards/IDEA.CARD.MD")));
+        assert!(is_markdown("Cards/idea.card.md"));
+        assert!(!is_card_markdown(Path::new(".card.md")));
+        assert!(!is_card_markdown(Path::new("notes/plain.md")));
+        assert_eq!(card_to_markdown_name("idea.card.md").as_deref(), Some("idea.md"));
+        assert_eq!(card_to_markdown_name("plain.md"), None);
+        assert_eq!(markdown_to_card_name("plain.md").as_deref(), Some("plain.card.md"));
+        assert_eq!(markdown_to_card_name("idea.card.md"), None);
     }
 }

@@ -317,6 +317,8 @@ thread_local! {
     static ACTIVE: Cell<Option<Palette>> = const { Cell::new(None) };
     static ACTIVE_UI_FONT: std::cell::RefCell<(String, String)> =
         const { std::cell::RefCell::new((String::new(), String::new())) };
+    static ACTIVE_HANDWRITTEN_FONT: std::cell::RefCell<String> =
+        const { std::cell::RefCell::new(String::new()) };
 }
 
 pub fn is_dark_color(color: u32) -> bool {
@@ -339,6 +341,25 @@ pub fn ui_font_pair() -> (String, String) {
         };
         (ui, cjk.clone())
     })
+}
+
+/// Active custom hand-drawn font synced from `AppSettings` (empty means default Excalifont + Xiaolai).
+pub fn handwritten_font() -> String {
+    ACTIVE_HANDWRITTEN_FONT.with(|cell| cell.borrow().clone())
+}
+
+/// Resolve the display font family for sticky card notes.
+/// Uses the configured hand-drawn font (defaulting to bundled `Xiaolai` for balanced CJK+Latin
+/// rendering in GPUI text views) when enabled, otherwise falls back to Markdown body font.
+pub fn card_font_family(use_handwritten: bool, markdown_font: &str) -> String {
+    if use_handwritten {
+        let custom = handwritten_font();
+        if !custom.trim().is_empty() {
+            return custom;
+        }
+        return folio_canvas::render::HANDWRITTEN_CJK_FONT.to_owned();
+    }
+    crate::model::sans_family(markdown_font).to_owned()
 }
 pub fn color(original: u32) -> Rgba {
     palette().resolve(original)
@@ -377,6 +398,9 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
     let ui_font_str = crate::model::sans_family(&settings.interface_font).to_owned();
     ACTIVE_UI_FONT.with(|cell| {
         *cell.borrow_mut() = (ui_font_str.clone(), settings.cjk_fallback_font.clone());
+    });
+    ACTIVE_HANDWRITTEN_FONT.with(|cell| {
+        *cell.borrow_mut() = settings.handwritten_font.clone();
     });
     let ui_font: SharedString = ui_font_str.into();
     folio_ui::set_tooltip_theme(

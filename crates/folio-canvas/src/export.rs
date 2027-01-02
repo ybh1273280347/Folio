@@ -541,9 +541,23 @@ fn wrap_simple(text: &str, max_units: usize) -> Vec<String> {
 fn svg_font_family(font_family: &str, font_cfg: &CanvasFontConfig) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if font_family == HANDWRITTEN_FONT {
-        parts.push(HANDWRITTEN_FONT);
-        parts.push(HANDWRITTEN_CJK_FONT);
-        parts.push("KaiTi");
+        let custom = font_cfg.handwritten_font.trim();
+        if !custom.is_empty() {
+            parts.push(custom);
+        }
+        if !parts.contains(&HANDWRITTEN_FONT) {
+            parts.push(HANDWRITTEN_FONT);
+        }
+        if !parts.contains(&HANDWRITTEN_CJK_FONT) {
+            parts.push(HANDWRITTEN_CJK_FONT);
+        }
+        if custom.is_empty() {
+            parts.push("KaiTi");
+        }
+        let cjk = font_cfg.cjk_fallback.trim();
+        if !cjk.is_empty() && !parts.contains(&cjk) {
+            parts.push(cjk);
+        }
     } else if font_family == SYSTEM_FONT || font_family.trim().is_empty() {
         let ui = font_cfg.ui_font.trim();
         if !ui.is_empty() && ui != SYSTEM_FONT {
@@ -680,7 +694,14 @@ mod tests {
         let font_cfg = CanvasFontConfig {
             ui_font: "Segoe UI".into(),
             cjk_fallback: "Microsoft YaHei".into(),
+            handwritten_font: String::new(),
         };
+        assert!(svg_font_family(HANDWRITTEN_FONT, &font_cfg).starts_with("Excalifont, Xiaolai"));
+        let custom_cfg = CanvasFontConfig {
+            handwritten_font: "LXGW WenKai".into(),
+            ..font_cfg.clone()
+        };
+        assert!(svg_font_family(HANDWRITTEN_FONT, &custom_cfg).starts_with("LXGW WenKai, Excalifont"));
         let opts = ExportOptions {
             canvas_dir: Path::new("."),
             default_bg: 0xf7f7f5,

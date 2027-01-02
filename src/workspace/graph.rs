@@ -55,6 +55,7 @@ impl GraphViews {
 impl Workspace {
     pub(super) fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash.dismiss();
+        self.cards.dismiss();
         self.database.dismiss();
         self.graph.open = true;
         let active = self.documents.active().to_owned();
@@ -118,6 +119,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn mark_graph_dirty(&mut self, cx: &mut Context<Self>) {
+        self.mark_cards_dirty(cx);
         self.graph.global_dirty = true;
         self.graph.local_dirty = true;
         let local_visible = self.right_panel.is_showing(RightPanelView::Graph);
@@ -172,6 +174,7 @@ impl Workspace {
     }
 
     pub(super) fn reset_graph_after_project_switch(&mut self, cx: &mut Context<Self>) {
+        self.reset_cards_after_project_switch(cx);
         self.graph.dismiss();
         self.invalidate_canvas_link_backfill();
         self.graph.global.update(cx, |pane, cx| pane.clear(cx));

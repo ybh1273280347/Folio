@@ -1,6 +1,7 @@
 //! Centralized bilingual (Chinese / English) UI copy and active locale state.
 pub mod ai;
 pub mod canvas;
+pub mod cards;
 pub mod common;
 pub(crate) use crate::database::strings as database;
 pub mod graph;

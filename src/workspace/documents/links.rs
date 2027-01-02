@@ -409,7 +409,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn open_markdown_link(
+    pub(in crate::workspace) fn open_markdown_link(
         &mut self,
         source_file: &Path,
         raw_url: &str,

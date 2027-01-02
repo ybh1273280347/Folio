@@ -139,6 +139,12 @@ pub struct AppSettings {
     pub editor_font: String,
     pub markdown_font: String,
     pub ai_font: String,
+    /// Custom hand-drawn font for Canvas and Card Notes. Empty uses the default Excalifont + Xiaolai pair.
+    pub handwritten_font: String,
+    /// Default project-relative folder for newly created `.card.md` card notes.
+    pub cards_directory: String,
+    /// Whether sticky card notes render with the configured hand-drawn font.
+    pub card_use_handwritten_font: bool,
     /// Shared glyph fallback. Empty lets the platform choose fallback faces.
     pub cjk_fallback_font: String,
     /// Scale Latin text relative to the base size. Retired cjkFontScale values do not carry over.
@@ -195,7 +201,9 @@ impl AppSettings {
         }
         merge!(
             locale, theme, background_image, background_image_opacity,
-            interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, latin_font_scale,
+            interface_font, editor_font, markdown_font, ai_font,
+            handwritten_font, cards_directory, card_use_handwritten_font,
+            cjk_fallback_font, latin_font_scale,
             inline_code_font, block_code_font, inline_code_scale, block_code_scale,
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
             markdown_font_weight, ai_font_weight,
@@ -234,14 +242,25 @@ impl AppSettings {
         }
         for family in [
             &mut self.interface_font, &mut self.editor_font, &mut self.markdown_font,
-            &mut self.ai_font, &mut self.cjk_fallback_font, &mut self.inline_code_font,
-            &mut self.block_code_font, &mut self.terminal.font_family,
+            &mut self.ai_font, &mut self.handwritten_font, &mut self.cjk_fallback_font,
+            &mut self.inline_code_font, &mut self.block_code_font, &mut self.terminal.font_family,
         ] {
             let trimmed = family.trim();
             if trimmed.len() != family.len() {
                 *family = trimmed.to_owned();
             }
         }
+        let cleaned_cards_dir = self
+            .cards_directory
+            .trim()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_owned();
+        self.cards_directory = if cleaned_cards_dir.is_empty() {
+            "Cards".to_owned()
+        } else {
+            cleaned_cards_dir
+        };
     }
 }
 
@@ -256,6 +275,9 @@ impl Default for AppSettings {
             editor_font: String::new(),
             markdown_font: String::new(),
             ai_font: String::new(),
+            handwritten_font: String::new(),
+            cards_directory: "Cards".to_owned(),
+            card_use_handwritten_font: true,
             cjk_fallback_font: String::new(),
             latin_font_scale: 1.0,
             inline_code_font: String::new(),

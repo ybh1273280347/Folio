@@ -400,6 +400,7 @@ impl CanvasPane {
         CanvasFontConfig {
             ui_font,
             cjk_fallback,
+            handwritten_font: crate::theme::handwritten_font(),
         }
     }
 

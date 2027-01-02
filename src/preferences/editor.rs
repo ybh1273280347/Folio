@@ -254,6 +254,32 @@ impl Preferences {
             )
             .render(palette, scale);
 
+        let cards_dir_row = RowSpec::new(p::CARDS_DIRECTORY.get())
+            .desc(p::CARDS_DIRECTORY_DESC.get())
+            .highlighted(self.is_highlighted("cards-directory"))
+            .reset(
+                (self.settings.cards_directory != defaults.cards_directory).then(|| {
+                    reset_icon_btn("reset-cards-directory", palette)
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            let def = AppSettings::default().cards_directory;
+                            panel.settings.cards_directory = def.clone();
+                            panel.cards_directory_input.update(cx, |input, cx| {
+                                input.set_value(def, window, cx);
+                            });
+                            panel.changed(cx);
+                        }))
+                        .into_any_element()
+                }),
+            )
+            .control(
+                div().w(px(180.)).child(
+                    crate::ui::TextField::new(&self.cards_directory_input)
+                        .surface_bg()
+                        .text_size(scale.base),
+                ),
+            )
+            .render(palette, scale);
+
         div()
             .flex()
             .flex_col()
@@ -279,6 +305,14 @@ impl Preferences {
                 None,
                 None,
                 settings_group(vec![pdf_two_page_row], palette),
+                palette,
+                scale,
+            ))
+            .child(settings_section(
+                p::SECTION_EDITOR_CARDS.get(),
+                None,
+                None,
+                settings_group(vec![cards_dir_row], palette),
                 palette,
                 scale,
             ))
