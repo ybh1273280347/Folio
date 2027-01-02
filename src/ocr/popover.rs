@@ -28,6 +28,7 @@ pub struct OcrPopover {
     extensions: MarkdownExtensions,
     markdown: SharedString,
     show_source: bool,
+    plain: bool,
     hovered: bool,
     scroll: ScrollHandle,
     copied: bool,
@@ -77,6 +78,35 @@ impl OcrPopover {
             extensions,
             markdown: SharedString::default(),
             show_source: false,
+            plain: false,
+            hovered: false,
+            scroll: ScrollHandle::new(),
+            copied: false,
+            _recognition: recognition,
+            copy_feedback: Task::ready(()),
+        }
+    }
+
+    /// Lightweight plain-text OCR popover (copy + close, without Markdown preview or Ask AI).
+    pub fn new_plain(
+        anchor: Point<Pixels>,
+        task: Task<Result<String, String>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let recognition = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.result = Some(result.map(SharedString::from));
+                cx.notify();
+            });
+        });
+        Self {
+            anchor,
+            result: None,
+            extensions: MarkdownExtensions::default(),
+            markdown: SharedString::default(),
+            show_source: true,
+            plain: true,
             hovered: false,
             scroll: ScrollHandle::new(),
             copied: false,
@@ -102,34 +132,36 @@ impl Render for OcrPopover {
             Some(Err(error)) => content.text_color(rgb(0xd93025)).child(error.clone()),
             Some(Ok(text)) if text.trim().is_empty() => content.child(media::OCR_EMPTY.get()),
             Some(Ok(text)) => {
-                let quote = text.clone();
-                actions = actions.child(
-                    result_popover::button(
-                        "ocr-ask-ai",
-                        IconName::Sparkles,
-                        media::PDF_ASK_AI.get(),
-                    )
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        cx.emit(OcrEvent::AskAi {
-                            text: quote.clone(),
-                            anchor: window.mouse_position(),
-                        });
-                    })),
-                );
-                let (icon, tip) = if self.show_source {
-                    (IconName::Eye, workspace::PREVIEW_TITLE)
-                } else {
-                    (IconName::Code, workspace::TOOLTIP_SWITCH_SOURCE)
-                };
-                actions = actions.child(
-                    result_popover::button("ocr-source", icon, tip.get()).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.show_source = !this.show_source;
-                            this.scroll.set_offset(Point::default());
-                            cx.notify();
-                        },
-                    )),
-                );
+                if !self.plain {
+                    let quote = text.clone();
+                    actions = actions.child(
+                        result_popover::button(
+                            "ocr-ask-ai",
+                            IconName::Sparkles,
+                            media::PDF_ASK_AI.get(),
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.emit(OcrEvent::AskAi {
+                                text: quote.clone(),
+                                anchor: window.mouse_position(),
+                            });
+                        })),
+                    );
+                    let (icon, tip) = if self.show_source {
+                        (IconName::Eye, workspace::PREVIEW_TITLE)
+                    } else {
+                        (IconName::Code, workspace::TOOLTIP_SWITCH_SOURCE)
+                    };
+                    actions = actions.child(
+                        result_popover::button("ocr-source", icon, tip.get()).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.show_source = !this.show_source;
+                                this.scroll.set_offset(Point::default());
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
                 let (icon, tip) = if self.copied {
                     (IconName::Check, common::COPIED)
                 } else {

@@ -9,7 +9,7 @@ use std::{
 use chrono::Local;
 use gpui_kit::{
     ClipboardEntry, ClipboardItem, Image, ImageFormat, ImageSource, PromptLevel, RenderImage,
-    SharedUri, SvgRenderer, assets::IconName,
+    SharedUri, Styled as _, SvgRenderer, assets::IconName,
 };
 use super::lightbox::{DecodedLightboxImage, decode_lightbox_bytes, load_markdown_image};
 
@@ -82,6 +82,109 @@ impl CopyImage {
             }
         }
     }
+
+    pub(crate) fn ocr_menu_item(
+        self,
+        on_trigger: impl Fn(
+            gpui_kit::Point<gpui_kit::Pixels>,
+            gpui_kit::Task<Result<String, String>>,
+            &mut gpui_kit::Window,
+            &mut gpui_kit::App,
+        ) + 'static,
+    ) -> crate::ui::FolioMenuItem {
+        crate::ui::FolioMenuItem::new(crate::i18n::media::OCR_TITLE.get())
+            .custom_icon(|_, _| {
+                gpui_kit::component::Icon::default()
+                    .data(include_bytes!(
+                        "../../crates/folio-pdf-viewer/assets/scan-text.svg"
+                    ))
+                    .size(gpui_kit::px(14.))
+            })
+            .on_click(move |_, window, cx| {
+                let source = self.clone();
+                let renderer = cx.svg_renderer();
+                let anchor = window.mouse_position();
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { source.recognize_text_cpu(renderer) });
+                on_trigger(anchor, task, window, cx);
+            })
+    }
+
+    /// Recognize text using the bundled CPU PP-OCRv6 Small engine (never invokes HunyuanOCR).
+    fn recognize_text_cpu(self, renderer: SvgRenderer) -> Result<String, String> {
+        let decoded = match self {
+            Self::File(path) => {
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                let svg = path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+                decode_lightbox_bytes(&bytes, svg, renderer)?
+            }
+            Self::Markdown(dir, uri) => load_markdown_image(&dir, &uri, renderer)?,
+            Self::Raster(image) => DecodedLightboxImage::Raster {
+                natural_size: (image.size(0).width.0 as f32, image.size(0).height.0 as f32),
+                image,
+            },
+            Self::Svg(tree) => DecodedLightboxImage::Svg(tree),
+        };
+        let (bgra, width, height) = match decoded {
+            DecodedLightboxImage::Raster { image, .. } => {
+                let size = image.size(0);
+                let width = size.width.0.max(0) as usize;
+                let height = size.height.0.max(0) as usize;
+                if width == 0 || height == 0 {
+                    return Ok(String::new());
+                }
+                let mut bgra = image.copy_bytes(0).ok_or("Image pixels unavailable")?;
+                flatten_straight_bgra_on_white(&mut bgra);
+                (bgra, width, height)
+            }
+            DecodedLightboxImage::Svg(tree) => {
+                let density = folio_svg::bounded_raster_density(&tree, 2., crate::svg::PREVIEW_LIMIT);
+                let pixels = folio_svg::rasterize_pixmap(&tree, density, crate::svg::PREVIEW_LIMIT)
+                    .ok_or("Failed to allocate SVG bitmap")?;
+                let width = pixels.width() as usize;
+                let height = pixels.height() as usize;
+                if width == 0 || height == 0 {
+                    return Ok(String::new());
+                }
+                let bgra = premul_rgba_to_opaque_bgra_on_white(pixels.data());
+                (bgra, width, height)
+            }
+        };
+        folio_inference::ocr::recognize_cpu(folio_inference::ocr::BgraView {
+            data: &bgra,
+            width,
+            height,
+            stride: width * 4,
+        })
+    }
+}
+
+fn flatten_straight_bgra_on_white(bgra: &mut [u8]) {
+    for px in bgra.chunks_exact_mut(4) {
+        let a = px[3] as u16;
+        if a < 255 {
+            let inv = 255 - a;
+            px[0] = ((px[0] as u16 * a + 255 * inv) / 255) as u8;
+            px[1] = ((px[1] as u16 * a + 255 * inv) / 255) as u8;
+            px[2] = ((px[2] as u16 * a + 255 * inv) / 255) as u8;
+            px[3] = 255;
+        }
+    }
+}
+
+fn premul_rgba_to_opaque_bgra_on_white(rgba: &[u8]) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let inv = 255 - px[3];
+        bgra.push(px[2].saturating_add(inv));
+        bgra.push(px[1].saturating_add(inv));
+        bgra.push(px[0].saturating_add(inv));
+        bgra.push(255);
+    }
+    bgra
 }
 
 fn copy_raster(image: &RenderImage) -> Result<Option<ClipboardItem>, String> {
@@ -500,5 +603,22 @@ mod tests {
         let written = fs::read(&saved[0]).unwrap();
         assert!(!written.ends_with(b"\0"));
         assert!(usvg::Tree::from_data(&written, &usvg::Options::default()).is_ok());
+    }
+
+    #[test]
+    fn flattens_transparent_pixels_to_white_for_cpu_ocr() {
+        // Straight BGRA: transparent black, opaque red, 50% blue
+        let mut bgra = vec![0, 0, 0, 0, 0, 0, 200, 255, 255, 0, 0, 128];
+        flatten_straight_bgra_on_white(&mut bgra);
+        assert_eq!(&bgra[0..4], &[255, 255, 255, 255]);
+        assert_eq!(&bgra[4..8], &[0, 0, 200, 255]);
+        assert_eq!(bgra[8], 255);
+        assert!(bgra[9] >= 127 && bgra[9] <= 128);
+        assert_eq!(bgra[11], 255);
+
+        // Premultiplied RGBA: transparent -> white, opaque red (R=200,G=0,B=0,A=255) -> BGRA (0,0,200,255)
+        let premul_rgba = [0, 0, 0, 0, 200, 0, 0, 255];
+        let out = premul_rgba_to_opaque_bgra_on_white(&premul_rgba);
+        assert_eq!(out, vec![255, 255, 255, 255, 0, 0, 200, 255]);
     }
 }

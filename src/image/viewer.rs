@@ -49,6 +49,7 @@ pub struct ImagePane {
     pan: Point<Pixels>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_state: Option<(Point<Pixels>, Point<Pixels>)>,
+    ocr: Option<Entity<crate::ocr::OcrPopover>>,
     focus_handle: FocusHandle,
 }
 
@@ -73,6 +74,7 @@ impl ImagePane {
             pan: Point::default(),
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             drag_state: None,
+            ocr: None,
             focus_handle: cx.focus_handle(),
         };
         pane.load_from_disk(cx);
@@ -89,7 +91,26 @@ impl ImagePane {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.ocr = None;
         self.load_from_disk(cx);
+        cx.notify();
+    }
+
+    fn start_ocr(
+        &mut self,
+        anchor: Point<Pixels>,
+        task: Task<Result<String, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let popover = cx.new(|cx| crate::ocr::OcrPopover::new_plain(anchor, task, cx));
+        cx.subscribe(&popover, |this, _, event: &crate::ocr::OcrEvent, cx| {
+            if matches!(event, crate::ocr::OcrEvent::Dismiss) {
+                this.ocr = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.ocr = Some(popover);
         cx.notify();
     }
 
@@ -352,6 +373,13 @@ impl ImagePane {
     }
 
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ocr.as_ref().is_some_and(|ocr| ocr.read(cx).is_hovered()) {
+            return;
+        }
+        if self.ocr.take().is_some() {
+            cx.notify();
+            return;
+        }
         self.focus_handle.focus(window, cx);
         if self.natural_size.is_none() {
             return;
@@ -392,6 +420,11 @@ impl ImagePane {
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.ocr.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if !(event.keystroke.modifiers.control || event.keystroke.modifiers.platform) {
             return;
         }
@@ -689,10 +722,18 @@ impl Render for ImagePane {
             }
         }
 
+        stage = stage.children(self.ocr.clone());
+
         let path = self.path.clone();
+        let weak = cx.entity().downgrade();
         stage
             .folio_context_menu(move |menu, _, _| {
-                menu.item(super::clipboard::CopyImage::File(path.clone()).menu_item())
+                let source = super::clipboard::CopyImage::File(path.clone());
+                let weak = weak.clone();
+                menu.item(source.clone().menu_item())
+                    .item(source.ocr_menu_item(move |anchor, task, _, cx| {
+                        let _ = weak.update(cx, |pane, cx| pane.start_ocr(anchor, task, cx));
+                    }))
             })
             .into_any_element()
     }

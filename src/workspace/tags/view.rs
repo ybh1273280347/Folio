@@ -104,6 +104,7 @@ impl Workspace {
     pub(in crate::workspace) fn render_file_tags(
         &self,
         path: &str,
+        name: &str,
         depth: usize,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
@@ -112,83 +113,123 @@ impl Workspace {
             .iter()
             .filter_map(|id| self.tags.snapshot.tag_by_id(id))
             .collect();
-        let full = SharedString::from(
-            tags.iter()
-                .map(|tag| tag.name.as_str())
-                .collect::<Vec<_>>()
-                .join("、"),
+        if tags.is_empty() {
+            return None;
+        }
+        let tag_names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
+        let layout = file_tag_layout(
+            self.settings.sidebar_width,
+            depth,
+            name,
+            self.settings.interface_font_size as f32,
+            &tag_names,
         );
+        if layout == FileTagLayout::Hidden {
+            return None;
+        }
+        let full = SharedString::from(tag_names.join("、"));
         let file = path.to_owned();
-        let width = self.settings.sidebar_width - depth as f32 * 15.;
-        if width < 205. {
-            return Some(
-                crate::ui::control(
-                    SharedString::from(format!("file-tags-{path}")),
-                    IconName::Tag,
-                )
-                .size(px(20.))
-                .folio_tooltip("tags-bar", full.clone())
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    cx.stop_propagation();
-                    app.edit_file_tags(vec![file.clone()], window, cx);
-                }))
-                .into_any_element(),
-            );
-        }
-        let (limit, max_chip_width) = if width >= 305. { (2, 64.) } else { (1, 56.) };
-        let overflow = tags.len().saturating_sub(limit);
-        let mut chips = div()
-            .id(SharedString::from(format!("file-tags-{path}")))
-            .flex()
-            .items_center()
-            .gap(SPACING.inline_tight)
-            .flex_shrink_0()
-            .text_xs();
-        for tag in tags.iter().take(limit) {
-            let id = tag.id.clone();
-            let (_, bg, fg) = COLORS.get(tag.color as usize).copied().unwrap_or(COLORS[0]);
-            let title = SharedString::from(tag.name.clone());
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(id.clone()))
-                    .cursor_pointer()
-                    .max_w(px(max_chip_width))
-                    .px(SPACING.inset_compact)
-                    .rounded(RADIUS.chip)
-                    .bg(rgb(bg))
-                    .text_color(rgb(fg))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .hover(|style| style.opacity(0.8))
-                    .folio_tooltip("tags-bar", title.clone())
-                    .child(tag.name.clone())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        cx.stop_propagation();
-                        app.toggle_tag_filter(id.clone(), cx);
-                    })),
-            );
-        }
-        if overflow > 0 {
-            let palette = crate::theme::palette();
-            chips = chips.child(
-                div()
-                    .id("more-tags")
-                    .px(SPACING.inset_compact)
-                    .cursor_pointer()
-                    .rounded(RADIUS.chip)
-                    .bg(gpui_kit::rgb(palette.hover))
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .whitespace_nowrap()
-                    .child(format!("+{overflow}"))
-                    .folio_tooltip("tags-bar", full.clone())
+        match layout {
+            FileTagLayout::Hidden => return None,
+            FileTagLayout::Dot => {
+                let (_, _, dot_color) = COLORS
+                    .get(tags[0].color as usize)
+                    .copied()
+                    .unwrap_or(COLORS[0]);
+                return Some(
+                    div()
+                        .id(SharedString::from(format!("file-tags-{path}")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(12.))
+                        .h(px(18.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .folio_tooltip("tags-bar", full)
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(dot_color)))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.edit_file_tags(vec![file.clone()], window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            FileTagLayout::Icon => {
+                return Some(
+                    crate::ui::control(
+                        SharedString::from(format!("file-tags-{path}")),
+                        IconName::Tag,
+                    )
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .folio_tooltip("tags-bar", full)
                     .on_click(cx.listener(move |app, _, window, cx| {
                         cx.stop_propagation();
                         app.edit_file_tags(vec![file.clone()], window, cx);
-                    })),
-            );
+                    }))
+                    .into_any_element(),
+                );
+            }
+            FileTagLayout::Chips {
+                limit,
+                max_chip_width,
+            } => {
+                let overflow = tags.len().saturating_sub(limit);
+                let mut chips = div()
+                    .id(SharedString::from(format!("file-tags-{path}")))
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline_tight)
+                    .flex_shrink_0()
+                    .text_xs();
+                for tag in tags.iter().take(limit) {
+                    let id = tag.id.clone();
+                    let (_, bg, fg) = COLORS.get(tag.color as usize).copied().unwrap_or(COLORS[0]);
+                    let title = SharedString::from(tag.name.clone());
+                    chips = chips.child(
+                        div()
+                            .id(SharedString::from(id.clone()))
+                            .cursor_pointer()
+                            .max_w(px(max_chip_width as f32))
+                            .px(SPACING.inset_compact)
+                            .rounded(RADIUS.chip)
+                            .bg(rgb(bg))
+                            .text_color(rgb(fg))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .hover(|style| style.opacity(0.8))
+                            .folio_tooltip("tags-bar", title.clone())
+                            .child(tag.name.clone())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                cx.stop_propagation();
+                                app.toggle_tag_filter(id.clone(), cx);
+                            })),
+                    );
+                }
+                if overflow > 0 {
+                    let palette = crate::theme::palette();
+                    chips = chips.child(
+                        div()
+                            .id("more-tags")
+                            .px(SPACING.inset_compact)
+                            .cursor_pointer()
+                            .rounded(RADIUS.chip)
+                            .bg(gpui_kit::rgb(palette.hover))
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .whitespace_nowrap()
+                            .child(format!("+{overflow}"))
+                            .folio_tooltip("tags-bar", full)
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.edit_file_tags(vec![file.clone()], window, cx);
+                            })),
+                    );
+                }
+                Some(chips.into_any_element())
+            }
         }
-        Some(chips.into_any_element())
     }
 
     pub(in crate::workspace) fn render_tag_editor(
@@ -1131,5 +1172,120 @@ impl Workspace {
                         on_select(app, color, cx);
                     }))
             }))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTagLayout {
+    Hidden,
+    Dot,
+    Icon,
+    Chips { limit: usize, max_chip_width: u16 },
+}
+
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|ch| {
+            if !ch.is_ascii() {
+                font_size
+            } else if matches!(
+                ch,
+                'i' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | ' ' | '-' | '1' | 't' | 'f' | 'r' | 'j'
+            ) {
+                font_size * 0.42
+            } else {
+                font_size * 0.60
+            }
+        })
+        .sum()
+}
+
+fn chips_required_width(tag_names: &[&str], limit: usize, max_chip_width: f32, font_size: f32) -> f32 {
+    let chip_font = (font_size - 2.0).max(10.0);
+    let shown = tag_names.len().min(limit);
+    let mut total = 4.0; // gap between filename and tag container
+    for (idx, name) in tag_names.iter().take(shown).enumerate() {
+        if idx > 0 {
+            total += 4.0;
+        }
+        let chip_w = (estimate_text_width(name, chip_font) + 12.0).min(max_chip_width);
+        total += chip_w;
+    }
+    if tag_names.len() > limit {
+        total += 4.0 + 28.0; // gap + "+N" badge
+    }
+    total
+}
+
+/// Prioritize displaying the full filename over tag chips when horizontal space is tight.
+fn file_tag_layout(
+    sidebar_width: f32,
+    depth: usize,
+    name: &str,
+    font_size: f32,
+    tag_names: &[&str],
+) -> FileTagLayout {
+    if tag_names.is_empty() {
+        return FileTagLayout::Hidden;
+    }
+    let row_budget = (sidebar_width - depth as f32 * 15.0 - 82.0).max(0.0);
+    let name_width = estimate_text_width(name, font_size) + 6.0;
+    let remaining = row_budget - name_width;
+
+    if tag_names.len() >= 2 && remaining >= chips_required_width(tag_names, 2, 64.0, font_size) {
+        return FileTagLayout::Chips {
+            limit: 2,
+            max_chip_width: 64,
+        };
+    }
+    if remaining >= chips_required_width(tag_names, 1, 56.0, font_size) {
+        return FileTagLayout::Chips {
+            limit: 1,
+            max_chip_width: 56,
+        };
+    }
+    if remaining >= 24.0 {
+        return FileTagLayout::Icon;
+    }
+    if row_budget >= 84.0 {
+        FileTagLayout::Dot
+    } else {
+        FileTagLayout::Hidden
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn prioritizes_filename_over_tag_chips_when_narrow() {
+        // Default 240px sidebar, depth 1, Chinese filename (~90px):
+        // must not force "Feat +2" chips that would truncate the filename to 1-2 chars.
+        let layout = file_tag_layout(240.0, 1, "宽表格渲染.md", 14.0, &["Feat", "UI", "P1"]);
+        assert!(
+            matches!(layout, FileTagLayout::Icon | FileTagLayout::Dot),
+            "expected compact indicator when chips would crowd filename, got {layout:?}"
+        );
+
+        // Same sidebar width, short filename: plenty of room for tag chips.
+        let short_layout = file_tag_layout(240.0, 1, "a.md", 14.0, &["Feat", "Fix"]);
+        assert!(
+            matches!(short_layout, FileTagLayout::Chips { limit: 2, .. }),
+            "expected 2 chips for short filename, got {short_layout:?}"
+        );
+
+        // Wide sidebar: long filename and tags both fit.
+        let wide_layout = file_tag_layout(420.0, 1, "卡片样式验收.md", 14.0, &["Pass", "UI"]);
+        assert!(
+            matches!(wide_layout, FileTagLayout::Chips { limit: 2, .. }),
+            "expected 2 chips in wide sidebar, got {wide_layout:?}"
+        );
+
+        // Extremely narrow sidebar: hide tags completely so filename gets all space.
+        assert_eq!(
+            file_tag_layout(160.0, 2, "卡片样式验收.md", 14.0, &["Pass"]),
+            FileTagLayout::Hidden
+        );
     }
 }

@@ -36,7 +36,8 @@ pub fn recognize(image: BgraView<'_>) -> Result<String, String> {
     recognize_cpu(image)
 }
 
-fn recognize_cpu(image: BgraView<'_>) -> Result<String, String> {
+/// Run OCR directly with the bundled CPU PP-OCRv6 Small engine (never loads HunyuanOCR).
+pub fn recognize_cpu(image: BgraView<'_>) -> Result<String, String> {
     static ENGINE: Mutex<Option<cpu::Engine>> = Mutex::new(None);
     let mut engine = ENGINE.lock().unwrap();
     if engine.is_none() {

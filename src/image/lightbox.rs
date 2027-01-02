@@ -80,6 +80,7 @@ pub struct ImageLightbox {
     pan: Point<Pixels>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_state: Option<(Point<Pixels>, Point<Pixels>)>,
+    ocr: Option<Entity<crate::ocr::OcrPopover>>,
     focus_handle: FocusHandle,
     previous_focus: Option<WeakFocusHandle>,
 }
@@ -171,9 +172,28 @@ impl ImageLightbox {
                 size: window.viewport_size(),
             })),
             drag_state: None,
+            ocr: None,
             focus_handle,
             previous_focus,
         }
+    }
+
+    fn start_ocr(
+        &mut self,
+        anchor: Point<Pixels>,
+        task: Task<Result<String, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let popover = cx.new(|cx| crate::ocr::OcrPopover::new_plain(anchor, task, cx));
+        cx.subscribe(&popover, |this, _, event: &crate::ocr::OcrEvent, cx| {
+            if matches!(event, crate::ocr::OcrEvent::Dismiss) {
+                this.ocr = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.ocr = Some(popover);
+        cx.notify();
     }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut App) {
@@ -402,6 +422,13 @@ impl ImageLightbox {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        if self.ocr.as_ref().is_some_and(|ocr| ocr.read(cx).is_hovered()) {
+            return;
+        }
+        if self.ocr.take().is_some() {
+            cx.notify();
+            return;
+        }
         self.focus_handle.focus(window, cx);
         let scale = self.effective_scale();
         let hit_card = self
@@ -456,7 +483,11 @@ impl ImageLightbox {
         match event.keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
-                cx.emit(LightboxClose);
+                if self.ocr.take().is_some() {
+                    cx.notify();
+                } else {
+                    cx.emit(LightboxClose);
+                }
             }
             "=" | "+" => {
                 cx.stop_propagation();
@@ -835,13 +866,22 @@ impl Render for ImageLightbox {
             stage = stage.child(hud);
         }
 
+        stage = stage.children(self.ocr.clone());
+
         let source = match &self.content {
             LightboxContent::Raster { image, .. } => CopyImage::Raster(image.clone()),
             LightboxContent::Svg { tree, .. } => CopyImage::Svg(tree.clone()),
             _ => return stage.into_any_element(),
         };
+        let weak = cx.entity().downgrade();
         stage
-            .folio_context_menu(move |menu, _, _| menu.item(source.clone().menu_item()))
+            .folio_context_menu(move |menu, _, _| {
+                let weak = weak.clone();
+                menu.item(source.clone().menu_item())
+                    .item(source.clone().ocr_menu_item(move |anchor, task, _, cx| {
+                        let _ = weak.update(cx, |view, cx| view.start_ocr(anchor, task, cx));
+                    }))
+            })
             .into_any_element()
     }
 }

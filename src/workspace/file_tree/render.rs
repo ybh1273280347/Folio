@@ -281,9 +281,12 @@ impl Workspace {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .child(name.clone())
-                                .child(crate::ui::measure_text_truncation(name, name_truncated)),
+                                .child(crate::ui::measure_text_truncation(
+                                    name.clone(),
+                                    name_truncated,
+                                )),
                         )
-                        .children(self.render_file_tags(&key, depth, cx))
+                        .children(self.render_file_tags(&key, &name, depth, cx))
                         .when(is_listed, |row| row.child(
                             crate::ui::control(close_id, IconName::Close)
                                 .size(px(22.))
@@ -816,7 +819,7 @@ impl Workspace {
                                 )),
                         )
                     })
-                    .children(self.render_file_tags(path, depth, cx))
+                    .children(self.render_file_tags(path, &name, depth, cx))
                     .when(
                         files::is_relevant(Path::new(&file.path)),
                         |row| {
