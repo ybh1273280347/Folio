@@ -423,13 +423,13 @@ pub fn modal_presence_shell<E: IntoElement + 'static>(
         .when(!open, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
 }
 
-/// Shared modal dialog surface carrying Folio's standard dialog corner radius
-/// (`RADIUS.dialog`), surface fill, crisp border, shadow, and input occlusion.
+/// Shared utility dialog surface carrying a crisp 12 px corner radius
+/// (`RADIUS.card`), surface fill, border, shadow, and input occlusion.
 pub fn dialog_surface(id: impl Into<ElementId>) -> Stateful<Div> {
     let palette = crate::theme::palette();
     div()
         .id(id)
-        .rounded(RADIUS.dialog)
+        .rounded(RADIUS.card)
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.elevated_surface())

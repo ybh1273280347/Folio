@@ -176,7 +176,7 @@ impl Drawer {
                     .child(div().mt(px(3.)).flex().flex_col().gap(px(4.)).child(card_line(100.)).child(card_line(76.))),
             );
 
-        let inner_dialog_radius = RADIUS.dialog - px(1.);
+        let inner_dialog_radius = RADIUS.card - px(1.);
         let sidebar = div()
             .w(px(284.))
             .flex_shrink_0()

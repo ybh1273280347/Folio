@@ -287,12 +287,12 @@ impl Workspace {
             })
             .when(editing, |panel| {
                 panel
-                    .p(SPACING.inset_surface)
+                    .p(SPACING.group)
                     .gap(SPACING.stack)
                     .border_1()
                     .border_color(palette.card_border())
                     .bg(palette.elevated_surface())
-                    .rounded(RADIUS.dialog)
+                    .rounded(RADIUS.card)
                     .shadow(palette.modal_shadow())
             })
             .child(
