@@ -288,14 +288,16 @@ impl Preferences {
             }));
 
         let theme_picker_body = div()
-            .px(SPACING.inset_surface)
-            .py(SPACING.inset_surface)
-            .rounded_t(RADIUS.card)
+            .pt(SPACING.inline)
+            .pb(SPACING.inset_surface)
             .flex()
             .flex_col()
             .gap(SPACING.stack)
             .when(self.is_highlighted("theme-presets"), |el| {
-                el.bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
+                el.mx(-SPACING.inset)
+                    .px(SPACING.inset)
+                    .rounded(RADIUS.control)
+                    .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
             .child(
                 div()

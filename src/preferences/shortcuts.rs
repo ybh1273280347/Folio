@@ -121,8 +121,10 @@ impl Preferences {
                         .collect();
 
                     div()
-                        .px(SPACING.inset_surface)
+                        .mx(-SPACING.inset)
+                        .px(SPACING.inset)
                         .py(SPACING.stack)
+                        .rounded(RADIUS.control)
                         .flex()
                         .items_center()
                         .justify_between()

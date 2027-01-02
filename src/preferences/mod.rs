@@ -1841,7 +1841,7 @@ impl Render for Preferences {
                     ),
             )
             .child(
-                // Right main content column (corner-matched to the outer dialog radius)
+                // Right main content column (crisp paper surface contrasting with the tinted sidebar)
                 div()
                     .flex_1()
                     .h_full()
@@ -1849,6 +1849,7 @@ impl Render for Preferences {
                     .min_h_0()
                     .rounded_tr(RADIUS.dialog)
                     .rounded_br(RADIUS.dialog)
+                    .bg(rgb(palette.surface))
                     .flex()
                     .flex_col()
                     .child(top_bar)

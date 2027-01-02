@@ -21,7 +21,6 @@ use gpui_kit::{
 #[derive(Clone, Copy)]
 pub(super) struct TypeScale {
     pub base: Pixels,
-    pub section: Pixels,
     pub control: Pixels,
     pub sub: Pixels,
     pub group: Pixels,
@@ -32,7 +31,6 @@ impl TypeScale {
         let ui = f32::from(interface_font_size).clamp(12., 20.);
         Self {
             base: px(ui),
-            section: px(ui + 2.0),
             control: px((ui - 1.0).max(11.5)),
             sub: px((ui - 2.0).max(11.0)),
             group: px((ui - 2.5).max(10.5)),
@@ -47,7 +45,8 @@ pub(super) enum BadgeTone {
     Accent,
 }
 
-/// Top-level section wrapper: header (title + optional action + optional description) over a grouped card.
+/// Top-level section wrapper: quiet flush-left header (title + optional action + optional description)
+/// over a borderless hairline-separated group of rows.
 pub(super) fn settings_section(
     title: impl Into<SharedString>,
     description: Option<&'static str>,
@@ -61,10 +60,9 @@ pub(super) fn settings_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(SPACING.stack)
+        .gap(SPACING.inline_tight)
         .child(
             div()
-                .px(SPACING.inline_tight)
                 .flex()
                 .flex_col()
                 .gap(SPACING.inline_tight)
@@ -74,12 +72,12 @@ pub(super) fn settings_section(
                         .items_center()
                         .justify_between()
                         .gap(SPACING.stack)
-                        .min_h(px(26.))
+                        .min_h(px(22.))
                         .child(
                             div()
-                                .text_size(scale.section)
-                                .font_semibold()
-                                .text_color(rgb(palette.text))
+                                .text_size(scale.control)
+                                .font_medium()
+                                .text_color(rgb(palette.muted))
                                 .child(title),
                         )
                         .children(header_action),
@@ -97,35 +95,25 @@ pub(super) fn settings_section(
         .child(card)
 }
 
-/// Rounded surface card containing stacked rows separated by subtle hairline dividers.
-/// First and last rows receive matching inner radii so row highlights never bleed past the card border.
+/// Borderless vertical group of settings rows separated by subtle 1 px hairlines.
+/// Borders stay reserved for interactive inputs and controls inside rows.
 pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElement {
-    let divider_color = palette.divider();
-    let total = rows.len();
-    let mut card = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(RADIUS.card)
-        .overflow_hidden()
-        .border_1()
-        .border_color(palette.card_border())
-        .bg(palette.settings_card_bg());
+    let divider_color = palette.subtle_divider();
+    let mut group = div().w_full().flex().flex_col();
 
     for (idx, row) in rows.into_iter().enumerate() {
         let is_first = idx == 0;
-        let is_last = idx + 1 == total;
-        card = card.child(
+        group = group.child(
             div()
                 .w_full()
+                .flex()
+                .flex_col()
                 .when(!is_first, |el| el.border_t_1().border_color(divider_color))
-                .when(is_first, |el| el.rounded_t(RADIUS.card))
-                .when(is_last, |el| el.rounded_b(RADIUS.card))
                 .child(row),
         );
     }
 
-    card.into_any_element()
+    group.into_any_element()
 }
 
 /// Standard settings row: left label + optional reset icon + optional description, right control,
@@ -179,14 +167,16 @@ impl RowSpec {
     pub(super) fn render(self, palette: Palette, scale: TypeScale) -> AnyElement {
         let has_body = self.body.is_some();
         div()
-            .w_full()
             .flex()
             .flex_col()
             .gap(SPACING.stack)
-            .px(SPACING.inset_surface)
             .py(SPACING.inset_surface)
+            .when(!self.highlighted, |el| el.w_full())
             .when(self.highlighted, |el| {
-                el.rounded(RADIUS.card)
+                // Bleed highlight surface outward by its padding so row text stays flush with neighbors.
+                el.mx(-SPACING.inset)
+                    .px(SPACING.inset)
+                    .rounded(RADIUS.control)
                     .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
             .child(
@@ -252,7 +242,7 @@ pub(super) fn toggle_switch(
     crate::ui::ToggleSwitch::new(id, checked, crate::ui::toggle_switch_colors(palette))
 }
 
-/// Compact segmented control for 2-3 exclusive options (replaces RadioGroup).
+/// Compact borderless segmented control for 2-3 exclusive options (replaces RadioGroup).
 pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
     id_prefix: &'static str,
     options: &[(T, &'static str)],
@@ -262,21 +252,25 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
     cx: &mut Context<V>,
     on_select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
-    let track_bg = if palette.is_dark() {
+    let dark = palette.is_dark();
+    let track_bg = if dark {
         rgb(palette.background)
     } else {
-        palette.paper_header()
+        rgb(palette.hover)
+    };
+    let active_bg = if dark {
+        rgb(palette.selection)
+    } else {
+        rgb(palette.surface)
     };
     div()
-        .h(px(34.))
+        .h(px(32.))
         .flex()
         .items_center()
-        .gap(SPACING.inline_tight)
-        .p(SPACING.inline_tight)
+        .gap(px(2.))
+        .p(px(3.))
         .rounded(RADIUS.control)
         .bg(track_bg)
-        .border_1()
-        .border_color(palette.subtle_border())
         .children(options.iter().enumerate().map(|(idx, &(value, label))| {
             let active = value == selected;
             div()
@@ -284,21 +278,19 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
                 .h_full()
                 .px(SPACING.inset)
                 .rounded(RADIUS.chip)
-                .border_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(scale.control)
                 .cursor_pointer()
                 .when(active, |btn| {
-                    btn.bg(rgb(palette.selection))
-                        .border_color(palette.card_border())
+                    btn.bg(active_bg)
+                        .when(!dark, |b| b.shadow_xs())
                         .text_color(rgb(palette.text))
                         .font_medium()
                 })
                 .when(!active, |btn| {
-                    btn.border_color(transparent_black())
-                        .text_color(rgb(palette.muted))
+                    btn.text_color(rgb(palette.muted))
                         .hover(|s| s.text_color(rgb(palette.text)))
                 })
                 .child(label)
@@ -503,14 +495,14 @@ pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale
         .child(value.into())
 }
 
-/// Semantic pill badge derived entirely from the active palette.
+/// Semantic pill badge derived entirely from the active palette (borderless soft fill).
 pub(super) fn status_badge(
     label: impl Into<SharedString>,
     tone: BadgeTone,
     palette: Palette,
     scale: TypeScale,
 ) -> Div {
-    let (bg, border, fg) = match tone {
+    let (bg, _border, fg) = match tone {
         BadgeTone::Success => palette.success_badge(),
         BadgeTone::Warning => palette.warning_badge(),
         BadgeTone::Accent => palette.accent_badge(),
@@ -521,8 +513,6 @@ pub(super) fn status_badge(
         .py(SPACING.inline_tight)
         .rounded_full()
         .bg(bg)
-        .border_1()
-        .border_color(border)
         .text_size(scale.sub)
         .font_medium()
         .text_color(fg)

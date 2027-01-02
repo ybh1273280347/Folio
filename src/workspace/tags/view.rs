@@ -287,12 +287,12 @@ impl Workspace {
             })
             .when(editing, |panel| {
                 panel
-                    .p(SPACING.group)
+                    .p(SPACING.inset_surface)
                     .gap(SPACING.stack)
                     .border_1()
                     .border_color(palette.card_border())
                     .bg(palette.elevated_surface())
-                    .rounded(RADIUS.card)
+                    .rounded(RADIUS.dialog)
                     .shadow(palette.modal_shadow())
             })
             .child(
@@ -495,8 +495,6 @@ impl Workspace {
             .p(SPACING.inset_compact)
             .rounded(RADIUS.control)
             .bg(gpui_kit::rgb(palette.background))
-            .border_1()
-            .border_color(palette.card_border())
             .flex()
             .flex_wrap()
             .items_center()
