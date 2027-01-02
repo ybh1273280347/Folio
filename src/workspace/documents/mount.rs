@@ -1324,6 +1324,16 @@ impl Workspace {
                 CanvasEvent::RequestNotePicker { world_pos } => {
                     app.open_canvas_note_picker(&file, *world_pos, window, cx);
                 }
+                CanvasEvent::RequestNewCard { world_pos } => {
+                    app.create_and_insert_card_in_canvas(&file, *world_pos, window, cx);
+                }
+                CanvasEvent::SaveCardNote {
+                    rel_path,
+                    body,
+                    color,
+                } => {
+                    app.save_card_note_from_embed(rel_path, body, *color, window, cx);
+                }
                 CanvasEvent::RequestDocumentLinkPicker { element_id } => {
                     app.open_canvas_document_link_picker(&file, *element_id, window, cx);
                 }
@@ -1580,6 +1590,16 @@ impl Workspace {
                 }
                 MarkdownEvent::RunCodeBlock(code) => {
                     app.run_code_in_terminal(code.as_ref(), window, cx);
+                }
+                MarkdownEvent::SaveCardNote {
+                    rel_path,
+                    body,
+                    color,
+                } => {
+                    app.save_card_note_from_embed(rel_path, body, *color, window, cx);
+                }
+                MarkdownEvent::CreateCardEmbed { initial_text } => {
+                    app.create_and_embed_card_in_markdown(&pane, initial_text, window, cx);
                 }
             }
             cx.notify();

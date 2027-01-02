@@ -1206,6 +1206,38 @@ impl Workspace {
             }
         }
 
+        let create_card_canvas = canvas_path.clone();
+        let create_card_btn = attach_to.is_none().then(|| {
+            div()
+                .id("canvas-note-picker-create-card")
+                .mt(SPACING.inline_tight)
+                .px(SPACING.inset)
+                .py(SPACING.stack_tight)
+                .rounded(RADIUS.control)
+                .flex()
+                .items_center()
+                .gap(SPACING.inline)
+                .cursor_pointer()
+                .text_color(rgb(palette.accent))
+                .hover(|s| s.bg(rgb(palette.hover)))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.documents.canvas_note_picker_open = false;
+                    app.create_and_insert_card_in_canvas(
+                        &create_card_canvas,
+                        world_pos,
+                        window,
+                        cx,
+                    );
+                }))
+                .child(crate::ui::icon(IconName::Plus).size(px(13.5)))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(crate::i18n::canvas::PICKER_NEW_CARD.get()),
+                )
+        });
+
         let card = div()
             .id("canvas-note-picker-card")
             .w(px(440.))
@@ -1259,7 +1291,10 @@ impl Workspace {
                             .inset_0()
                             .child(crate::ui::scrollbar_vertical(&list_scroll)),
                     ),
-            );
+            )
+            .when_some(create_card_btn, |el, btn| {
+                el.child(div().border_t_1().border_color(palette.divider()).child(btn))
+            });
 
         Some(
             crate::ui::modal_presence_shell("canvas-note-picker-backdrop", card, open, sample)

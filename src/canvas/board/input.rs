@@ -295,6 +295,9 @@ impl CanvasPane {
         if self.note_card_editor.is_some() {
             self.commit_note_card_edit(true, window, cx);
         }
+        if self.sticky_card_editor.is_some() {
+            self.commit_sticky_card_edit(true, window, cx);
+        }
 
         // Right-drag, middle-drag, Space + Left-drag, or Hand tool pans the viewport.
         if button == MouseButton::Right
@@ -933,7 +936,10 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.note_card_editor.is_some() || self.link_dialog.is_some() {
+        if self.note_card_editor.is_some()
+            || self.sticky_card_editor.is_some()
+            || self.link_dialog.is_some()
+        {
             return;
         }
         if self.editing.is_some() {

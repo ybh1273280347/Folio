@@ -268,7 +268,7 @@ impl Workspace {
                 color,
                 topics,
             } => {
-                if let Err(error) = self.create_card_note(body, *color, topics, cx) {
+                if let Err(error) = self.create_card_note(body, *color, topics, cx).map(|_| ()) {
                     self.report(error, cx);
                 }
             }
@@ -344,7 +344,7 @@ impl Workspace {
         color: CardColor,
         topics: &[String],
         cx: &mut Context<Self>,
-    ) -> io::Result<()> {
+    ) -> io::Result<String> {
         let project = self
             .projects
             .directory()
@@ -359,19 +359,72 @@ impl Workspace {
         let created_iso = current_iso_timestamp();
         let content = build_new_card_source(body, color, topics, &created_iso);
         let created = files::create_card_in(&root, Some(dir_rel), stem, &content)?;
-        let full = files::project_path(&root, &created.path)?;
+        let created_rel = created.path.clone();
+        let full = files::project_path(&root, &created_rel)?;
 
         self.tree.insert_folder(dir_rel);
-        self.tree.insert_file(created.clone());
+        self.tree.insert_file(created);
         self.documents.record_local_tree_path(&full);
         self.documents.record_local_write(&full);
-        self.sync_markdown_links_from_text(&created.path, &content, cx);
-        self.mark_database_file_dirty(&created.path, cx);
+        self.sync_markdown_links_from_text(&created_rel, &content, cx);
+        self.mark_database_file_dirty(&created_rel, cx);
         self.mark_graph_dirty(cx);
         self.schedule_rag_sync();
         self.refresh_cards_data(cx);
         cx.notify();
-        Ok(())
+        Ok(created_rel)
+    }
+
+    pub(in crate::workspace) fn save_card_note_from_embed(
+        &mut self,
+        rel_path: &str,
+        body: &str,
+        color: CardColor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.update_card_note(rel_path, Some(body), Some(color), None, window, cx)
+        {
+            self.report(error, cx);
+        }
+    }
+
+    pub(in crate::workspace) fn create_and_embed_card_in_markdown(
+        &mut self,
+        pane: &Entity<crate::markdown::MarkdownPane>,
+        initial_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.create_card_note(initial_text, CardColor::Wheat, &[], cx) {
+            Ok(rel_path) => {
+                pane.update(cx, |pane, cx| {
+                    pane.insert_and_edit_card_embed(&rel_path, window, cx);
+                });
+            }
+            Err(error) => self.report(error, cx),
+        }
+    }
+
+    pub(in crate::workspace) fn create_and_insert_card_in_canvas(
+        &mut self,
+        canvas_path: &str,
+        world_pos: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.create_card_note("", CardColor::Wheat, &[], cx) {
+            Ok(rel_path) => {
+                if let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() {
+                    pane.update(cx, |pane, cx| {
+                        if let Err(error) = pane.add_and_edit_card_node(rel_path, world_pos, window, cx) {
+                            cx.emit(crate::canvas::CanvasEvent::Notice(error));
+                        }
+                    });
+                }
+            }
+            Err(error) => self.report(error, cx),
+        }
     }
 
     fn update_card_note(

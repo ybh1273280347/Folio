@@ -157,6 +157,16 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::StickyNote,
     },
     SlashCommand {
+        id: "new-card",
+        title: "新建卡片笔记",
+        hint: "NEW",
+        keywords: &[
+            "newcard", "new", "card", "sticky", "xjkp", "xinjiankapian",
+            "新建卡片", "新建便签", "写卡片", "记灵感",
+        ],
+        icon: IconName::StickyNote,
+    },
+    SlashCommand {
         id: "bookmark",
         title: "网页书签",
         hint: "URL",
@@ -222,6 +232,7 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "link" => crate::i18n::markdown::SLASH_LINK.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
         "card" => crate::i18n::markdown::SLASH_CARD.get().to_owned(),
+        "new-card" => crate::i18n::markdown::SLASH_NEW_CARD.get().to_owned(),
         "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
         "tweet" => crate::i18n::markdown::SLASH_TWEET.get().to_owned(),
         "emoji" => crate::i18n::markdown::SLASH_EMOJI.get().to_owned(),
@@ -233,7 +244,7 @@ const MAX_SLASH_RECENT: usize = 4;
 static SLASH_RECENT: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
 
 fn is_media_slash_command(id: &str) -> bool {
-    matches!(id, "image" | "card" | "bookmark" | "tweet")
+    matches!(id, "image" | "card" | "new-card" | "bookmark" | "tweet")
 }
 
 fn slash_recent_path() -> Option<PathBuf> {
@@ -355,6 +366,7 @@ pub(super) enum QuickInsertMenu {
         token_len: usize,
         query: String,
         embed: bool,
+        cards_only: bool,
         items: Vec<WikiLinkCandidate>,
     },
 }
@@ -417,6 +429,7 @@ impl MarkdownPane {
         &self,
         query: &str,
         embed: bool,
+        cards_only: bool,
         cx: &App,
     ) -> Vec<WikiLinkCandidate> {
         let current_rel = self.current_rel_path().unwrap_or_default();
@@ -542,6 +555,9 @@ impl MarkdownPane {
             .filter_map(|rel| {
                 let is_image = crate::files::is_embeddable_image(rel);
                 let is_card = crate::files::is_card_markdown_path(rel);
+                if embed && cards_only && !is_card {
+                    return None;
+                }
                 if embed && !is_image && !is_card {
                     return None;
                 }
@@ -651,27 +667,33 @@ impl MarkdownPane {
 
     pub(super) fn quick_insert_menu(&self, prefix: &str, cx: &App) -> Option<QuickInsertMenu> {
         if let Some(trigger) = crate::markdown::links::extract_wikilink_trigger(prefix) {
+            let cards_only = trigger.embed && self.card_embed_only;
             // Rendering and keyboard navigation reuse the same ranking for a query.
             // Expiration lets an open menu pick up changes to other files.
             let mut cache = self.wiki_menu_cache.borrow_mut();
-            if cache.as_ref().is_none_or(|(cached_embed, cached_query, time, _)| {
-                *cached_embed != trigger.embed
-                    || *cached_query != trigger.query
-                    || time.elapsed() >= std::time::Duration::from_secs(2)
-            }) {
+            if cache.as_ref().is_none_or(
+                |(cached_embed, cached_cards_only, cached_query, time, _)| {
+                    *cached_embed != trigger.embed
+                        || *cached_cards_only != cards_only
+                        || *cached_query != trigger.query
+                        || time.elapsed() >= std::time::Duration::from_secs(2)
+                },
+            ) {
                 *cache = Some((
                     trigger.embed,
+                    cards_only,
                     trigger.query.clone(),
                     std::time::Instant::now(),
-                    self.wikilink_candidates(&trigger.query, trigger.embed, cx),
+                    self.wikilink_candidates(&trigger.query, trigger.embed, cards_only, cx),
                 ));
             }
-            let items = &cache.as_ref().unwrap().3;
-            if !items.is_empty() {
+            let items = &cache.as_ref().unwrap().4;
+            if !items.is_empty() || cards_only {
                 return Some(QuickInsertMenu::WikiLink {
                     token_len: trigger.token_len,
                     query: trigger.query,
                     embed: trigger.embed,
+                    cards_only,
                     items: items.clone(),
                 });
             }
@@ -720,6 +742,7 @@ impl MarkdownPane {
         if self.source {
             return;
         }
+        self.card_embed_only = false;
         let current_rel = self.current_rel_path().unwrap_or_default();
         let is_same_file = {
             #[cfg(windows)]
@@ -797,6 +820,8 @@ impl MarkdownPane {
         let replacement = if cmd_id == "emoji" {
             Some(":")
         } else if cmd_id == "card" {
+            self.card_embed_only = true;
+            self.wiki_menu_cache.get_mut().take();
             Some("![[")
         } else {
             emoji::ITEMS.iter().find(|item| item.id == cmd_id).map(|item| item.hint)
@@ -889,6 +914,13 @@ impl MarkdownPane {
                 return;
             }
             "image" => self.insert_image(window, cx),
+            "new-card" => {
+                self.card_embed_only = false;
+                cx.emit(MarkdownEvent::CreateCardEmbed {
+                    initial_text: String::new(),
+                });
+                return;
+            }
             "bookmark" => {
                 self.open_bookmark_popover(window, cx);
                 return;
@@ -927,6 +959,15 @@ impl MarkdownPane {
         let divider_bg = palette.divider();
 
         let is_wikilink = matches!(menu, QuickInsertMenu::WikiLink { .. });
+        let create_card_footer: Option<(usize, String)> = match &menu {
+            QuickInsertMenu::WikiLink {
+                token_len,
+                query,
+                embed: true,
+                ..
+            } => Some((*token_len, query.clone())),
+            _ => None,
+        };
         let menu_w = if is_wikilink { px(336.) } else { px(288.) };
         let rel_x = (caret.origin.x - pane_origin.x)
             .max(SPACING.inset_surface)
@@ -1088,11 +1129,12 @@ impl MarkdownPane {
                 token_len,
                 query,
                 embed,
+                cards_only,
                 items,
             } => {
                 let range = self.visual_editor.read(cx).capture_suffix(token_len).ok()?;
                 let header = if embed {
-                    Some(crate::i18n::markdown::wikilink_embed_header_query(&query))
+                    Some(crate::i18n::markdown::wikilink_embed_header_query(&query, cards_only))
                 } else {
                     (!query.is_empty())
                         .then(|| crate::i18n::markdown::wikilink_header_query(&query))
@@ -1247,13 +1289,15 @@ impl MarkdownPane {
         };
 
         let header_h = if header_label.is_none() { 12. } else { 42. };
-        let menu_h = px((item_count.min(8) as f32) * 38. + header_h);
+        let footer_h = if create_card_footer.is_some() { 42. } else { 0. };
+        let menu_h = px((item_count.min(8) as f32) * 38. + header_h + footer_h);
         let rel_y = if below_y + menu_h > pane_size.height && caret.origin.y - pane_origin.y > menu_h
         {
             caret.origin.y - pane_origin.y - menu_h - SPACING.stack_tight
         } else {
             below_y
         };
+        let accent_fg = gpui_kit::rgb(palette.accent);
 
         let slash_card = crate::ui::popover_card("md-slash-menu")
             .w(menu_w)
@@ -1279,32 +1323,88 @@ impl MarkdownPane {
                         .child(label),
                 )
             })
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        div()
-                            .id("slash-menu-items")
-                            .max_h(px(320.))
-                            .pr(SPACING.stack_tight)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.slash_scroll)
-                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
-                                cx.stop_propagation();
-                            }))
-                            .flex()
-                            .flex_col()
-                            .gap(SPACING.inline_tight)
-                            .children(rows),
+            .when(!rows.is_empty(), |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            div()
+                                .id("slash-menu-items")
+                                .max_h(px(320.))
+                                .pr(SPACING.stack_tight)
+                                .overflow_y_scroll()
+                                .track_scroll(&self.slash_scroll)
+                                .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                                    cx.stop_propagation();
+                                }))
+                                .flex()
+                                .flex_col()
+                                .gap(SPACING.inline_tight)
+                                .children(rows),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(crate::ui::scrollbar_vertical_popover(&self.slash_scroll)),
+                        ),
+                )
+            })
+            .when_some(create_card_footer, |el, (token_len, query)| {
+                let label = if query.trim().is_empty() {
+                    crate::i18n::markdown::WIKILINK_NEW_CARD_ACTION
+                        .get()
+                        .to_owned()
+                } else {
+                    format!(
+                        "{}: \"{}\"",
+                        crate::i18n::markdown::WIKILINK_NEW_CARD_ACTION.get(),
+                        query.trim()
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(crate::ui::scrollbar_vertical_popover(&self.slash_scroll)),
-                    ),
-            );
+                };
+                el.child(
+                    div()
+                        .pt(SPACING.inline_tight)
+                        .when(item_count > 0, |d| d.border_t_1().border_color(divider_bg))
+                        .child(
+                            div()
+                                .id("wikilink-create-card-action")
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .px(SPACING.inset)
+                                .h(px(34.))
+                                .rounded(RADIUS.control)
+                                .cursor_pointer()
+                                .text_color(accent_fg)
+                                .hover(move |h| h.bg(hover_bg))
+                                .active(move |a| a.bg(pressed_bg))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.card_embed_only = false;
+                                    pane.visual_editor.update(cx, |editor, cx| {
+                                        if let Ok(mut range) = editor.capture_suffix(token_len) {
+                                            let _ = editor.replace_captured(&mut range, "", cx);
+                                        }
+                                    });
+                                    cx.emit(MarkdownEvent::CreateCardEmbed {
+                                        initial_text: query.trim().to_owned(),
+                                    });
+                                }))
+                                .child(crate::ui::icon(IconName::Plus).w(px(14.)).h(px(14.)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(label),
+                                ),
+                        ),
+                )
+            });
 
         Some(
             deferred(

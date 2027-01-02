@@ -97,6 +97,14 @@ pub enum MarkdownEvent {
         markdown: SharedString,
     },
     RunCodeBlock(SharedString),
+    SaveCardNote {
+        rel_path: String,
+        body: String,
+        color: crate::cards::CardColor,
+    },
+    CreateCardEmbed {
+        initial_text: String,
+    },
 }
 
 enum PendingVisualJump {
@@ -261,9 +269,11 @@ pub struct MarkdownPane {
     project_root: Option<PathBuf>,
     project_files: ProjectFiles,
     card_resolver: Arc<std::sync::RwLock<Option<crate::cards::CardContentResolver>>>,
+    card_embed_only: bool,
+    editing_card_embed: Option<CardEmbedEditSession>,
     tag_color_lookup: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>>,
     property_schemas: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>>,
-    wiki_menu_cache: RefCell<Option<(bool, String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
+    wiki_menu_cache: RefCell<Option<(bool, bool, String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
     wiki_heading_cache: RefCell<Option<(PathBuf, std::time::SystemTime, u64, Vec<OutlineHeading>)>>,
     title_input: Entity<InputState>,
     headings: Vec<OutlineHeading>,
@@ -406,6 +416,14 @@ struct BookmarkCreateSession {
 struct TweetCreateSession {
     anchor_bounds: Bounds<Pixels>,
     error: Option<SharedString>,
+}
+
+struct CardEmbedEditSession {
+    block_id: BlockId,
+    rel_path: String,
+    color: crate::cards::CardColor,
+    editor: Entity<BlockEditorState>,
+    _sub: Subscription,
 }
 
 impl EventEmitter<MarkdownEvent> for MarkdownPane {}
@@ -832,36 +850,95 @@ impl MarkdownPane {
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(url_str.as_str())
                         .to_owned();
-                    let (card_doc, use_handwritten, markdown_font) = card_pane
-                        .upgrade()
-                        .map(|pane| {
-                            let p = pane.read(cx);
-                            let current_rel = p.current_rel_path().unwrap_or_default();
-                            let card = crate::markdown::links::resolve_local_markdown_target(
-                                &current_rel,
-                                &url_str,
-                            )
-                            .and_then(|rel| p.resolve_card_doc(&rel, cx));
-                            (
-                                card,
-                                p.settings.card_use_handwritten_font,
-                                p.settings.markdown_font.clone(),
-                            )
-                        })
-                        .unwrap_or_else(|| (None, true, String::new()));
+                    let (editing_session, card_doc, resolved_rel, use_handwritten, markdown_font) =
+                        card_pane
+                            .upgrade()
+                            .map(|pane| {
+                                let p = pane.read(cx);
+                                let editing = interactive
+                                    .then(|| {
+                                        p.editing_card_embed
+                                            .as_ref()
+                                            .filter(|s| s.block_id == block_id)
+                                            .map(|s| (s.editor.clone(), s.color))
+                                    })
+                                    .flatten();
+                                let current_rel = p.current_rel_path().unwrap_or_default();
+                                let resolved = crate::markdown::links::resolve_local_markdown_target(
+                                    &current_rel,
+                                    &url_str,
+                                );
+                                let card = resolved
+                                    .as_deref()
+                                    .and_then(|rel| p.resolve_card_doc(rel, cx));
+                                (
+                                    editing,
+                                    card,
+                                    resolved,
+                                    p.settings.card_use_handwritten_font,
+                                    p.settings.markdown_font.clone(),
+                                )
+                            })
+                            .unwrap_or_else(|| (None, None, None, true, String::new()));
+                    let palette = crate::theme::palette();
+                    if let Some((edit_editor, edit_color)) = editing_session {
+                        let color_pane = card_pane.clone();
+                        let save_pane = card_pane.clone();
+                        let cancel_pane = card_pane.clone();
+                        return crate::cards::sticky::render_sticky_inline_editor(
+                            ("md-card-embed-edit", block_id.as_u64() as usize),
+                            &edit_editor,
+                            edit_color,
+                            palette,
+                            use_handwritten,
+                            &markdown_font,
+                            crate::cards::sticky::StickySurfaceMode::MarkdownEmbed,
+                            move |next_color, _window, cx| {
+                                let _ = color_pane.update(cx, |pane, cx| {
+                                    pane.set_card_embed_edit_color(next_color, cx);
+                                });
+                            },
+                            move |window, cx| {
+                                let _ = save_pane.update(cx, |pane, cx| {
+                                    pane.commit_card_embed_edit(true, window, cx);
+                                });
+                            },
+                            move |window, cx| {
+                                let _ = cancel_pane.update(cx, |pane, cx| {
+                                    pane.commit_card_embed_edit(false, window, cx);
+                                });
+                            },
+                            cx,
+                        );
+                    }
                     let extensions = crate::cards::sticky::card_math_extensions(&card_math, cx);
                     let open_pane = card_pane.clone();
                     let open_url = url_str.clone();
                     let link_pane = card_pane.clone();
+                    let on_start_edit: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>> =
+                        match (interactive, resolved_rel, card_doc.clone()) {
+                            (true, Some(rel), Some(doc)) => {
+                                let edit_pane = card_pane.clone();
+                                Some(Box::new(move |window: &mut Window, cx: &mut App| {
+                                    let rel = rel.clone();
+                                    let doc = doc.clone();
+                                    let _ = edit_pane.update(cx, |pane, cx| {
+                                        pane.begin_card_embed_edit(block_id, rel, doc, window, cx);
+                                    });
+                                }))
+                            }
+                            _ => None,
+                        };
                     crate::cards::sticky::render_markdown_embed_card(
                         ("md-card-embed", block_id.as_u64() as usize),
                         card_doc.as_ref(),
                         &fallback,
-                        crate::theme::palette(),
+                        palette,
                         use_handwritten,
                         &markdown_font,
                         extensions,
                         interactive,
+                        on_start_edit,
                         move |_, cx| {
                             let _ = open_pane.update(cx, |_, cx| {
                                 cx.emit(MarkdownEvent::OpenLink(open_url.clone()));
@@ -914,6 +991,9 @@ impl MarkdownPane {
                 let count = menu.len();
                 match key {
                     "up" => {
+                        if count == 0 {
+                            return false;
+                        }
                         pane.update(cx, |pane, cx| {
                             pane.slash_index = (pane.slash_index + count - 1) % count;
                             pane.scroll_slash_item_into_view(pane.slash_index);
@@ -922,6 +1002,9 @@ impl MarkdownPane {
                         true
                     }
                     "down" => {
+                        if count == 0 {
+                            return false;
+                        }
                         pane.update(cx, |pane, cx| {
                             pane.slash_index = (pane.slash_index + 1) % count;
                             pane.scroll_slash_item_into_view(pane.slash_index);
@@ -930,13 +1013,13 @@ impl MarkdownPane {
                         true
                     }
                     "enter" | "tab" | "shift-enter" => {
-                        let chosen = slash_index.min(count - 1);
                         let weak_for_defer = weak_pane.clone();
                         match menu {
                             QuickInsertMenu::Slash { token_len, items, .. } => {
-                                if key == "shift-enter" {
+                                if key == "shift-enter" || items.is_empty() {
                                     return false;
                                 }
+                                let chosen = slash_index.min(items.len() - 1);
                                 let cmd_id = items[chosen].id;
                                 window.defer(cx, move |window, cx| {
                                     if let Some(pane) = weak_for_defer.upgrade() {
@@ -948,10 +1031,33 @@ impl MarkdownPane {
                             }
                             QuickInsertMenu::WikiLink {
                                 token_len,
+                                query,
                                 embed,
+                                cards_only,
                                 items,
-                                ..
                             } => {
+                                if items.is_empty() {
+                                    if !cards_only || key == "shift-enter" {
+                                        return false;
+                                    }
+                                    window.defer(cx, move |_, cx| {
+                                        if let Some(pane) = weak_for_defer.upgrade() {
+                                            pane.update(cx, |pane, cx| {
+                                                pane.card_embed_only = false;
+                                                pane.visual_editor.update(cx, |editor, cx| {
+                                                    if let Ok(mut range) = editor.capture_suffix(token_len) {
+                                                        let _ = editor.replace_captured(&mut range, "", cx);
+                                                    }
+                                                });
+                                                cx.emit(MarkdownEvent::CreateCardEmbed {
+                                                    initial_text: query.trim().to_owned(),
+                                                });
+                                            });
+                                        }
+                                    });
+                                    return true;
+                                }
+                                let chosen = slash_index.min(items.len() - 1);
                                 let Ok(range) = editor.capture_suffix(token_len) else {
                                     return false;
                                 };
@@ -1147,6 +1253,16 @@ impl MarkdownPane {
                         && editor.read(cx).caret_prefix() != Some(dismissed.as_str())
                     {
                         pane.dismissed_slash_prefix = None;
+                    }
+                    if pane.card_embed_only {
+                        let still_embed = editor
+                            .read(cx)
+                            .caret_prefix()
+                            .and_then(crate::markdown::links::extract_wikilink_trigger)
+                            .is_some_and(|t| t.embed);
+                        if !still_embed {
+                            pane.card_embed_only = false;
+                        }
                     }
                     cx.emit(MarkdownEvent::ChangeSnapshot(snapshot));
                     cx.notify();
@@ -1451,6 +1567,8 @@ impl MarkdownPane {
             project_root: None,
             project_files: Box::new(|_| &[]),
             card_resolver,
+            card_embed_only: false,
+            editing_card_embed: None,
             tag_color_lookup,
             property_schemas,
             wiki_menu_cache: RefCell::new(None),
@@ -1813,6 +1931,162 @@ impl MarkdownPane {
             editor.clear_projection_cache();
             cx.notify();
         });
+        cx.notify();
+    }
+
+    pub(super) fn begin_card_embed_edit(
+        &mut self,
+        block_id: BlockId,
+        rel_path: String,
+        doc: crate::cards::CardDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading || self.source {
+            return;
+        }
+        let palette = crate::theme::palette();
+        let style = crate::cards::sticky::StickyCardStyle::resolve(
+            doc.color,
+            palette,
+            self.settings.card_use_handwritten_font,
+            &self.settings.markdown_font,
+            crate::cards::sticky::StickySurfaceMode::MarkdownEmbed,
+        );
+        let editor = crate::cards::sticky::new_tweet_card_editor(
+            &self.math,
+            &style,
+            palette,
+            window,
+            cx,
+        );
+        editor.update(cx, |ed, cx| {
+            let _ = ed.set_source(&doc.body, cx);
+        });
+        let sub = cx.subscribe_in(&editor, window, |pane, _, ev: &BlockEditorEvent, window, cx| {
+            match ev {
+                BlockEditorEvent::SubmitRequested => pane.commit_card_embed_edit(true, window, cx),
+                BlockEditorEvent::Changed { .. } => cx.notify(),
+                _ => {}
+            }
+        });
+        self.editing_card_embed = Some(CardEmbedEditSession {
+            block_id,
+            rel_path,
+            color: doc.color,
+            editor: editor.clone(),
+            _sub: sub,
+        });
+        self.visual_editor.update(cx, |ed, cx| {
+            ed.clear_projection_cache();
+            cx.notify();
+        });
+        window.defer(cx, move |window, cx| {
+            editor.update(cx, |ed, cx| ed.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn set_card_embed_edit_color(
+        &mut self,
+        color: crate::cards::CardColor,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.editing_card_embed.as_mut() else {
+            return;
+        };
+        session.color = color;
+        let palette = crate::theme::palette();
+        let style = crate::cards::sticky::StickyCardStyle::resolve(
+            color,
+            palette,
+            self.settings.card_use_handwritten_font,
+            &self.settings.markdown_font,
+            crate::cards::sticky::StickySurfaceMode::MarkdownEmbed,
+        );
+        crate::cards::sticky::sync_tweet_card_editor_style(&session.editor, &style, palette, cx);
+        self.visual_editor.update(cx, |ed, cx| {
+            ed.clear_projection_cache();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn commit_card_embed_edit(
+        &mut self,
+        save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.editing_card_embed.take() else {
+            return;
+        };
+        if save {
+            let body = session.editor.read(cx).model().source();
+            cx.emit(MarkdownEvent::SaveCardNote {
+                rel_path: session.rel_path,
+                body,
+                color: session.color,
+            });
+        }
+        self.visual_editor.update(cx, |ed, cx| {
+            ed.clear_projection_cache();
+            ed.focus(window, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Insert a freshly created `.card.md` embed at the caret and immediately enter in-place editing.
+    pub fn insert_and_edit_card_embed(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source || self.reading {
+            return;
+        }
+        self.card_embed_only = false;
+        let current_rel = self.current_rel_path().unwrap_or_default();
+        let url = crate::markdown::links::format_relative_link_url(&current_rel, rel_path, None);
+        let card_doc = self.resolve_card_doc(rel_path, cx);
+        let alt = card_doc
+            .as_ref()
+            .map(|d| crate::cards::card_preview_title(&d.body, crate::i18n::cards::EMBED_BADGE.get()))
+            .unwrap_or_else(|| crate::i18n::cards::EMBED_BADGE.get().to_owned());
+        let markdown = format!("![{alt}]({url})");
+
+        let mut inserted_block: Option<BlockId> = None;
+        self.visual_editor.update(cx, |editor, cx| {
+            let before_ids: std::collections::HashSet<BlockId> = editor
+                .model()
+                .document()
+                .leaves()
+                .map(|b| b.id())
+                .collect();
+            editor.replace_selected_markdown(&markdown, cx);
+            inserted_block = editor
+                .model()
+                .document()
+                .leaves()
+                .find(|b| !before_ids.contains(&b.id()) && b.kind() == BlockKind::Image)
+                .or_else(|| {
+                    editor
+                        .model()
+                        .document()
+                        .leaves()
+                        .filter(|b| b.kind() == BlockKind::Image)
+                        .last()
+                })
+                .map(|b| b.id());
+        });
+
+        if let (Some(block_id), Some(doc)) = (inserted_block, card_doc) {
+            self.begin_card_embed_edit(block_id, rel_path.to_owned(), doc, window, cx);
+        } else {
+            self.visual_editor.update(cx, |ed, cx| ed.focus(window, cx));
+        }
         cx.notify();
     }
 

@@ -161,6 +161,8 @@ pub const DOC_OPEN_HINT: BiText = BiText::new("点击打开文档", "Click to op
 // Context menu & zoom
 pub const CTX_LINK: BiText = BiText::new("挂载 / 编辑链接 (Ctrl+K)", "Attach / Edit Link (Ctrl+K)");
 pub const CTX_NOTE: BiText = BiText::new("在此处引用笔记…", "Reference Note Here…");
+pub const CTX_NEW_CARD: BiText = BiText::new("在此处新建卡片笔记", "New Card Note Here");
+pub const PICKER_NEW_CARD: BiText = BiText::new("新建卡片并放入画布", "New card note here");
 pub const CTX_LINK_CARD: BiText = BiText::new("在此处插入外部链接…", "Insert Link Card Here…");
 pub const CTX_IMAGE: BiText = BiText::new("插入本地图片…", "Insert Image…");
 pub const CTX_FIT: BiText = BiText::new("适应全部内容 (Ctrl+0)", "Zoom to Fit (Ctrl+0)");

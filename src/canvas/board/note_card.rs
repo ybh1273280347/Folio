@@ -48,6 +48,51 @@ impl CanvasPane {
         let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.0, 1.0);
 
         if crate::files::is_card_markdown_path(anchor.target_path()) {
+            if let Some(session) = self
+                .sticky_card_editor
+                .as_ref()
+                .filter(|s| s.element_id == id)
+            {
+                let edit_w = sw.max(280.0);
+                let edit_min_h = sh.max(150.0);
+                let color_pane = cx.weak_entity();
+                let save_pane = cx.weak_entity();
+                let cancel_pane = cx.weak_entity();
+                let editor_card = crate::cards::sticky::render_sticky_inline_editor(
+                    SharedString::from(format!("folio-sticky-note-edit-{id}")),
+                    &session.editor,
+                    session.color,
+                    palette,
+                    self.card_use_handwritten,
+                    &self.markdown_font,
+                    crate::cards::sticky::StickySurfaceMode::CanvasNode,
+                    move |next_color, _window, cx| {
+                        let _ = color_pane.update(cx, |pane, cx| {
+                            pane.set_sticky_card_edit_color(next_color, cx);
+                        });
+                    },
+                    move |window, cx| {
+                        let _ = save_pane.update(cx, |pane, cx| {
+                            pane.commit_sticky_card_edit(true, window, cx);
+                        });
+                    },
+                    move |window, cx| {
+                        let _ = cancel_pane.update(cx, |pane, cx| {
+                            pane.commit_sticky_card_edit(false, window, cx);
+                        });
+                    },
+                    cx,
+                );
+                return div()
+                    .absolute()
+                    .left(local_tl.x)
+                    .top(local_tl.y)
+                    .w(px(edit_w))
+                    .min_h(px(edit_min_h))
+                    .occlude()
+                    .child(editor_card)
+                    .into_any_element();
+            }
             let card_doc = self.resolve_card_doc(anchor.target_path(), cx);
             let card_color = card_doc
                 .as_ref()

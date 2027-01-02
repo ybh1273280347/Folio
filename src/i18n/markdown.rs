@@ -27,6 +27,7 @@ pub const SLASH_COLUMNS_3: BiText = BiText::new("三栏布局", "3 Columns");
 pub const SLASH_LINK: BiText = BiText::new("链接", "Link");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
 pub const SLASH_CARD: BiText = BiText::new("嵌入卡片笔记", "Embed Card Note");
+pub const SLASH_NEW_CARD: BiText = BiText::new("新建卡片笔记", "New Card Note");
 pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
 pub const SLASH_TWEET: BiText = BiText::new("X 推文", "X Post");
 pub const SLASH_EMOJI: BiText = BiText::new("表情符号", "Emoji");
@@ -107,16 +108,30 @@ pub fn slash_header_query(query: &str) -> String {
 pub fn wikilink_header_query(query: &str) -> String {
     format!("[[{query}")
 }
-pub fn wikilink_embed_header_query(query: &str) -> String {
+pub fn wikilink_embed_header_query(query: &str, cards_only: bool) -> String {
     if query.is_empty() {
+        if cards_only {
+            match locale() {
+                Locale::ZhCn => "嵌入卡片笔记".to_owned(),
+                Locale::En => "Embed card note".to_owned(),
+            }
+        } else {
+            match locale() {
+                Locale::ZhCn => "嵌入卡片或图片".to_owned(),
+                Locale::En => "Embed card or image".to_owned(),
+            }
+        }
+    } else if cards_only {
         match locale() {
-            Locale::ZhCn => "嵌入图片".to_owned(),
-            Locale::En => "Embed image".to_owned(),
+            Locale::ZhCn => format!("嵌入卡片 · {query}"),
+            Locale::En => format!("Embed card · {query}"),
         }
     } else {
         format!("![[{query}")
     }
 }
+pub const WIKILINK_NEW_CARD_ACTION: BiText =
+    BiText::new("新建卡片笔记并嵌入", "Create & embed new card");
 pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This doc");
 pub const WIKILINK_EMBED_IMAGE_TOOLTIP: BiText = BiText::new("嵌入图片 (Shift+Enter)", "Embed image (Shift+Enter)");
 pub const WIKILINK_INSERT_LINK_TOOLTIP: BiText = BiText::new("插入链接 (Shift+Enter)", "Insert link (Shift+Enter)");

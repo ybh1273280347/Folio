@@ -3,7 +3,10 @@
 //! Keeps paper color tokens, border restraint, typography, and Markdown/LaTeX body rendering
 //! in one place so a card maintains a consistent visual identity everywhere it appears.
 
-use super::model::{CardColor, CardDocument, CardPaperPalette, format_card_time};
+use super::model::{
+    CARD_CHAR_LIMIT, CardColor, CardDocument, CardPaperPalette, format_card_time,
+    measure_card_length,
+};
 use crate::i18n::cards as copy;
 use crate::math::{MathDisplaySize, MathRenderer};
 use crate::theme::Palette;
@@ -14,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use markdown_editor::{BlockEditorState, BlockEditorStyle, InputRule, SubmitPolicy};
+use markdown_editor::{BlockEditor, BlockEditorState, BlockEditorStyle, InputRule, SubmitPolicy};
 
 /// Rendering context hint for subtle spacing adjustments while keeping one visual identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +288,7 @@ pub fn sync_tweet_card_editor_style(
 ///
 /// Matches the unified sticky paper visual identity: low-saturation tinted surface,
 /// subtle `随想 · date` header, restrained top-right `↗` jump button (omitted in PDF export),
-/// Markdown + LaTeX body, and understated `#topic` footer.
+/// Markdown + LaTeX body, and understated `#topic` footer. Double-clicking enters in-place editing.
 #[allow(clippy::too_many_arguments)]
 pub fn render_markdown_embed_card(
     id: impl Into<ElementId>,
@@ -296,6 +299,7 @@ pub fn render_markdown_embed_card(
     markdown_font: &str,
     extensions: MarkdownExtensions,
     interactive: bool,
+    on_start_edit: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
     on_open_source: impl Fn(&mut Window, &mut App) + 'static,
     on_link: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
     cx: &App,
@@ -389,6 +393,16 @@ pub fn render_markdown_embed_card(
         .flex()
         .flex_col()
         .gap(px(8.))
+        .when(interactive, |el| {
+            el.when_some(on_start_edit, |el, start_edit| {
+                el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.click_count >= 2 {
+                        cx.stop_propagation();
+                        start_edit(window, cx);
+                    }
+                })
+            })
+        })
         .child(
             div()
                 .w_full()
@@ -426,6 +440,168 @@ pub fn render_markdown_embed_card(
                     })),
             )
         })
+        .into_any_element()
+}
+
+/// Render an in-place tweet-grade WYSIWYG sticky note editor shared by Markdown embeds
+/// and Canvas sticky nodes. Stops pointer/scroll propagation so outer editors or canvases
+/// never steal clicks, selections, or wheel gestures while editing the card.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sticky_inline_editor(
+    id: impl Into<ElementId>,
+    editor: &Entity<BlockEditorState>,
+    color: CardColor,
+    palette: Palette,
+    use_handwritten: bool,
+    markdown_font: &str,
+    mode: StickySurfaceMode,
+    on_color: impl Fn(CardColor, &mut Window, &mut App) + Clone + 'static,
+    on_save: impl Fn(&mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> AnyElement {
+    let elem_id: ElementId = id.into();
+    let style = StickyCardStyle::resolve(color, palette, use_handwritten, markdown_font, mode);
+    let draft_text = editor.read(cx).model().source();
+    let metrics = measure_card_length(&draft_text);
+    let over_limit = metrics.exceeds_limit();
+    let counter_fg: Hsla = if over_limit {
+        gpui_kit::rgb(0xc8553d).into()
+    } else {
+        style.muted()
+    };
+    let hover_chip: Hsla = if style.is_dark {
+        gpui_kit::rgba(0xffffff16).into()
+    } else {
+        gpui_kit::rgba(0x0000000c).into()
+    };
+    let accent: Hsla = gpui_kit::rgb(palette.accent).into();
+    let cancel_on_esc = on_cancel.clone();
+
+    let color_dots = CardColor::ALL.into_iter().map(|c| {
+        let on_color = on_color.clone();
+        let dot_id: ElementId = format!("{elem_id:?}-color-{}", c.as_key()).into();
+        paper_color_dot(dot_id, c, c == color, style.is_dark, palette.accent)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_color(c, window, cx);
+            })
+    });
+
+    div()
+        .id(elem_id.clone())
+        .w_full()
+        .rounded(RADIUS.card)
+        .bg(style.bg())
+        .border_1()
+        .border_color(accent)
+        .shadow(style.shadow(true))
+        .px(px(14.))
+        .py(px(11.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                cx.stop_propagation();
+                cancel_on_esc(window, cx);
+            }
+        })
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(style.muted())
+                        .child(crate::ui::icon(IconName::StickyNote).size(px(12.)))
+                        .child(copy::EMBED_BADGE.get()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .children(color_dots),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_h(px(72.))
+                .font_family(style.font_family.clone())
+                .text_size(px(style.body_size))
+                .line_height(relative(1.6))
+                .text_color(style.text())
+                .child(BlockEditor::new(editor)),
+        )
+        .child(
+            div()
+                .w_full()
+                .pt(px(2.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(counter_fg)
+                        .child(format!("{}/{CARD_CHAR_LIMIT}", metrics.effective_chars)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .id(ElementId::from(format!("{elem_id:?}-cancel")))
+                                .px(px(9.))
+                                .py(px(3.))
+                                .rounded(RADIUS.control)
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(style.muted())
+                                .hover(move |s| s.bg(hover_chip))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_cancel(window, cx);
+                                })
+                                .child(copy::ACTION_CANCEL.get()),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::from(format!("{elem_id:?}-save")))
+                                .px(px(10.))
+                                .py(px(3.))
+                                .rounded(RADIUS.control)
+                                .cursor_pointer()
+                                .bg(accent)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui_kit::rgb(0xffffff))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_save(window, cx);
+                                })
+                                .child(copy::ACTION_SAVE.get()),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 
