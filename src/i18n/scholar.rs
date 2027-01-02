@@ -33,6 +33,31 @@ pub const CITE_VARIANT_OFFICIAL: BiText = BiText::new("正式发表 BibTeX", "Pu
 pub const CITE_VARIANT_ARXIV: BiText = BiText::new("arXiv BibTeX", "arXiv BibTeX");
 pub const BTN_COPY_BIBTEX: BiText = BiText::new("复制 BibTeX", "Copy BibTeX");
 pub const BTN_COPIED: BiText = BiText::new("已复制", "Copied");
+pub const BTN_COPY_CITE_CMD: BiText = BiText::new("复制 \\cite", "Copy \\cite");
+pub const TIP_CHOOSE_BIB_FILE: BiText = BiText::new("选择目标 .bib 文件", "Choose target .bib file");
+
+pub fn btn_write_to_bib(name: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("写入 {name}"),
+        Locale::En => format!("Add to {name}"),
+    }
+}
+
+pub fn bib_written_status(path: &str, key: &str, created: bool) -> String {
+    match locale() {
+        Locale::ZhCn if created => format!("已新建并写入 {path}（{key}）"),
+        Locale::ZhCn => format!("已写入 {path}（{key}）"),
+        Locale::En if created => format!("Created {path} and added {key}"),
+        Locale::En => format!("Added to {path} ({key})"),
+    }
+}
+
+pub fn bib_exists_status(path: &str, key: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已存在于 {path}（{key}）"),
+        Locale::En => format!("Already in {path} ({key})"),
+    }
+}
 pub const BTN_IMPORT_PDF: BiText = BiText::new("导入 PDF", "Import PDF");
 pub const BTN_IMPORT_PDF_TO: BiText = BiText::new("另存 PDF 到…", "Save PDF to…");
 pub const BTN_OPEN_PDF: BiText = BiText::new("打开 PDF", "Open PDF");

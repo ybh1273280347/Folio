@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub mod bib;
 pub mod build;
 pub mod completion;
 pub mod diagnostics;

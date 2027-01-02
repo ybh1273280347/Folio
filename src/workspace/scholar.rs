@@ -112,6 +112,7 @@ impl Workspace {
         })
         .detach();
         self.scholar.pane = Some(pane.clone());
+        self.sync_scholar_project_bibs(cx);
         pane
     }
 
@@ -122,6 +123,7 @@ impl Workspace {
         self.database.dismiss();
         let pane = self.ensure_scholar_pane(window, cx);
         self.scholar.open = true;
+        self.sync_scholar_project_bibs(cx);
         self.refresh_scholar_imported_map(cx);
         pane.update(cx, |pane, cx| pane.focus_search(window, cx));
         cx.notify();
@@ -165,7 +167,24 @@ impl Workspace {
     /// Scan current project custom properties / folder names so Scholar cards reflect
     /// papers already imported into the active space. Defers work while Scholar is closed
     /// and runs SQLite + regex work off the GPUI UI thread when open.
+    pub(super) fn sync_scholar_project_bibs(&self, cx: &mut Context<Self>) {
+        let Some(pane) = &self.scholar.pane else {
+            return;
+        };
+        let has_project = self.projects.directory().is_some();
+        let bibs = if has_project {
+            self.project_bib_files()
+        } else {
+            Vec::new()
+        };
+        let preferred = self.latex.last_bib_target.clone();
+        pane.update(cx, |pane, cx| {
+            pane.set_project_bib_context(has_project, bibs, preferred, cx);
+        });
+    }
+
     pub(super) fn refresh_scholar_imported_map(&mut self, cx: &mut Context<Self>) {
+        self.sync_scholar_project_bibs(cx);
         self.scholar.imported_gen = self.scholar.imported_gen.wrapping_add(1);
         let seq = self.scholar.imported_gen;
         let Some(pane) = &self.scholar.pane else { return };
@@ -174,6 +193,7 @@ impl Workspace {
             return;
         }
 
+        let project_root = self.projects.directory().map(|project| project.root_path());
         let db_path = self.metadata_db_path().filter(|p| p.exists());
         // Deduplicate `.tex` parent folders before sending to background so we only run
         // arXiv-ID matching once per folder instead of once per `.tex` file.
@@ -193,39 +213,11 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut pdfs: HashMap<String, String> = HashMap::new();
-                    let mut latex: HashMap<String, String> = HashMap::new();
-
-                    if let Some(db_path) = db_path {
-                        let rows = db_store::load_custom_properties_by_keys(
-                            &db_path,
-                            &["scholar_paper_key", "arxiv_id"],
-                        )?;
-                        for (rel_path, props) in rows {
-                            if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
-                                if files::is_pdf(Path::new(&rel_path)) {
-                                    pdfs.insert(key.clone(), rel_path.clone());
-                                } else if files::is_tex(Path::new(&rel_path)) {
-                                    latex.insert(key.clone(), rel_path.clone());
-                                }
-                            }
-                            if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id")
-                                && files::is_pdf(Path::new(&rel_path))
-                            {
-                                pdfs.entry(arxiv.clone()).or_insert_with(|| rel_path.clone());
-                            }
-                        }
-                    }
-
-                    for (parent_name, tex_path) in tex_dir_samples {
-                        if let Some(id_part) = parent_name.split('-').next()
-                            && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
-                        {
-                            latex.entry(arxiv).or_insert(tex_path);
-                        }
-                    }
-
-                    Ok::<_, String>((pdfs, latex))
+                    collect_scholar_imported_maps(
+                        project_root.as_deref(),
+                        db_path.as_deref(),
+                        &tex_dir_samples,
+                    )
                 })
                 .await;
 
@@ -281,6 +273,37 @@ impl Workspace {
                     self.open_reading_pane(&file, window, cx);
                 } else if let Err(error) = self.open_file(&file, window, cx) {
                     self.report(error, cx);
+                }
+            }
+            ScholarPaneEvent::WriteBibtexToProject {
+                paper,
+                bibtex,
+                target_bib,
+            } => {
+                match self.write_bibtex_to_project(
+                    target_bib.clone(),
+                    bibtex,
+                    paper.doi.as_deref(),
+                    paper.arxiv_id.as_deref(),
+                    &paper.title,
+                    window,
+                    cx,
+                ) {
+                    Ok(outcome) => {
+                        if let Some(pane) = &self.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.notify_bib_write_result(
+                                    paper.paper_key.clone(),
+                                    outcome.key.clone(),
+                                    outcome.path.clone(),
+                                    outcome.already_exists,
+                                    outcome.created_file,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                    Err(err) => self.report(err, cx),
                 }
             }
             ScholarPaneEvent::OpenApiSettings => {
@@ -377,7 +400,6 @@ impl Workspace {
                             app.report(s::registration_failed(&rel, &err), cx);
                             return;
                         }
-                        app.refresh_scholar_imported_map(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_pdf_imported(paper_key.clone(), rel.clone(), cx);
@@ -542,7 +564,6 @@ impl Workspace {
                                 return;
                             }
                         };
-                        app.refresh_scholar_imported_map(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_latex_imported(paper_key.clone(), main_rel.clone(), cx);
@@ -599,18 +620,20 @@ impl Workspace {
         let main_rel = main_tex.and_then(|p| self.project_relative_path(p));
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
-        self.refresh_latex_index(cx);
-        if let (Some(rel), Some(main), Some(db)) = (&main_rel, main_tex, self.metadata_db_path())
-            && let Err(err) = db_store::set_non_md_properties(
+        let registration = if let (Some(rel), Some(main), Some(db)) = (&main_rel, main_tex, self.metadata_db_path()) {
+            db_store::set_non_md_properties(
                 &db,
                 rel,
                 main,
                 &[("scholar_paper_key", CellValue::Text(paper_key.to_owned()))],
             )
-        {
-            return Err((rel.clone(), err));
-        }
-        Ok(main_rel)
+            .map_err(|err| (rel.clone(), err))
+        } else {
+            Ok(())
+        };
+        self.refresh_scholar_imported_map(cx);
+        self.refresh_latex_index(cx);
+        registration.map(|()| main_rel)
     }
 
     pub(super) fn register_imported_pdf_in_project(
@@ -669,6 +692,101 @@ impl Workspace {
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
         self.schedule_rag_sync();
+        self.refresh_scholar_imported_map(cx);
+        self.refresh_latex_index(cx);
         registration
+    }
+}
+
+pub(super) fn collect_scholar_imported_maps(
+    project_root: Option<&Path>,
+    db_path: Option<&Path>,
+    tex_dir_samples: &[(String, String)],
+) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    let mut pdfs: HashMap<String, String> = HashMap::new();
+    let mut latex: HashMap<String, String> = HashMap::new();
+
+    if let Some(db_path) = db_path {
+        let rows = db_store::load_custom_properties_by_keys(
+            db_path,
+            project_root,
+            &["scholar_paper_key", "arxiv_id"],
+        )?;
+        for (rel_path, props) in rows {
+            if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
+                if files::is_pdf(Path::new(&rel_path)) {
+                    pdfs.entry(key.clone()).or_insert_with(|| rel_path.clone());
+                } else if files::is_tex(Path::new(&rel_path)) {
+                    latex.entry(key.clone()).or_insert_with(|| rel_path.clone());
+                }
+            }
+            if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id") {
+                if files::is_pdf(Path::new(&rel_path)) {
+                    pdfs.entry(arxiv.clone()).or_insert(rel_path);
+                } else if files::is_tex(Path::new(&rel_path)) {
+                    latex.entry(arxiv.clone()).or_insert(rel_path);
+                }
+            }
+        }
+    }
+
+    for (parent_name, tex_path) in tex_dir_samples {
+        if let Some(id_part) = parent_name.split('-').next()
+            && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
+            && project_root.is_some_and(|root| root.join(tex_path).is_file())
+        {
+            latex.entry(arxiv).or_insert_with(|| tex_path.clone());
+        }
+    }
+
+    Ok((pdfs, latex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_scholar_imported_maps;
+    use crate::database::store as db_store;
+    use folio_properties::CellValue;
+
+    #[test]
+    fn imported_map_drops_trashed_and_missing_pdfs_and_restores_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("papers")).unwrap();
+        let pdf_abs = root.join("papers/vaswani2017.pdf");
+        std::fs::write(&pdf_abs, b"%PDF-1.4\n").unwrap();
+        let db_path = root.join("metadata.sqlite3");
+
+        db_store::set_non_md_properties(
+            &db_path,
+            "papers/vaswani2017.pdf",
+            &pdf_abs,
+            &[
+                ("scholar_paper_key", CellValue::Text("arxiv:1706.03762".into())),
+                ("arxiv_id", CellValue::Text("1706.03762".into())),
+            ],
+        )
+        .unwrap();
+
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert_eq!(pdfs.get("arxiv:1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+        assert_eq!(pdfs.get("1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+
+        // Moving to trash re-keys properties under `:trash/<id>` and removes the file from disk.
+        db_store::trash_properties(&db_path, "papers/vaswani2017.pdf", "t1").unwrap();
+        std::fs::remove_file(&pdf_abs).unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert!(pdfs.is_empty());
+
+        // Restoring from trash brings back both file and property.
+        std::fs::write(&pdf_abs, b"%PDF-1.4\n").unwrap();
+        db_store::restore_trashed_properties(&db_path, "t1", "papers/vaswani2017.pdf").unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert_eq!(pdfs.get("arxiv:1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+
+        // External deletion without trashing properties must also drop the stale entry.
+        std::fs::remove_file(&pdf_abs).unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert!(pdfs.is_empty());
     }
 }

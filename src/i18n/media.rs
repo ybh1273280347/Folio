@@ -380,6 +380,50 @@ pub fn latex_rename_done(replacements: usize, files: usize) -> String {
         Locale::En => format!("Updated {replacements} occurrence(s) across {files} file(s)."),
     }
 }
+pub const LATEX_MENU_ADD_BIB_BY_ID: BiText =
+    BiText::new("通过 DOI / arXiv 追加文献…", "Add Reference by DOI / arXiv…");
+pub const LATEX_MENU_OPEN_CITED_PDF: BiText =
+    BiText::new("分栏打开引用论文 PDF", "Open Cited Paper PDF in Split");
+pub const LATEX_BIB_ADD_TITLE: BiText = BiText::new("追加参考文献", "Add Reference");
+pub const LATEX_BIB_ADD_PLACEHOLDER: BiText = BiText::new(
+    "输入 arXiv ID、DOI 或论文链接，回车检索…",
+    "Paste arXiv ID, DOI, or paper URL, press Enter…",
+);
+pub const LATEX_BIB_ADD_FETCH: BiText = BiText::new("检索", "Fetch");
+pub const LATEX_BIB_ADD_FETCHING: BiText = BiText::new("检索中…", "Fetching…");
+pub const LATEX_BIB_ADD_CONFIRM: BiText = BiText::new("写入", "Add");
+pub const LATEX_BIB_ADD_TARGET: BiText = BiText::new("目标文件", "Target");
+pub const LATEX_BIB_ADD_INSERT_CITE: BiText =
+    BiText::new("同时在光标处插入 \\cite", "Also insert \\cite at cursor");
+pub const LATEX_BIB_ADD_EMPTY: BiText =
+    BiText::new("请输入 arXiv ID、DOI 或论文链接。", "Enter an arXiv ID, DOI, or paper URL.");
+pub const LATEX_BIB_ADD_NOT_FOUND: BiText =
+    BiText::new("未找到匹配论文，请检查编号或尝试完整标题。", "No matching paper found. Check the ID or try the full title.");
+pub const LATEX_BIB_ADD_NEED_PROJECT: BiText =
+    BiText::new("请先打开一个项目空间再写入 .bib 文件。", "Open a project space to write into a .bib file.");
+pub const LATEX_BIB_CONFLICT: BiText =
+    BiText::new("目标 .bib 文件存在未解决的外部冲突，请先保存或处理冲突。", "Target .bib file has an unresolved conflict.");
+
+pub fn latex_hover_citations(formatted_count: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("被引用 {formatted_count} 次"),
+        Locale::En => format!("{formatted_count} citations"),
+    }
+}
+pub fn latex_hover_published_venue(venue: &str, year: Option<i32>) -> String {
+    match (locale(), year) {
+        (Locale::ZhCn, Some(y)) => format!("学术库记录已发表于 {venue} ({y})"),
+        (Locale::ZhCn, None) => format!("学术库记录已发表于 {venue}"),
+        (Locale::En, Some(y)) => format!("Published record: {venue} ({y})"),
+        (Locale::En, None) => format!("Published record: {venue}"),
+    }
+}
+pub fn latex_hover_local_pdf(rel_path: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已导入 PDF：`{rel_path}`"),
+        Locale::En => format!("Imported PDF: `{rel_path}`"),
+    }
+}
 
 pub const MD_PDF_CANCELLED: BiText = BiText::new("PDF 导出已取消。", "PDF export cancelled.");
 pub const MD_PDF_FONT_EMBED: BiText = BiText::new("无法将当前字体嵌入 PDF", "Unable to embed current font into PDF");

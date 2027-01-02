@@ -1101,9 +1101,34 @@ impl Workspace {
                         let history_app = app.clone();
                         let card_convert_app = app.clone();
                         let card_convert_path = rename.clone();
+                        let bib_add_app = app.clone();
+                        let bib_add_path = rename.clone();
+                        let is_bib_file = Path::new(&rename)
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("bib"));
                         let is_card_file = files::is_card_markdown_path(&rename);
                         let is_plain_md_file = files::is_markdown(&rename) && !is_card_file;
                         let menu = menu.min_w(px(216.))
+                            .when(is_bib_file, |menu| {
+                                let bib_app = bib_add_app.clone();
+                                let bib_target = bib_add_path.clone();
+                                menu.item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::media::LATEX_MENU_ADD_BIB_BY_ID.get(),
+                                    )
+                                    .icon(IconName::Library)
+                                    .on_click(move |_, window, cx| {
+                                        bib_app.update(cx, |app, cx| {
+                                            app.open_latex_bib_add_dialog(
+                                                Some(bib_target.clone()),
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                                )
+                            })
                             .when(matches!(history_file.kind, files::FileKind::Markdown | files::FileKind::Text), |menu| {
                                 menu.item(FolioMenuItem::new("历史版本").icon(IconName::Clock)
                                     .on_click(move |_, window, cx| history_app.update(cx, |app, cx| {

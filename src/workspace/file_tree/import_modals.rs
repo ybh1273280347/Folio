@@ -8,7 +8,6 @@ use std::{
     },
 };
 
-use folio_properties::CellValue;
 use folio_scholar::{
     LatexDownloadOutcome, LatexSourceStatus, NativeHttpTransport, Paper, QueryIntent, SearchMode,
     SearchQuery, classify_query, download_latex_source, download_pdf, suggest_latex_dirname,
@@ -23,11 +22,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    database::store as db_store,
     files::{self, FileKind, ProjectFile},
     i18n::{common as i18n_common, scholar as i18n_scholar, workspace as i18n_ws},
     ui::{FolioTooltipExt, RADIUS, SPACING, TextField},
-    workspace::Workspace,
+    workspace::{Workspace, scholar::collect_scholar_imported_maps},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +462,7 @@ impl Workspace {
         self.tree.import_modal.error = None;
         self.tree.import_modal.scholar_non_exact_hint = false;
         let db_path = self.metadata_db_path().filter(|p| p.exists());
+        let project_root = self.projects.directory().map(|project| project.root_path());
         let query_text = raw.clone();
         cx.notify();
 
@@ -505,8 +504,13 @@ impl Workspace {
                             i18n_ws::IMPORT_SCHOLAR_NOT_FOUND.get().to_owned()
                         }));
                     };
-                    let (existing_pdf, existing_latex) =
-                        find_existing_paper_in_db(db_path.as_deref(), &paper);
+                    let (pdfs, latex) = collect_scholar_imported_maps(
+                        project_root.as_deref(), db_path.as_deref(), &[],
+                    )?;
+                    let existing_pdf = pdfs.get(&paper.paper_key)
+                        .or_else(|| paper.arxiv_id.as_ref().and_then(|id| pdfs.get(id))).cloned();
+                    let existing_latex = latex.get(&paper.paper_key)
+                        .or_else(|| paper.arxiv_id.as_ref().and_then(|id| latex.get(id))).cloned();
                     Ok(Some((Arc::new(paper), existing_pdf, existing_latex)))
                 })
                 .await;
@@ -669,7 +673,6 @@ impl Workspace {
                                     cx.notify();
                                     return;
                                 }
-                                app.refresh_scholar_imported_map(cx);
                                 app.tree.focused_file = Some(rel.clone());
                                 app.tree.focused_folder = None;
                                 app.tree.selected_files.clear();
@@ -796,7 +799,6 @@ impl Workspace {
                                         return;
                                     }
                                 };
-                                app.refresh_scholar_imported_map(cx);
                                 if same_gen {
                                     app.tree.import_modal.open = false;
                                 }
@@ -1432,38 +1434,4 @@ fn render_format_card(
                 .child(subtitle),
         )
         .into_any_element()
-}
-
-fn find_existing_paper_in_db(
-    db_path: Option<&Path>,
-    paper: &Paper,
-) -> (Option<String>, Option<String>) {
-    let Some(db_path) = db_path else {
-        return (None, None);
-    };
-    let Ok(rows) =
-        db_store::load_custom_properties_by_keys(db_path, &["scholar_paper_key", "arxiv_id"])
-    else {
-        return (None, None);
-    };
-    let mut existing_pdf = None;
-    let mut existing_latex = None;
-    for (rel_path, props) in rows {
-        let key_match = matches!(
-            props.get("scholar_paper_key"),
-            Some(CellValue::Text(k)) if k == &paper.paper_key
-        );
-        let arxiv_match = paper.arxiv_id.as_deref().is_some_and(|aid| {
-            matches!(props.get("arxiv_id"), Some(CellValue::Text(a)) if a == aid)
-        });
-        if !key_match && !arxiv_match {
-            continue;
-        }
-        if files::is_pdf(Path::new(&rel_path)) {
-            existing_pdf.get_or_insert(rel_path);
-        } else if files::is_tex(Path::new(&rel_path)) {
-            existing_latex.get_or_insert(rel_path);
-        }
-    }
-    (existing_pdf, existing_latex)
 }

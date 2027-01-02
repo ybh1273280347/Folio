@@ -448,7 +448,7 @@ impl ScholarPane {
                 )
                 .label(s::BTN_CITE.get())
                 .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.open_cite_modal(&paper_for_cite, window, cx);
+                    pane.open_cite_modal(Arc::clone(&paper_for_cite), window, cx);
                 })),
         );
 

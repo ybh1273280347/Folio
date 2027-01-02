@@ -2497,7 +2497,7 @@ impl Workspace {
                 zoom_hud_id.and_then(|hud_id| self.editor_zoom_hud.render(hud_id)),
                 |area, hud| area.child(hud),
             )
-            .folio_context_menu(move |menu, _, cx| {
+            .folio_context_menu(move |menu, window, cx| {
                 let ask_editor = menu_editor.clone();
                 let ask_path = ask_path.clone();
                 let ask_source = ask_source.clone();
@@ -2507,6 +2507,59 @@ impl Workspace {
                     && workspace
                         .read_with(cx, |app, _| app.build.synctex().is_some())
                         .unwrap_or(false);
+                if is_tex_source
+                    && let Ok(Some(cited_pdf_rel)) = workspace.read_with(cx, |app, cx| {
+                        app.cited_pdf_at_editor_position(
+                            &menu_editor,
+                            Some(window.mouse_position()),
+                            cx,
+                        )
+                    })
+                {
+                    let pdf_workspace = workspace.clone();
+                    extra_top_items.push(
+                        FolioMenuItem::new(crate::i18n::media::LATEX_MENU_OPEN_CITED_PDF.get())
+                            .icon(IconName::BookOpenText)
+                            .on_click(move |_, window, cx| {
+                                let _ = pdf_workspace.update(cx, |app, cx| {
+                                    app.open_cited_pdf_in_split(&cited_pdf_rel, window, cx);
+                                });
+                            }),
+                    );
+                }
+                let is_bib_source = ask_path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bib"));
+                let in_project = workspace
+                    .read_with(cx, |app, _| app.projects.directory().is_some())
+                    .unwrap_or(false);
+                if in_project && (is_tex_source || is_bib_source) {
+                    let bib_workspace = workspace.clone();
+                    let bib_path = ask_path.clone();
+                    let bib_editor = menu_editor.clone();
+                    extra_top_items.push(
+                        FolioMenuItem::new(crate::i18n::media::LATEX_MENU_ADD_BIB_BY_ID.get())
+                            .icon(IconName::Library)
+                            .on_click(move |_, window, cx| {
+                                let cursor_offset = bib_editor.read(cx).selected_range().end;
+                                let _ = bib_workspace.update(cx, |app, cx| {
+                                    let rel = app.project_relative_path(&bib_path);
+                                    let preferred = is_bib_source
+                                        .then(|| rel.clone())
+                                        .flatten();
+                                    let insert_at = is_tex_source
+                                        .then(|| rel.map(|r| (r, cursor_offset)))
+                                        .flatten();
+                                    app.open_latex_bib_add_dialog(
+                                        preferred,
+                                        insert_at,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
                 if has_synctex {
                     let sync_workspace = workspace.clone();
                     let sync_path = ask_path.clone();

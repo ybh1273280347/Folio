@@ -124,6 +124,26 @@ impl ScholarPane {
 
         let copy_key = modal.paper_key.clone();
         let copy_content = bibtex_text.clone();
+        let write_paper = Arc::clone(&modal.paper);
+        let write_bibtex = bibtex_text.clone();
+        let feedback = self
+            .bib_write_feedback
+            .as_ref()
+            .filter(|f| f.paper_key == modal.paper_key)
+            .cloned();
+        let target_bib = self
+            .selected_bib_target
+            .clone()
+            .or_else(|| self.project_bib_files.first().cloned());
+        let target_display = target_bib
+            .as_deref()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or("references.bib")
+            .to_owned();
+        let bib_choices = self.project_bib_files.clone();
+        let has_multiple_bibs = self.has_active_project && bib_choices.len() > 1;
+        let write_target_for_click = target_bib.clone();
+        let active_target_for_menu = target_bib.clone();
 
         div()
             .id("scholar-cite-backdrop")
@@ -269,12 +289,158 @@ impl ScholarPane {
                                     )),
                             ),
                     )
+                    .when_some(feedback, |col, fb| {
+                        let cite_copied = self
+                            .copied_cite_cmd
+                            .as_ref()
+                            .is_some_and(|(k, _)| k == &fb.cite_key);
+                        let cite_key_copy = fb.cite_key.clone();
+                        let status_text = if fb.already_exists {
+                            s::bib_exists_status(&fb.target_path, &fb.cite_key)
+                        } else {
+                            s::bib_written_status(&fb.target_path, &fb.cite_key, fb.created_file)
+                        };
+                        col.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(SPACING.inline)
+                                .px(SPACING.inset_compact)
+                                .py(px(6.))
+                                .rounded(RADIUS.chip)
+                                .bg(fg_alpha(0x22c55e, if palette.is_dark() { 0.14 } else { 0.09 }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(SPACING.inline_tight)
+                                        .child(
+                                            div()
+                                                .size(px(6.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(gpui_kit::rgb(0x22c55e)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(text)
+                                                .truncate()
+                                                .child(status_text),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("scholar-cite-copy-cmd")
+                                        .ghost()
+                                        .compact()
+                                        .h(px(24.))
+                                        .px(SPACING.inset_compact)
+                                        .rounded(RADIUS.chip)
+                                        .bg(if cite_copied {
+                                            fg_alpha(0x22c55e, 0.18)
+                                        } else {
+                                            soft_bg
+                                        })
+                                        .text_size(px(11.5))
+                                        .text_color(if cite_copied {
+                                            gpui_kit::rgb(0x22c55e)
+                                        } else {
+                                            text
+                                        })
+                                        .icon(
+                                            crate::ui::icon(if cite_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            })
+                                            .size(px(12.)),
+                                        )
+                                        .label(if cite_copied {
+                                            s::BTN_COPIED.get()
+                                        } else {
+                                            s::BTN_COPY_CITE_CMD.get()
+                                        })
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            pane.copy_cite_cmd(cite_key_copy.clone(), cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
                             .justify_end()
+                            .gap(SPACING.inline)
+                            .when(self.has_active_project, |row| {
+                                let pane_entity = cx.entity();
+                                row.when(has_multiple_bibs, |row| {
+                                    let bibs = bib_choices.clone();
+                                    let active_bib = active_target_for_menu.clone();
+                                    row.child(with_folio_tooltip(
+                                        "scholar-cite-bib-select-tip",
+                                        "scholar-cite-bar",
+                                        s::TIP_CHOOSE_BIB_FILE.get(),
+                                        Button::new("scholar-cite-bib-select")
+                                            .ghost()
+                                            .compact()
+                                            .h(px(30.))
+                                            .px(SPACING.inset_compact)
+                                            .rounded(RADIUS.control)
+                                            .bg(soft_bg)
+                                            .text_size(px(12.))
+                                            .text_color(muted)
+                                            .icon(crate::ui::icon(IconName::ChevronDown).size(px(12.)))
+                                            .folio_dropdown_menu(move |mut menu, _, _| {
+                                                menu = menu.min_w(px(190.));
+                                                for bib in &bibs {
+                                                    let is_cur = active_bib.as_deref() == Some(bib.as_str());
+                                                    let chosen = bib.clone();
+                                                    let pane_ref = pane_entity.clone();
+                                                    let mut item = FolioMenuItem::new(bib.clone());
+                                                    if is_cur {
+                                                        item = item.icon(IconName::Check);
+                                                    }
+                                                    menu = menu.item(item.on_click(
+                                                        move |_, _, cx| {
+                                                            pane_ref.update(cx, |pane, cx| {
+                                                                pane.selected_bib_target =
+                                                                    Some(chosen.clone());
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    ));
+                                                }
+                                                menu
+                                            }),
+                                    ))
+                                })
+                                .child(
+                                    Button::new("scholar-cite-write-bib")
+                                        .ghost()
+                                        .compact()
+                                        .h(px(30.))
+                                        .px(SPACING.inset)
+                                        .rounded(RADIUS.control)
+                                        .bg(soft_bg)
+                                        .text_size(px(12.5))
+                                        .text_color(text)
+                                        .icon(crate::ui::icon(IconName::Plus).size(px(13.)))
+                                        .label(s::btn_write_to_bib(&target_display))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(ScholarPaneEvent::WriteBibtexToProject {
+                                                paper: Arc::clone(&write_paper),
+                                                bibtex: write_bibtex.clone(),
+                                                target_bib: write_target_for_click.clone(),
+                                            });
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("scholar-cite-copy")
                                     .ghost()

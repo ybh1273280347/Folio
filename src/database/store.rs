@@ -613,19 +613,20 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
     Some(map)
 }
 
-/// Load only the requested custom document property keys for non-trashed files,
-/// keyed by project-relative path. Uses `idx_doc_custom_props_key` to avoid scanning
+/// Load requested properties for existing files in stable path order so duplicate
+/// imports resolve consistently. Uses `idx_doc_custom_props_key` to avoid scanning
 /// and deserializing unrelated database properties across the whole project.
 pub(crate) fn load_custom_properties_by_keys(
     db_path: &Path,
+    project_root: Option<&Path>,
     keys: &[&str],
-) -> Result<HashMap<String, BTreeMap<String, CellValue>>, String> {
+) -> Result<BTreeMap<String, BTreeMap<String, CellValue>>, String> {
     if keys.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(BTreeMap::new());
     }
     let keys_json = serde_json::to_string(keys).map_err(|e| e.to_string())?;
-    with_db(db_path, false, |conn| {
-        let mut out: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
+    let mut rows = with_db(db_path, false, |conn| {
+        let mut out: BTreeMap<String, BTreeMap<String, CellValue>> = BTreeMap::new();
         let mut stmt = conn
             .prepare_cached(
                 "SELECT path, prop_key, value_json \
@@ -651,8 +652,13 @@ pub(crate) fn load_custom_properties_by_keys(
             }
         }
         Ok(out)
-    })
-    .map(Option::unwrap_or_default)
+    })?.unwrap_or_default();
+    // Stat once per document after releasing the database lock.
+    rows.retain(|path, _| match project_root {
+        Some(root) => root.join(path).is_file(),
+        None => Path::new(path).is_absolute() && Path::new(path).is_file(),
+    });
+    Ok(rows)
 }
 
 /// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
