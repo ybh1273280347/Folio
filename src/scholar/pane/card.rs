@@ -42,11 +42,7 @@ impl ScholarPane {
         } else {
             card_data.authors_short.clone()
         };
-        let hidden_authors = if authors_expanded {
-            0
-        } else {
-            card_data.hidden_authors
-        };
+        let hidden_authors = card_data.hidden_authors;
 
         let pane_entity = cx.entity();
 
@@ -139,10 +135,16 @@ impl ScholarPane {
                                 .text_color(accent)
                                 .hover(move |st| st.bg(hover_bg))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.expanded_authors.insert(auth_key.to_string());
+                                    if !pane.expanded_authors.remove(auth_key.as_ref()) {
+                                        pane.expanded_authors.insert(auth_key.to_string());
+                                    }
                                     cx.notify();
                                 }))
-                                .child(format!("+{hidden_authors}")),
+                                .child(if authors_expanded {
+                                    s::BTN_COLLAPSE.get().to_string()
+                                } else {
+                                    format!("+{hidden_authors}")
+                                }),
                         )
                     }),
             );
