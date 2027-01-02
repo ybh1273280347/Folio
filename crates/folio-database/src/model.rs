@@ -435,6 +435,19 @@ pub struct BoardConfig {
     pub hidden_lanes: Vec<String>,
 }
 
+pub const UNSET_GROUP_KEY: &str = "__unset__";
+
+impl BoardConfig {
+    /// Keep legacy lane keys except where a literal option would alias the unset lane.
+    pub fn option_key(value: &str) -> String {
+        if value == UNSET_GROUP_KEY || value.starts_with("__value__:") {
+            format!("__value__:{value}")
+        } else {
+            value.to_owned()
+        }
+    }
+}
+
 impl Default for BoardConfig {
     fn default() -> Self {
         Self {
@@ -577,6 +590,15 @@ impl<'de> Deserialize<'de> for BaseView {
             Some(v) => String::deserialize(v).map_err(D::Error::custom)?,
             None => return Err(D::Error::missing_field("name")),
         };
+        // A future layout owns the shape of its filters and sorts as well.
+        if let Some(Value::String(kind)) = map.get("kind")
+            && !matches!(kind.as_str(), "table" | "board")
+        {
+            return Ok(Self {
+                id, name, filters: FilterGroup::default(), sorts: Vec::new(),
+                layout: ViewLayout::Unknown { kind: kind.clone(), raw: map },
+            });
+        }
         let filters = match map.get("filters") {
             Some(v) => FilterGroup::deserialize(v).map_err(D::Error::custom)?,
             None => FilterGroup::default(),
@@ -650,10 +672,7 @@ impl<'de> Deserialize<'de> for BaseView {
                     hidden_lanes,
                 })
             }
-            Some(other) => ViewLayout::Unknown {
-                kind: other.to_owned(),
-                raw: map,
-            },
+            Some(_) => unreachable!("unknown layouts are preserved before parsing filters"),
         };
 
         Ok(Self {
@@ -879,6 +898,7 @@ impl BaseDocument {
         if doc.views.is_empty() {
             doc.views.push(BaseView::new_table("table", "表格"));
         }
+        doc.validate_view_ids()?;
         for view in &mut doc.views {
             if view.is_unknown() {
                 continue;
@@ -915,6 +935,63 @@ impl BaseDocument {
             doc.active_view_id = doc.views.first().map(|v| v.id.clone());
         }
         Ok(doc)
+    }
+
+    pub fn validate_view_ids(&self) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for view in &self.views {
+            if view.id.trim().is_empty() || !ids.insert(&view.id) {
+                return Err(format!("视图 ID 不能为空或重复：{}", view.id));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rename_select_option(&mut self, key: &str, old: &str, new: &str) -> bool {
+        let Some(schema) = self.property_schema_mut(key) else { return false };
+        if schema.ty != PropertyType::Select || old == new || new.trim().is_empty()
+            || schema.options.iter().any(|o| o.value != old && o.value.eq_ignore_ascii_case(new))
+        {
+            return false;
+        }
+        let Some(option) = schema.options.iter_mut().find(|o| o.value == old) else {
+            return false;
+        };
+        option.value = new.to_owned();
+        let column = ColumnKey::Property(key.to_owned());
+        for view in &mut self.views {
+            if view.is_unknown() {
+                continue;
+            }
+            for filter in &mut view.filters.conditions {
+                if filter.column == column && matches!(filter.op, FilterOp::Is | FilterOp::IsNot)
+                    && let FilterValue::Text(value) = &mut filter.value
+                    && value == old
+                {
+                    *value = new.to_owned();
+                }
+            }
+            if view.group_by() != Some(&column) {
+                continue;
+            }
+            let migrate = |list: &mut Vec<String>, old: &str, new: &str| {
+                if list.iter().any(|v| v == old) {
+                    list.retain(|v| v != old && v != new);
+                    list.push(new.to_owned());
+                }
+            };
+            match &mut view.layout {
+                ViewLayout::Table(cfg) => migrate(&mut cfg.collapsed_groups, old, new),
+                ViewLayout::Board(cfg) => {
+                    let old = BoardConfig::option_key(old);
+                    let new = BoardConfig::option_key(new);
+                    migrate(&mut cfg.hidden_lanes, &old, &new);
+                    migrate(&mut cfg.collapsed_lanes, &old, &new);
+                }
+                ViewLayout::Unknown { .. } => unreachable!(),
+            }
+        }
+        true
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -1561,6 +1638,35 @@ mod tests {
     }
 
     #[test]
+    fn select_rename_updates_related_views_once_and_preserves_other_columns() {
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.ensure_default_status_schema(&[("A", 1), ("B", 2)]);
+        let status = ColumnKey::Property("status".into());
+        let table = doc.active_view_mut().table_config_mut().unwrap();
+        table.group_by = Some(status.clone());
+        table.collapsed_groups.push("A".into());
+        let mut board = BaseView::new_board("b", "Board", Some(status), vec![]);
+        board.board_config_mut().unwrap().hidden_lanes.push("A".into());
+        let mut other = BaseView::new_board("c", "Other", Some(ColumnKey::Property("other".into())), vec![]);
+        other.board_config_mut().unwrap().collapsed_lanes.push("A".into());
+        doc.views.extend([board, other]);
+        assert!(!doc.rename_select_option("status", "A", "b"));
+        assert!(doc.rename_select_option("status", "A", "C"));
+        assert!(!doc.rename_select_option("status", "A", "C"));
+        let saved = BaseDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(saved.views[0].table_config().unwrap().collapsed_groups, ["C"]);
+        assert_eq!(saved.views[1].board_config().unwrap().hidden_lanes, ["C"]);
+        assert_eq!(saved.views[2].board_config().unwrap().collapsed_lanes, ["A"]);
+    }
+
+    #[test]
+    fn ambiguous_view_ids_are_rejected_before_editing() {
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.views.push(BaseView::new_board("table", "Board", None, vec![]));
+        assert!(BaseDocument::from_json(&doc.to_json().unwrap()).is_err());
+    }
+
+    #[test]
     fn board_view_roundtrips_and_unknown_view_is_preserved_verbatim() {
         let raw = r#"{
             "version": 1,
@@ -1580,6 +1686,8 @@ mod tests {
                     "id": "g1",
                     "name": "画廊",
                     "kind": "gallery",
+                    "filters": {"conditions": "future syntax"},
+                    "sorts": {"future": true},
                     "cover_property": "thumbnail",
                     "card_size": "large"
                 }

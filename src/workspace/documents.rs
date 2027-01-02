@@ -65,7 +65,7 @@ pub(super) fn create_canvas_in(
     folder: Option<&str>,
     make_name: impl Fn(Option<usize>) -> String,
 ) -> io::Result<ProjectFile> {
-    files::create_initialized_in(root, folder, make_name, &folio_canvas::SceneFile::empty_json())
+    files::create_initialized_in(root, folder, make_name, |_| folio_canvas::SceneFile::empty_json())
 }
 
 pub(super) fn create_base_in(
@@ -76,7 +76,7 @@ pub(super) fn create_base_in(
     let json = crate::database::model::BaseDocument::default_for_folder(folder)
         .to_json()
         .map_err(io::Error::other)?;
-    files::create_initialized_in(root, folder, make_name, &json)
+    files::create_initialized_in(root, folder, make_name, |_| &json)
 }
 
 #[cfg(test)]

@@ -2,11 +2,12 @@
 //! property write-back, and path relocation.
 
 mod tracking;
+mod select_option;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -218,6 +219,10 @@ impl Workspace {
             self.report(error, cx);
             return;
         }
+        self.publish_project_schema(schema, cx);
+    }
+
+    fn publish_project_schema(&mut self, schema: PropertySchema, cx: &mut Context<Self>) {
         if let Some(existing) = self.database.schemas.iter_mut().find(|s| s.key == schema.key) {
             *existing = schema.clone();
         } else {
@@ -642,6 +647,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            DatabaseEvent::MoveCards(moves) => {
+                if let Err(error) = self.commit_select_changes(moves, &[], None, cx) {
+                    self.report(error, cx);
+                }
+            }
+            DatabaseEvent::RenameSelectOption { key, old, new } => {
+                if let Some(pane) = source_pane
+                    && let Err(error) = self.rename_database_option(pane, key, old, new, cx)
+                {
+                    self.report(error, cx);
+                }
+            }
             DatabaseEvent::SchemaChanged(schema) => self.upsert_project_property_schema(schema.clone(), cx),
             DatabaseEvent::BaseJsonChanged(next_text) => {
                 if let Some(file) = source_file
@@ -879,8 +896,18 @@ impl Workspace {
         changes: &[(&str, CellValue)],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.write_database_properties(path, changes, None, cx).map(|_| ())
+    }
+
+    fn write_database_properties(
+        &mut self,
+        path: &str,
+        changes: &[(&str, CellValue)],
+        expected: Option<(&str, &CellValue)>,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
         if changes.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let rel_path = path.replace('\\', "/");
         let root = self
@@ -889,7 +916,17 @@ impl Workspace {
             .map(crate::model::Project::root_path);
 
         if files::is_markdown(&rel_path) {
-            let update = |text: &str| {
+            let update = |text: &str| -> Result<Option<String>, String> {
+                if let Some((key, before)) = expected {
+                    let properties = store::properties_from_markdown_text(text);
+                    let current = properties.get(key).unwrap_or(&CellValue::Empty);
+                    if changes.iter().any(|(k, v)| *k == key && current == v) {
+                        return Ok(None);
+                    }
+                    if current != before {
+                        return Err(format!("{rel_path} 的属性 {key} 已变化，请刷新后重试"));
+                    }
+                }
                 let mut next = None;
                 for (key, value) in changes {
                     let current = next.as_deref().unwrap_or(text);
@@ -901,7 +938,10 @@ impl Workspace {
                         next = changed;
                     }
                 }
-                next
+                if expected.is_some() && next.is_none() {
+                    return Err(format!("无法更新 {rel_path} 的文档属性"));
+                }
+                Ok(next)
             };
             let open = self
                 .documents
@@ -912,16 +952,16 @@ impl Workspace {
                 if buffer.is_deleted() || buffer.conflict().is_some() {
                     return Err(crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get().to_owned());
                 }
-                if let Some(next_text) = update(buffer.text()) {
+                if let Some(next_text) = update(buffer.text())? {
                     self.edit_markdown_draft(&key, next_text, cx);
                 } else {
-                    return Ok(());
+                    return Ok(false);
                 }
             } else {
                 let disk = self
                     .read_workspace_document(&rel_path)
                     .map_err(|e| e.to_string())?;
-                if let Some(next_text) = update(&disk.text) {
+                if let Some(next_text) = update(&disk.text)? {
                     let saved = self
                         .save_workspace_document(&rel_path, &next_text, &disk.revision, cx)
                         .map_err(|e| e.to_string())?;
@@ -929,7 +969,7 @@ impl Workspace {
                         return Err(crate::i18n::tags::ERR_ANN_DISK_CHANGED.get().to_owned());
                     }
                 } else {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         } else {
@@ -941,12 +981,14 @@ impl Workspace {
             if !full.is_file() {
                 return Err(crate::i18n::workspace::err_file_not_found(&full));
             }
-            store::set_non_md_properties(&db_path, &rel_path, &full, changes)?;
+            if !store::write_non_md_properties(&db_path, &rel_path, &full, changes, expected)? {
+                return Ok(false);
+            }
             self.documents.keep_document(&rel_path);
         }
 
         self.mark_database_file_dirty(&rel_path, cx);
-        Ok(())
+        Ok(true)
     }
 
     pub(in crate::workspace) fn apply_database_tags_write(
@@ -1049,15 +1091,9 @@ impl Workspace {
             Some(num) => format!("{stem} {num}.{clean_ext}"),
         };
         let file = match clean_ext.as_str() {
-            "md" => {
-                let (file, mut handle) = files::create_untitled_open(&root, folder, make_name)?;
-                let title = title_from_rel_path(&file.path);
-                let content = build_new_markdown_with_frontmatter(&title, properties);
-                if let Err(error) = handle.write_all(content.as_bytes()) {
-                    self.report(format!("已创建 {}，正文写入失败：{error}", file.path), cx);
-                }
-                file
-            }
+            "md" => files::create_initialized_in(&root, folder, make_name, |path| {
+                build_new_markdown_with_frontmatter(&title_from_rel_path(path), properties)
+            })?,
             "canvas" => super::documents::create_canvas_in(&root, folder, make_name)?,
             "base" => super::documents::create_base_in(&root, folder, make_name)?,
             _ => files::create_untitled_in(&root, folder, make_name)?,

@@ -14,7 +14,7 @@ use crate::model::{
     file_ext_badge, file_kind_key,
 };
 
-pub const UNSET_GROUP_KEY: &str = "__unset__";
+pub use crate::model::UNSET_GROUP_KEY;
 
 /// Typed group identity separating ungrouped/unset states from literal user values.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +25,13 @@ pub enum GroupKey {
 }
 
 impl GroupKey {
+    pub fn board_key(&self) -> String {
+        match self {
+            Self::Value(value) => crate::model::BoardConfig::option_key(value),
+            _ => self.as_protocol_str().to_owned(),
+        }
+    }
+
     pub fn as_protocol_str(&self) -> &str {
         match self {
             Self::All => "",
@@ -195,6 +202,7 @@ pub type QueryResult = TableProjection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardLane {
+    key: String,
     pub group_key: GroupKey,
     pub label: String,
     pub color: Option<u8>,
@@ -204,7 +212,7 @@ pub struct BoardLane {
 
 impl BoardLane {
     pub fn key(&self) -> &str {
-        self.group_key.as_protocol_str()
+        &self.key
     }
 
     pub fn is_unset(&self) -> bool {
@@ -222,9 +230,10 @@ pub struct BoardProjection {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct BoardMove {
+pub struct SelectChange {
     pub path: String,
     pub key: String,
+    pub before: CellValue,
     pub value: CellValue,
 }
 
@@ -453,11 +462,10 @@ pub fn project_board(
                 .remove(&opt.value)
                 .unwrap_or_else(|| (opt.value.clone(), Some(opt.color), Vec::new()));
             let key = GroupKey::Value(opt.value.clone());
-            let collapsed = cfg
-                .collapsed_lanes
-                .iter()
-                .any(|c| c == key.as_protocol_str());
+            let lane_key = key.board_key();
+            let collapsed = cfg.collapsed_lanes.contains(&lane_key);
             all_lanes.push(BoardLane {
+                key: lane_key,
                 group_key: key,
                 label,
                 color: color.or(Some(opt.color)),
@@ -468,11 +476,10 @@ pub fn project_board(
     }
     for (raw, (label, color, row_indices)) in values {
         let key = GroupKey::Value(raw);
-        let collapsed = cfg
-            .collapsed_lanes
-            .iter()
-            .any(|c| c == key.as_protocol_str());
+        let lane_key = key.board_key();
+        let collapsed = cfg.collapsed_lanes.contains(&lane_key);
         all_lanes.push(BoardLane {
+            key: lane_key,
             group_key: key,
             label,
             color,
@@ -490,6 +497,7 @@ pub fn project_board(
         });
     let unset_rows = unset.map(|(_, indices)| indices).unwrap_or_default();
     let unset_lane = BoardLane {
+        key: UNSET_GROUP_KEY.to_owned(),
         group_key: GroupKey::Unset,
         label: unset_label,
         color: None,
@@ -532,7 +540,7 @@ pub fn plan_board_move(
     view: &BaseView,
     from: &GroupKey,
     to: &GroupKey,
-) -> Result<BoardMove, BoardMoveError> {
+) -> Result<SelectChange, BoardMoveError> {
     let cfg = view.board_config().ok_or(BoardMoveError::NotBoardView)?;
     let col = cfg.group_by.as_ref().ok_or(BoardMoveError::MissingGroupBy)?;
     let ColumnKey::Property(prop_key) = col else {
@@ -558,9 +566,10 @@ pub fn plan_board_move(
     if same_value {
         return Err(BoardMoveError::NoChange);
     }
-    Ok(BoardMove {
+    Ok(SelectChange {
         path: row.path.clone(),
         key: prop_key.clone(),
+        before: row.properties.get(prop_key).cloned().unwrap_or_default(),
         value: next_val,
     })
 }
@@ -1613,6 +1622,14 @@ mod tests {
         assert_eq!(res.groups[0].row_indices, vec![0]);
         assert_eq!(res.groups[1].group_key, GroupKey::Unset);
         assert_eq!(res.groups[1].row_indices, vec![1]);
+        let board = BaseView::new_board("b", "Board", doc.active_view().group_by().cloned(), vec![]);
+        let matched = query_rows(&rows, &doc, &board, "", &BTreeMap::new());
+        let projection = project_board(&rows, &doc, &board, &matched);
+        assert_ne!(projection.lanes[0].key(), projection.lanes[1].key());
+        assert_eq!(
+            default_properties_for_new_row_in_group(&doc, &board, Some(&projection.lanes[0].group_key)),
+            [("status".into(), FrontMatterValue::Text(UNSET_GROUP_KEY.into()))]
+        );
     }
 
     #[test]
@@ -1923,9 +1940,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             moved,
-            BoardMove {
+            SelectChange {
                 path: "papers/attention.md".into(),
                 key: "status".into(),
+                before: CellValue::Text("已读".into()),
                 value: CellValue::Text("精读中".into()),
             }
         );

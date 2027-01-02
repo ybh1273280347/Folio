@@ -513,6 +513,7 @@ impl Workspace {
                 }
             }
             doc.views = views;
+            doc.validate_view_ids().map_err(|e| Failure::new("invalid_view_id", e))?;
             doc.active_view_id = doc.views.first().map(|v| v.id.clone());
         }
         let json = doc
@@ -526,15 +527,17 @@ impl Workspace {
                 .map_err(|error| base_source_failure(error, "write_failed"))?;
         } else {
             fs::create_dir_all(full.parent().expect(".base file has a parent")).map_err(write_error)?;
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&full)
+            let mut file = tempfile::NamedTempFile::new_in(full.parent().unwrap()).map_err(write_error)?;
+            file.write_all(json.as_bytes()).map_err(write_error)?;
+            file.persist_noclobber(&full)
                 .map_err(|error| {
+                    let error = error.error;
                     if error.kind() == io::ErrorKind::AlreadyExists {
                         Failure::new("already_exists", format!("目标 .base 文件已存在：{rel}（如需覆盖请传 overwrite=true）"))
                     } else {
                         write_error(error)
                     }
                 })?;
-            file.write_all(json.as_bytes()).map_err(write_error)?;
         }
         self.tree.insert_file(crate::files::ProjectFile {
             kind: crate::files::FileKind::Base,

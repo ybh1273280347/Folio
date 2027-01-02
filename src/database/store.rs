@@ -11,6 +11,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use folio_properties::{CellValue, FrontMatterValue, PropertySchema};
+use super::query::SelectChange;
 use super::model::{
     BaseDocument, DocumentRow, folder_from_rel_path,
     title_from_rel_path,
@@ -83,7 +84,7 @@ fn file_stamp(full_path: &Path) -> (i64, i64) {
     (mtime_ns, size)
 }
 
-fn properties_from_markdown_text(text: &str) -> BTreeMap<String, CellValue> {
+pub(crate) fn properties_from_markdown_text(text: &str) -> BTreeMap<String, CellValue> {
     let mut map = BTreeMap::new();
     for entry in extract_properties(text) {
         if entry.key.eq_ignore_ascii_case("tags") {
@@ -661,14 +662,49 @@ pub(crate) fn load_custom_properties_by_keys(
     Ok(rows)
 }
 
-/// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
-/// and restore the original revision if COMMIT fails.
+fn write_custom_property(
+    tx: &rusqlite::Transaction<'_>, path: &str, key: &str, value: &CellValue, now: i64,
+) -> Result<(), String> {
+    if value.is_empty() {
+        tx.execute(
+            "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
+            params![path, key],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO document_custom_properties (path, prop_key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path, prop_key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at
+             WHERE document_custom_properties.value_json <> excluded.value_json",
+            params![path, key, json, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn set_non_md_properties(
     db_path: &Path,
     path: &str,
     full: &Path,
     changes: &[(&str, CellValue)],
 ) -> Result<(), String> {
+    write_non_md_properties(db_path, path, full, changes, None).map(|_| ())
+}
+
+/// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
+/// and restore the original revision if COMMIT fails.
+pub(crate) fn write_non_md_properties(
+    db_path: &Path,
+    path: &str,
+    full: &Path,
+    changes: &[(&str, CellValue)],
+    expected: Option<(&str, &CellValue)>,
+) -> Result<bool, String> {
     use folio_pdf::ops;
 
     // The tools apply removals before assignments. Only persist the final value per key.
@@ -693,6 +729,14 @@ pub(crate) fn set_non_md_properties(
                 "keywords" => &mut next.keywords,
                 _ => continue,
             };
+            if let Some((expected_key, before)) = expected && key == expected_key {
+                if field.trim() == value.as_plain_text() {
+                    return Ok(false);
+                }
+                if field.trim() != before.as_plain_text() {
+                    return Err(format!("{path} 的属性 {key} 已变化，请刷新后重试"));
+                }
+            }
             *field = value.as_plain_text().trim().to_owned();
         }
         let updated = (next != info.metadata)
@@ -710,25 +754,8 @@ pub(crate) fn set_non_md_properties(
             .map_err(|e| e.to_string())?;
         let now = now_ms();
         for (key, value) in changes {
-            if value.is_empty() || (pdf && ops::is_standard_metadata_key(key)) {
-                tx.execute(
-                    "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
-                    params![path, key],
-                )
-                .map_err(|e| e.to_string())?;
-            } else {
-                let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
-                tx.execute(
-                    "INSERT INTO document_custom_properties (path, prop_key, value_json, updated_at)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(path, prop_key) DO UPDATE SET
-                       value_json = excluded.value_json,
-                       updated_at = excluded.updated_at
-                     WHERE document_custom_properties.value_json <> excluded.value_json",
-                    params![path, key, json, now],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            let stored = if pdf && ops::is_standard_metadata_key(key) { &CellValue::Empty } else { value };
+            write_custom_property(&tx, path, key, stored, now)?;
         }
         if let Some((original, updated)) = revision {
             if let Some(updated) = updated {
@@ -750,7 +777,7 @@ pub(crate) fn set_non_md_properties(
         }
         tx.commit().map_err(|e| e.to_string())
     })?;
-    Ok(())
+    Ok(true)
 }
 
 /// Relocate cached and durable custom properties when files or folders move/rename.
@@ -883,17 +910,22 @@ pub(crate) fn save_instant_view(
     json: &str,
 ) -> Result<(), String> {
     with_db(&project_metadata_path(root), true, |conn| {
-        conn.prepare_cached(
+        write_instant_view(conn, scope_key, json)
+    })?;
+    Ok(())
+}
+
+fn write_instant_view(conn: &Connection, scope_key: &str, json: &str) -> Result<(), String> {
+    conn.prepare_cached(
             "INSERT INTO instant_base_views (scope_key, doc_json, updated_at)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(scope_key) DO UPDATE SET
                doc_json = excluded.doc_json,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at
+             WHERE instant_base_views.doc_json <> excluded.doc_json",
         )
         .and_then(|mut stmt| stmt.execute(params![scope_key, json, now_ms()]))
         .map_err(|e| e.to_string())?;
-        Ok(())
-    })?;
     Ok(())
 }
 
@@ -935,7 +967,16 @@ pub(crate) fn upsert_project_schemas_with_db(
     db_path: &Path,
     schemas: &[PropertySchema],
 ) -> Result<(), String> {
-    if schemas.is_empty() {
+    commit_property_changes(db_path, schemas, &[], None)
+}
+
+pub(crate) fn commit_property_changes(
+    db_path: &Path,
+    schemas: &[PropertySchema],
+    changes: &[&SelectChange],
+    instant_view: Option<(&str, &str)>,
+) -> Result<(), String> {
+    if schemas.is_empty() && changes.is_empty() && instant_view.is_none() {
         return Ok(());
     }
     with_db(db_path, true, |conn| {
@@ -943,6 +984,25 @@ pub(crate) fn upsert_project_schemas_with_db(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let ts = now_ms();
+        if let Some((scope, json)) = instant_view {
+            write_instant_view(&tx, scope, json)?;
+        }
+        for change in changes {
+            let SelectChange { path, key, before, value } = *change;
+            let current: Option<String> = tx.query_row(
+                "SELECT value_json FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
+                params![path, key], |row| row.get(0),
+            ).optional().map_err(|e| e.to_string())?;
+            let current = current.as_deref().map(serde_json::from_str::<CellValue>)
+                .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+            if &current == value {
+                continue;
+            }
+            if &current != before {
+                return Err(format!("{path} 的属性 {key} 已变化，请刷新后重试"));
+            }
+            write_custom_property(&tx, path, key, value, ts)?;
+        }
         for schema in schemas {
             let key = schema.key.trim();
             if key.is_empty() || key.starts_with('$') || key.eq_ignore_ascii_case("tags") {
@@ -954,7 +1014,8 @@ pub(crate) fn upsert_project_schemas_with_db(
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(prop_key) DO UPDATE SET
                    schema_json = excluded.schema_json,
-                   updated_at = excluded.updated_at",
+                   updated_at = excluded.updated_at
+                 WHERE project_property_schemas.schema_json <> excluded.schema_json",
                 params![key, json, ts],
             )
             .map_err(|e| e.to_string())?;
@@ -1256,6 +1317,63 @@ mod tests {
         set_non_md_properties(&db, "paper.pdf", &full, &changes).unwrap();
         assert_eq!(file_stamp(&full), stamp);
         assert_eq!(conn.query_row("SELECT sum(updated_at) FROM document_custom_properties", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+    }
+
+    #[test]
+    fn stale_card_rolls_back_the_entire_batch_including_unset_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = project_metadata_path(dir.path());
+        let old = CellValue::Text("A".into());
+        set_non_md_properties(&db, "a.txt", &dir.path().join("a.txt"), &[("status", old.clone())]).unwrap();
+        let clear = SelectChange {
+            path: "a.txt".into(), key: "status".into(), before: old.clone(), value: CellValue::Empty,
+        };
+        let stale = SelectChange {
+            path: "b.txt".into(), key: "status".into(), before: old, value: CellValue::Text("B".into()),
+        };
+        let error = commit_property_changes(&db, &[], &[&clear, &stale], None).unwrap_err();
+        assert!(error.contains("b.txt"));
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(conn.query_row("SELECT path FROM document_custom_properties", [], |r| r.get::<_, String>(0)).unwrap(), "a.txt");
+        let assign = SelectChange { before: CellValue::Empty, ..stale };
+        commit_property_changes(&db, &[], &[&clear, &assign], None).unwrap();
+        commit_property_changes(&db, &[], &[&clear, &assign], None).unwrap();
+        assert_eq!(conn.query_row("SELECT path FROM document_custom_properties", [], |r| r.get::<_, String>(0)).unwrap(), "b.txt");
+    }
+
+    #[test]
+    fn option_rename_rolls_back_on_schema_failure_and_replays_without_overwriting_other_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = project_metadata_path(dir.path());
+        let old = CellValue::Text("A".into());
+        let new = CellValue::Text("B".into());
+        let paths = ["inside.txt".to_owned()];
+        set_non_md_properties(&db, &paths[0], &dir.path().join(&paths[0]), &[("status", old.clone())]).unwrap();
+        set_non_md_properties(&db, "outside.txt", &dir.path().join("outside.txt"), &[("status", old.clone())]).unwrap();
+        let mut schema = PropertySchema::new("status", folio_properties::PropertyType::Select);
+        schema.ensure_option("B");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TRIGGER stop_schema BEFORE INSERT ON project_property_schemas
+            BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+        let change = SelectChange {
+            path: paths[0].clone(), key: "status".into(), before: old.clone(), value: new.clone(),
+        };
+        let commit = || commit_property_changes(&db, std::slice::from_ref(&schema), &[&change], Some(("scope", "{}")));
+        let value = |path: &str| {
+            let json: String = conn.query_row("SELECT value_json FROM document_custom_properties WHERE path=?1",
+                [path], |r| r.get(0)).unwrap();
+            serde_json::from_str::<CellValue>(&json).unwrap()
+        };
+        assert!(commit().unwrap_err().contains("blocked"));
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM instant_base_views", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(value(&paths[0]), old);
+        conn.execute_batch("DROP TRIGGER stop_schema").unwrap();
+        commit().unwrap();
+        commit().unwrap();
+        assert_eq!(value(&paths[0]), new);
+        assert_eq!(value("outside.txt"), old);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM instant_base_views", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(load_project_schemas_from_db(&db).unwrap(), [schema]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::{
     database::{
         model::{self, BuiltInColumn, ColumnKey},
         query::{
-            self, ColumnQuickFilter, default_properties_for_new_row, project_board, project_table,
+            self, ColumnQuickFilter, default_properties_for_new_row_in_group, project_board, project_table,
             query_rows,
         },
     },
@@ -535,72 +535,6 @@ impl DatabasePane {
         self.close_overlay(Some(window), cx);
     }
 
-    pub(crate) fn rename_board_lane_option(
-        &mut self,
-        old_val: &str,
-        new_val: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let trimmed = new_val.trim();
-        let Some(ColumnKey::Property(key)) = self
-            .current_view()
-            .board_config()
-            .and_then(|c| c.group_by.clone())
-        else {
-            self.close_overlay(Some(window), cx);
-            return;
-        };
-        if !trimmed.is_empty()
-            && trimmed != old_val
-            && let Some(schema) = self.document.property_schema_mut(&key)
-        {
-            let dup = schema
-                .options
-                .iter()
-                .any(|o| o.value != old_val && o.value.eq_ignore_ascii_case(trimmed));
-            if !dup {
-                if let Some(opt) = schema.options.iter_mut().find(|o| o.value == old_val) {
-                    opt.value = trimmed.to_owned();
-                }
-                // Migrate rows belonging to the renamed Select option.
-                let col_key = ColumnKey::Property(key.clone());
-                let affected: Vec<String> = self
-                    .rows
-                    .iter()
-                    .filter(|r| {
-                        r.cell_value(&col_key, Some(PropertyType::Select))
-                            .as_plain_text()
-                            == old_val
-                    })
-                    .map(|r| r.path.clone())
-                    .collect();
-                for path in affected {
-                    cx.emit(DatabaseEvent::SetProperty {
-                        path,
-                        key: key.clone(),
-                        value: CellValue::Text(trimmed.to_owned()),
-                    });
-                }
-                if let Some(board_cfg) = self.current_view_mut().board_config_mut() {
-                    for k in &mut board_cfg.collapsed_lanes {
-                        if k == old_val {
-                            *k = trimmed.to_owned();
-                        }
-                    }
-                    for k in &mut board_cfg.hidden_lanes {
-                        if k == old_val {
-                            *k = trimmed.to_owned();
-                        }
-                    }
-                }
-                self.recompute_query();
-                self.emit_schema_change(&key, cx);
-            }
-        }
-        self.close_overlay(Some(window), cx);
-    }
-
     pub(crate) fn commit_cell_edit(
         &mut self,
         raw: String,
@@ -1035,7 +969,13 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         let trimmed = new_val.trim();
-        if !trimmed.is_empty()
+        if self.document.property_schema(key).is_some_and(|s| s.ty == PropertyType::Select) {
+            cx.emit(DatabaseEvent::RenameSelectOption {
+                key: key.to_owned(),
+                old: old_val.to_owned(),
+                new: trimmed.to_owned(),
+            });
+        } else if !trimmed.is_empty()
             && trimmed != old_val
             && let Some(schema) = self.document.property_schema_mut(key)
         {
@@ -1302,7 +1242,9 @@ impl DatabasePane {
             return;
         }
         self.new_note_active = false;
-        self.new_note_group = None;
+        if let Some(board) = self.board_opt_mut() {
+            board.inline_new_lane = None;
+        }
         let default_folder = match &self.mode {
             PaneMode::Instant { default_folder, .. } => default_folder.clone(),
             PaneMode::File(_) => self.document.source.folder.clone(),
@@ -1328,19 +1270,15 @@ impl DatabasePane {
     pub(crate) fn submit_new_note(&mut self, title: String, cx: &mut Context<Self>) {
         let from_overlay = matches!(self.overlay, ActiveOverlay::NewNote);
         self.new_note_active = false;
-        let group_val = self.new_note_group.take();
-        if let Some(board) = self.board_opt_mut() {
-            board.inline_new_lane = None;
-        }
+        let group = self.board_opt_mut().and_then(|board| board.inline_new_lane.take());
         if title.trim().is_empty() {
             cx.notify();
             return;
         }
-        let view = self.current_view().clone();
-        let properties = default_properties_for_new_row(
+        let properties = default_properties_for_new_row_in_group(
             &self.document,
-            &view,
-            group_val.as_deref(),
+            self.current_view(),
+            group.as_ref(),
         );
         let folder = if from_overlay {
             let typed = self
@@ -1572,7 +1510,7 @@ impl DatabasePane {
                     cx.stop_propagation();
                     self.start_renaming_file(
                         &focused.0,
-                        SharedString::from(focused.1.as_protocol_str().to_owned()),
+                        SharedString::from(focused.1.board_key()),
                         window,
                         cx,
                     );

@@ -21,7 +21,7 @@ use super::{
         BoardProjection, GroupKey, UNSET_GROUP_KEY, plan_board_move,
         unset_lane_conflicts_with_filter,
     },
-    table_view::TableHScrollHandle,
+    scroll::TableHScrollHandle,
 };
 use crate::i18n::database as i18n_db;
 
@@ -118,11 +118,6 @@ impl BoardViewState {
         self.suppress_next_card_click = false;
     }
 
-    pub(crate) fn clear_selection_and_edits(&mut self) {
-        self.clear_transient_interactions();
-        self.focused_card = None;
-    }
-
     pub(crate) fn prune_stale_targets(&mut self, live_paths: &HashSet<&str>) {
         if let Some((path, _)) = &self.focused_card
             && !live_paths.contains(path.as_str())
@@ -173,9 +168,7 @@ impl DatabasePane {
             board_cfg.hidden_lanes.clear();
             board_cfg.show_unset_lane = true;
         }
-        if let Some(board) = self.board_opt_mut() {
-            board.inline_new_lane = None;
-        }
+        self.cancel_inline_board_new_card(None, cx);
         self.recompute_query();
         self.emit_document_change(cx);
         self.close_overlay(None, cx);
@@ -275,7 +268,6 @@ impl DatabasePane {
         }
         self.close_overlay(None, cx);
         self.new_note_active = true;
-        self.new_note_group = Some(lane_key.as_protocol_str().to_owned());
         if let Some(board) = self.board_opt_mut() {
             board.inline_new_lane = Some(lane_key);
         }
@@ -293,7 +285,6 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         self.new_note_active = false;
-        self.new_note_group = None;
         if let Some(board) = self.board_opt_mut() {
             board.inline_new_lane = None;
         }
@@ -301,6 +292,23 @@ impl DatabasePane {
             self.focus_handle.focus(window, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn rename_board_lane_option(
+        &mut self,
+        old: &str,
+        new: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ColumnKey::Property(key)) = self.current_view().group_by() {
+            cx.emit(DatabaseEvent::RenameSelectOption {
+                key: key.clone(),
+                old: old.to_owned(),
+                new: new.trim().to_owned(),
+            });
+        }
+        self.close_overlay(Some(window), cx);
     }
 
     pub(crate) fn add_board_lane_option(&mut self, raw: &str, cx: &mut Context<Self>) {
@@ -322,8 +330,9 @@ impl DatabasePane {
         if let Some(schema) = self.document.property_schema_mut(&prop_key) {
             schema.ensure_option(trimmed);
             if let Some(board_cfg) = self.current_view_mut().board_config_mut() {
-                board_cfg.hidden_lanes.retain(|k| k != trimmed);
-                board_cfg.collapsed_lanes.retain(|k| k != trimmed);
+                let lane = crate::database::model::BoardConfig::option_key(trimmed);
+                board_cfg.hidden_lanes.retain(|k| k != &lane);
+                board_cfg.collapsed_lanes.retain(|k| k != &lane);
             }
             self.recompute_query();
             self.emit_schema_change(&prop_key, cx);
@@ -550,7 +559,7 @@ impl DatabasePane {
             && target_lane != drag.from_lane
         {
             let view = self.current_view().clone();
-            let mut moved_any = false;
+            let mut moves = Vec::new();
             for path in &drag.paths {
                 let Some(row) = self.rows.iter().find(|r| &r.path == path) else {
                     continue;
@@ -558,15 +567,11 @@ impl DatabasePane {
                 if let Ok(mv) =
                     plan_board_move(row, &self.document, &view, &drag.from_lane, &target_lane)
                 {
-                    cx.emit(DatabaseEvent::SetProperty {
-                        path: mv.path,
-                        key: mv.key,
-                        value: mv.value,
-                    });
-                    moved_any = true;
+                    moves.push(mv);
                 }
             }
-            if moved_any {
+            if !moves.is_empty() {
+                cx.emit(DatabaseEvent::MoveCards(moves));
                 landed_lane = target_lane;
             }
         }

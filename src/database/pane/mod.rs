@@ -80,7 +80,6 @@ pub struct DatabasePane {
     pub(crate) filter_value_input: Entity<InputState>,
     pub(crate) filter_editing_idx: Option<usize>,
     pub(crate) new_note_active: bool,
-    pub(crate) new_note_group: Option<String>,
     pub(crate) new_note_input: Entity<InputState>,
     pub(crate) new_file_ext: &'static str,
     pub(crate) new_file_folder_input: Entity<InputState>,
@@ -662,7 +661,6 @@ impl DatabasePane {
             filter_value_input,
             filter_editing_idx: None,
             new_note_active: false,
-            new_note_group: None,
             new_note_input,
             new_file_ext: "md",
             new_file_folder_input,
@@ -730,11 +728,14 @@ impl DatabasePane {
     }
 
     pub(crate) fn sync_view_state_for_current(&mut self) {
-        if self.document.view(&self.active_view_id).is_none() {
+        let removed = self.document.view(&self.active_view_id).is_none();
+        if removed {
             self.active_view_id = self.document.active_view().id.clone();
         }
         let layout = self.current_view().layout.clone();
-        if !self.view_state.matches_layout(&layout) {
+        if removed || !self.view_state.matches_layout(&layout) {
+            self.selected_rows.clear();
+            self.selection_anchor = None;
             self.view_state = ViewState::for_layout(&layout);
         }
     }
@@ -751,10 +752,10 @@ impl DatabasePane {
         self.active_view_id = view_id.to_owned();
         self.close_overlay(None, cx);
         self.new_note_active = false;
-        self.new_note_group = None;
         self.dragged_paths.clear();
         self.dragged_from_lane = None;
-        self.view_state.clear_selection_and_edits();
+        self.selected_rows.clear();
+        self.selection_anchor = None;
         self.view_state = ViewState::for_layout(&next_layout);
         self.recompute_query();
         cx.notify();
@@ -902,10 +903,10 @@ impl DatabasePane {
         self.view_tab_indicator.reset();
         self.document = doc;
         self.parse_error = None;
-        self.overlay = ActiveOverlay::None;
-        self.overlay_anchor = None;
-        self.overlay_trigger_key = None;
-        self.view_state.clear_selection_and_edits();
+        self.close_overlay(None, cx);
+        self.new_note_active = false;
+        self.dragged_paths.clear();
+        self.dragged_from_lane = None;
         self.selected_rows.clear();
         self.selection_anchor = None;
         self.document
@@ -972,6 +973,8 @@ impl DatabasePane {
             return;
         }
         self.last_synced_json = text.to_owned();
+        self.close_overlay(None, cx);
+        self.new_note_active = false;
         self.dragged_paths.clear();
         self.dragged_from_lane = None;
         self.view_state.clear_transient_interactions();
@@ -980,7 +983,6 @@ impl DatabasePane {
                 doc.sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
                 self.document = doc;
                 self.parse_error = None;
-                self.sync_view_state_for_current();
                 self.recompute_query();
             }
             Err(err) => {

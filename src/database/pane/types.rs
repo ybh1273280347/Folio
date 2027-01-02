@@ -65,6 +65,8 @@ impl DbType {
 #[derive(Clone, Debug)]
 pub enum DatabaseEvent {
     SchemaChanged(PropertySchema),
+    RenameSelectOption { key: String, old: String, new: String },
+    MoveCards(Vec<crate::database::query::SelectChange>),
     BaseJsonChanged(String),
     SaveInstantAsBase {
         suggested_name: String,
@@ -247,14 +249,6 @@ impl ViewState {
         match self {
             Self::Table(table) => table.clear_transient_interactions(),
             Self::Board(board) => board.clear_transient_interactions(),
-            Self::Unknown { .. } => {}
-        }
-    }
-
-    pub(crate) fn clear_selection_and_edits(&mut self) {
-        match self {
-            Self::Table(table) => table.clear_selection_and_edits(),
-            Self::Board(board) => board.clear_selection_and_edits(),
             Self::Unknown { .. } => {}
         }
     }
