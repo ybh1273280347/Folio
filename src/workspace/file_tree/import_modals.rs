@@ -1063,18 +1063,28 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap(SPACING.stack)
+                    .gap(SPACING.inline)
                     .child(div().flex_1().min_w_0().child(TextField::new(&modal.scholar_id_input)))
                     .child(
-                        crate::ui::button_secondary(
+                        crate::ui::control_sized(
                             "scholar-import-locate",
+                            if lookup_busy {
+                                IconName::RefreshCw
+                            } else {
+                                IconName::Search
+                            },
+                            30.,
+                            15.,
+                        )
+                        .folio_tooltip(
+                            "import-modal",
                             if lookup_busy {
                                 i18n_ws::IMPORT_SCHOLAR_LOOKING_UP.get()
                             } else {
                                 i18n_ws::IMPORT_SCHOLAR_LOOKUP.get()
                             },
                         )
-                        .when(!can_lookup, |btn| btn.opacity(0.45))
+                        .when(!can_lookup, |btn| btn.opacity(0.4))
                         .when(can_lookup, |btn| {
                             btn.on_click(cx.listener(|app, _, window, cx| {
                                 app.lookup_scholar_paper(window, cx);
