@@ -10,6 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::files::FileKind;
 use folio_properties::{CellValue, PropertySchema, PropertyType, coerce_cell_for_type, format_number, parse_finite_number};
 
+mod source;
+pub use source::{BaseSource, BaseSourceMode};
+pub(crate) use source::PreparedSource;
+
 pub const BASE_FORMAT_VERSION: u32 = 1;
 const DEFAULT_COLUMN_WIDTH: f32 = 150.0;
 
@@ -118,30 +122,6 @@ impl<'de> Deserialize<'de> for ColumnKey {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Ok(Self::parse(&raw))
-    }
-}
-
-/// Scope defining which workspace files belong to a `.base` or instant database view.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BaseSource {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    #[serde(default = "default_true")]
-    pub include_subfolders: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub file_kinds: Vec<String>,
-}
-
-impl Default for BaseSource {
-    fn default() -> Self {
-        Self {
-            folder: None,
-            include_subfolders: true,
-            tags: Vec::new(),
-            file_kinds: Vec::new(),
-        }
     }
 }
 
@@ -446,11 +426,32 @@ impl BaseDocument {
         Self {
             version: BASE_FORMAT_VERSION,
             source: BaseSource {
+                mode: BaseSourceMode::Auto,
                 folder: normalized_folder,
                 include_subfolders: true,
                 tags: Vec::new(),
                 file_kinds: Vec::new(),
+                files: Vec::new(),
             },
+            properties: Vec::new(),
+            views: vec![BaseView::new_table("table", "默认视图")],
+            active_view_id: Some("table".to_owned()),
+        }
+    }
+
+    pub fn default_manual<I, S>(files: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut source = BaseSource {
+            mode: BaseSourceMode::Manual,
+            ..Default::default()
+        };
+        source.add_files(files);
+        Self {
+            version: BASE_FORMAT_VERSION,
+            source,
             properties: Vec::new(),
             views: vec![BaseView::new_table("table", "默认视图")],
             active_view_id: Some("table".to_owned()),
@@ -459,6 +460,7 @@ impl BaseDocument {
 
     pub fn from_json(raw: &str) -> Result<Self, String> {
         let mut doc: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        doc.source.normalize_files();
         if doc.views.is_empty() {
             doc.views.push(BaseView::new_table("table", "表格"));
         }
@@ -547,7 +549,8 @@ impl BaseDocument {
         }
 
         let mut observed_by_key: BTreeMap<&str, Vec<&CellValue>> = BTreeMap::new();
-        for row in rows.iter().filter(|row| row_matches_source(row, &self.source)) {
+        let source = PreparedSource::new(&self.source);
+        for row in rows.iter().filter(|row| source.matches(row)) {
             for (key, val) in &row.properties {
                 if !val.is_empty() {
                     observed_by_key.entry(key).or_default().push(val);
@@ -717,93 +720,9 @@ impl DocumentRow {
     }
 }
 
-/// Pre-normalized [`BaseSource`] predicate hoisted out of row loops.
-pub(crate) struct PreparedSource {
-    folder: Option<String>,
-    include_subfolders: bool,
-    file_kinds: Vec<String>,
-    tags_lower: Vec<String>,
-}
-
-impl PreparedSource {
-    pub(crate) fn new(source: &BaseSource) -> Self {
-        let folder = source
-            .folder
-            .as_deref()
-            .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
-            .filter(|f| !f.is_empty());
-        let file_kinds = source
-            .file_kinds
-            .iter()
-            .map(|k| k.trim().to_owned())
-            .collect();
-        let tags_lower = source
-            .tags
-            .iter()
-            .map(|t| t.trim().to_lowercase())
-            .collect();
-        Self {
-            folder,
-            include_subfolders: source.include_subfolders,
-            file_kinds,
-            tags_lower,
-        }
-    }
-
-    pub(crate) fn matches(&self, row: &DocumentRow) -> bool {
-        if let Some(folder) = self.folder.as_deref() {
-            if self.include_subfolders {
-                let matches_exact = path_segment_eq(&row.folder, folder);
-                let matches_child = row.folder.len() > folder.len()
-                    && row.folder.as_bytes().get(folder.len()) == Some(&b'/')
-                    && path_segment_eq(&row.folder[..folder.len()], folder);
-                if !matches_exact && !matches_child {
-                    return false;
-                }
-            } else if !path_segment_eq(&row.folder, folder) {
-                return false;
-            }
-        }
-
-        if !self.file_kinds.is_empty() {
-            let kind_key = file_kind_key(row.kind);
-            if !self
-                .file_kinds
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(kind_key))
-            {
-                return false;
-            }
-        }
-
-        if !self.tags_lower.is_empty() {
-            if !self.tags_lower.iter().all(|required| {
-                row.tags.iter().any(|t| {
-                    if t.is_ascii() && required.is_ascii() {
-                        t.eq_ignore_ascii_case(required)
-                    } else {
-                        t.to_lowercase() == *required
-                    }
-                })
-            }) {
-                return false;
-            }
-        }
-
-        true
-    }
-}
-
-pub fn row_matches_source(row: &DocumentRow, source: &BaseSource) -> bool {
+#[cfg(test)]
+fn row_matches_source(row: &DocumentRow, source: &BaseSource) -> bool {
     PreparedSource::new(source).matches(row)
-}
-
-fn path_segment_eq(a: &str, b: &str) -> bool {
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
 }
 
 pub fn file_kind_key(kind: FileKind) -> &'static str {
@@ -953,4 +872,129 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
         return PropertyType::Select;
     }
     PropertyType::Text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(path: &str, kind: FileKind) -> DocumentRow {
+        DocumentRow {
+            path: path.to_owned(),
+            title: title_from_rel_path(path),
+            kind,
+            folder: folder_from_rel_path(path),
+            modified_ms: 0,
+            tags: Vec::new(),
+            backlinks: 0,
+            properties: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_base_json_defaults_to_auto_and_omits_mode_when_serialized() {
+        let legacy = r#"{"version":1,"source":{"folder":"papers","include_subfolders":true},"views":[{"id":"table","name":"默认视图"}]}"#;
+        let doc = BaseDocument::from_json(legacy).unwrap();
+        assert_eq!(doc.source.mode, BaseSourceMode::Auto);
+        assert!(doc.source.files.is_empty());
+        let json = doc.to_json().unwrap();
+        assert!(!json.contains("\"mode\""));
+        assert!(!json.contains("\"files\""));
+    }
+
+    #[test]
+    fn manual_source_matches_only_tracked_files_dedupes_and_skips_bases() {
+        let mut doc = BaseDocument::default_manual([
+            "./papers\\a.pdf",
+            "papers/a.pdf",
+            "drafts/main.tex",
+            "tracking.base",
+        ]);
+        assert_eq!(doc.source.mode, BaseSourceMode::Manual);
+        assert_eq!(doc.source.files, vec!["papers/a.pdf", "drafts/main.tex"]);
+
+        let rows = vec![
+            row("papers/a.pdf", FileKind::Pdf),
+            row("papers/b.pdf", FileKind::Pdf),
+            row("drafts/main.tex", FileKind::Text),
+        ];
+        assert!(row_matches_source(&rows[0], &doc.source));
+        assert!(!row_matches_source(&rows[1], &doc.source));
+        assert!(row_matches_source(&rows[2], &doc.source));
+
+        assert_eq!(doc.source.add_files(["papers/b.pdf", "papers/a.pdf"]), 1);
+        assert!(row_matches_source(&rows[1], &doc.source));
+        assert_eq!(doc.source.remove_files(["drafts\\main.tex"]), 1);
+        assert!(!row_matches_source(&rows[2], &doc.source));
+
+        let roundtrip = BaseDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(roundtrip.source.mode, BaseSourceMode::Manual);
+        assert_eq!(roundtrip.source.files, vec!["papers/a.pdf", "papers/b.pdf"]);
+    }
+
+    #[test]
+    fn relocate_paths_updates_manual_files_and_auto_folder() {
+        let mut manual = BaseDocument::default_manual([
+            "papers/sub/a.pdf",
+            "drafts/main.tex",
+        ]);
+        assert!(manual.source.relocate_paths(&[("papers".into(), "archive/2026".into())], true));
+        assert_eq!(
+            manual.source.files,
+            vec!["archive/2026/sub/a.pdf", "drafts/main.tex"]
+        );
+        assert!(manual.source.relocate_paths(
+            &[("drafts/main.tex".into(), "drafts/final.tex".into())],
+            false
+        ));
+        assert_eq!(
+            manual.source.files,
+            vec!["archive/2026/sub/a.pdf", "drafts/final.tex"]
+        );
+        assert!(!manual.source.relocate_paths(&[("other.md".into(), "x.md".into())], false));
+
+        let mut auto = BaseDocument::default_for_folder(Some("papers/sub"));
+        assert!(auto.source.relocate_paths(&[("papers".into(), "lit".into())], true));
+        assert_eq!(auto.source.folder.as_deref(), Some("lit/sub"));
+    }
+
+    #[test]
+    fn relocation_preserves_view_extensions_and_replays_without_changes() {
+        let raw = r#"{"source":{"mode":"manual","files":["a//./b.md","new/b.md","c.md"],"extra":42},"views":[],"future":true}"#;
+        let original = BaseDocument::from_json(raw).unwrap().source;
+        let mut source = original.clone();
+        let moves = [("a".into(), "new".into())];
+        assert!(source.relocate_paths(&moves, true));
+        assert_eq!(source.files, ["new/b.md", "c.md"]);
+        assert_eq!(source.membership_delta(&original), (0, 1));
+        let json = source.patch_json(raw, &original).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(saved["future"], true);
+        assert_eq!(saved["source"]["extra"], 42);
+        assert_eq!(saved["views"], serde_json::json!([]));
+        let mut replay = BaseDocument::from_json(&json).unwrap().source;
+        assert_eq!(replay, source);
+        assert!(!replay.relocate_paths(&moves, true));
+        assert_eq!(replay.membership_delta(&source), (0, 0));
+    }
+
+    #[test]
+    fn tracking_rejects_outside_paths_and_removes_files_renamed_to_bases() {
+        let mut source = BaseDocument::default_manual([
+            "../a.md", "/a.md", "C:/a.md", "sub/../a.md", "keep.md", "note.md",
+        ]).source;
+        assert_eq!(source.files, ["keep.md", "note.md"]);
+        assert!(source.relocate_paths(&[("note.md".into(), "note.base".into())], false));
+        assert_eq!(source.files, ["keep.md"]);
+    }
+
+    #[test]
+    fn missing_files_reports_and_prunes_deleted_entries() {
+        let mut doc = BaseDocument::default_manual(["a.md", "gone.pdf", "b.tex"]);
+        let rows = vec![row("a.md", FileKind::Markdown), row("b.tex", FileKind::Text)];
+        let missing = doc.source.missing_files(&rows);
+        assert_eq!(missing, vec!["gone.pdf".to_owned()]);
+        assert_eq!(doc.source.remove_files(missing), 1);
+        assert_eq!(doc.source.files, vec!["a.md", "b.tex"]);
+    }
 }

@@ -1,9 +1,12 @@
 //! Workspace coordination for `.base` tabs, instant folder/project database views,
 //! property write-back, and path relocation.
 
+mod tracking;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -395,6 +398,7 @@ impl Workspace {
         pane.update(cx, |pane, cx| {
             pane.set_snapshot(
                 self.database.rows.clone(),
+                self.database.rows_current,
                 self.tags.snapshot().tags.clone(),
                 self.database.schemas.clone(),
                 self.tree.folders().to_vec(),
@@ -734,7 +738,7 @@ impl Workspace {
                 properties,
                 open_in_reading_pane,
             } => {
-                if let Err(error) = self.create_file_from_database(
+                match self.create_file_from_database(
                     folder.as_deref(),
                     title,
                     ext,
@@ -743,7 +747,16 @@ impl Workspace {
                     window,
                     cx,
                 ) {
-                    self.report(error, cx);
+                    Ok(created_path) => {
+                        if let Some(pane) = source_pane
+                            && pane.read(cx).document().source.is_manual()
+                        {
+                            pane.update(cx, |pane, cx| {
+                                pane.add_tracked_files([created_path], cx);
+                            });
+                        }
+                    }
+                    Err(error) => self.report(error, cx),
                 }
             }
             DatabaseEvent::RenameFile { path, new_name } => {
@@ -782,6 +795,42 @@ impl Workspace {
                     } else if *focus_table && let Some(pane) = source_pane {
                         pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
+                }
+            }
+            DatabaseEvent::DropProjectPaths {
+                paths,
+                source_project,
+            } => {
+                if let Some(pane) = source_pane {
+                    self.drop_paths_into_database_pane(pane, paths, source_project.as_deref(), cx);
+                }
+            }
+            DatabaseEvent::DropProjectFolder {
+                folder,
+                source_project,
+            } => {
+                if let Some(pane) = source_pane {
+                    self.drop_folder_into_database_pane(pane, folder, source_project, cx);
+                }
+            }
+            DatabaseEvent::PruneMissingFiles(paths) => {
+                if let Some(pane) = source_pane
+                    && let Some(project) = self.projects.directory()
+                    && self.database.rows_current
+                {
+                    let root = project.root_path();
+                    let mut missing = Vec::new();
+                    for path in paths {
+                        match root.join(path).try_exists() {
+                            Ok(false) => missing.push(path.clone()),
+                            Ok(true) => {}
+                            Err(error) => {
+                                self.report(error, cx);
+                                return;
+                            }
+                        }
+                    }
+                    pane.update(cx, |pane, cx| pane.remove_tracked_files(&missing, cx));
                 }
             }
             DatabaseEvent::RequestRefresh => {
@@ -948,7 +997,7 @@ impl Workspace {
         open_in_reading_pane: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<()> {
+    ) -> io::Result<String> {
         let Some(project) = self.projects.directory() else {
             return Err(io::Error::other(
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
@@ -1000,15 +1049,19 @@ impl Workspace {
             Some(num) => format!("{stem} {num}.{clean_ext}"),
         };
         let file = match clean_ext.as_str() {
+            "md" => {
+                let (file, mut handle) = files::create_untitled_open(&root, folder, make_name)?;
+                let title = title_from_rel_path(&file.path);
+                let content = build_new_markdown_with_frontmatter(&title, properties);
+                if let Err(error) = handle.write_all(content.as_bytes()) {
+                    self.report(format!("已创建 {}，正文写入失败：{error}", file.path), cx);
+                }
+                file
+            }
             "canvas" => super::documents::create_canvas_in(&root, folder, make_name)?,
             "base" => super::documents::create_base_in(&root, folder, make_name)?,
             _ => files::create_untitled_in(&root, folder, make_name)?,
         };
-        if clean_ext == "md" {
-            let display_title = title_from_rel_path(&file.path);
-            let content = build_new_markdown_with_frontmatter(&display_title, properties);
-            fs::write(files::project_path(&root, &file.path)?, content)?;
-        }
         let full = root.join(&file.path);
         self.tree.insert_file(file.clone());
         if let Some(dir) = normalized_folder.as_deref() {
@@ -1027,13 +1080,16 @@ impl Workspace {
             let changes: Vec<_> = properties.iter()
                 .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))
                 .collect();
-            store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &full, &changes)
-                .map_err(io::Error::other)?;
+            if let Err(error) = store::set_non_md_properties(
+                &storage::project_metadata_path(&root), &file.path, &full, &changes,
+            ) {
+                self.report(format!("已创建 {}，属性写入失败：{error}", file.path), cx);
+            }
         }
         if open_in_reading_pane {
             self.open_reading_pane(&file, window, cx);
         }
-        Ok(())
+        Ok(file.path)
     }
 
     pub(super) fn relocate_database_properties(
@@ -1049,7 +1105,7 @@ impl Workspace {
         if let Err(error) = db.and_then(|db| store::relocate_paths(&db, moves, is_folder)) {
             self.report(error, cx);
         }
+        self.relocate_base_files(moves, is_folder, cx);
         self.mark_database_dirty(cx);
     }
-
 }

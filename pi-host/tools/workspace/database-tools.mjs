@@ -115,14 +115,16 @@ export function databaseTools(request) {
     {
       name: 'folio_database_create_base',
       label: '创建 .base 数据库视图文件',
-      description: '在项目内创建 .base 文档数据库视图文件（可配置数据源范围、字段 schema 与表格/看板多视图）。',
+      description: '在项目内创建 .base 文档数据库视图文件（支持 auto 按目录/标签/类型自动收集，或 manual 自选跟踪文件清单，以及字段 schema 与多视图配置）。',
       parameters: parameters({
         path: basePath,
         source: Type.Optional(parameters({
+          mode: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('manual')])),
           folder: Type.Optional(Type.Union([Type.String(), Type.Null()])),
           include_subfolders: Type.Optional(Type.Boolean()),
           tags: Type.Optional(Type.Array(Type.String())),
           file_kinds: Type.Optional(Type.Array(Type.String())),
+          files: Type.Optional(Type.Array(relPath)),
         })),
         properties: Type.Optional(Type.Array(parameters({
           key: Type.String({ minLength: 1 }),
@@ -137,6 +139,19 @@ export function databaseTools(request) {
         overwrite: Type.Optional(Type.Boolean()),
       }),
       execute: call('create_base'),
+    },
+    {
+      name: 'folio_database_update_base_files',
+      label: '更新 .base 自选跟踪文件列表',
+      description: '更新已有 .base 的跟踪清单。set_files 替换清单并优先于增删，否则先添加再移出。添加或重置默认切到 manual，可显式指定 mode。added 和 removed 为实际净增减数。原文件保持不变。',
+      parameters: parameters({
+        path: basePath,
+        mode: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('manual')])),
+        add_files: Type.Optional(Type.Array(relPath)),
+        remove_files: Type.Optional(Type.Array(relPath)),
+        set_files: Type.Optional(Type.Array(relPath)),
+      }),
+      execute: call('update_base_files'),
     },
   ];
 }

@@ -21,7 +21,36 @@ pub const BTN_SORT: BiText = BiText::new("排序", "Sort");
 pub const BTN_GROUP: BiText = BiText::new("分组", "Group");
 pub const BTN_COLUMNS: BiText = BiText::new("字段", "Fields");
 pub const BTN_NEW_NOTE: BiText = BiText::new("新建文件", "New File");
+pub const BTN_NEW_SHORT: BiText = BiText::new("新建", "New");
+pub const BTN_ADD_FILES: BiText = BiText::new("添加文件", "Add Files");
 pub const BTN_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add Property");
+
+pub const SOURCE_POP_TITLE: BiText = BiText::new("数据源", "Data Source");
+pub const SOURCE_MODE_MANUAL: BiText = BiText::new("自选清单", "Manual List");
+pub const SOURCE_MODE_AUTO: BiText = BiText::new("自动规则", "Auto Scope");
+pub const SOURCE_MANUAL_SUB: BiText = BiText::new("手动增删任意文件", "Pick files manually");
+pub const SOURCE_AUTO_SUB: BiText = BiText::new("随目录自动同步", "Sync from folder");
+pub const SOURCE_ALL_PROJECT: BiText = BiText::new("全项目", "All Project");
+pub const SOURCE_INCLUDE_SUBFOLDERS: BiText = BiText::new("包含子文件夹", "Include subfolders");
+pub const PICKER_SEARCH_PLACEHOLDER: BiText =
+    BiText::new("搜索要添加的文件…", "Search files to add…");
+pub const PICKER_EMPTY: BiText = BiText::new("没有可添加的文件", "No matching files");
+pub const PICKER_FILTER_FOLDER: BiText = BiText::new("目录", "Folder");
+pub const PICKER_FILTER_ALL_FOLDERS: BiText = BiText::new("全部目录", "All folders");
+pub const PICKER_FILTER_KIND: BiText = BiText::new("类型", "Type");
+pub const PICKER_FILTER_ALL_KINDS: BiText = BiText::new("全部类型", "All types");
+pub const PICKER_FILTER_TAG: BiText = BiText::new("标签", "Tags");
+pub const PICKER_FILTER_ALL_TAGS: BiText = BiText::new("全部标签", "All tags");
+pub const PICKER_SELECT_VISIBLE: BiText = BiText::new("全选当前结果", "Select all shown");
+pub const PICKER_DESELECT_VISIBLE: BiText = BiText::new("取消全选当前结果", "Deselect all shown");
+pub const PICKER_CLEAR_FILTERS: BiText = BiText::new("清除筛选", "Clear filters");
+pub const ROW_MENU_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
+pub const ROW_UNTRACK_TOOLTIP: BiText = BiText::new("移出此表（保留原文件）", "Remove from View (keeps file)");
+pub const BTN_BATCH_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
+pub const EMPTY_MANUAL_HINT: BiText = BiText::new("暂无跟踪文件，可添加或从左侧拖入", "No tracked files yet — add or drop files here");
+pub const MENU_ADD_TO_DATABASE: BiText = BiText::new("添加到数据库", "Add to Database");
+pub const MENU_NEW_MANUAL_BASE: BiText = BiText::new("新建自选数据库…", "New Manual Database…");
+pub const DEFAULT_MANUAL_BASE_NAME: BiText = BiText::new("自选追踪", "Tracked Files");
 
 pub const LOGIC_ALL: BiText = BiText::new("所有", "all");
 pub const LOGIC_ANY: BiText = BiText::new("任一", "any");
@@ -58,6 +87,7 @@ pub const BTN_BATCH_MOVE: BiText = BiText::new("移动到目录…", "Move to Fo
 pub const BTN_BATCH_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…");
 pub const BTN_MANAGE_TAGS: BiText = BiText::new("管理标签", "Manage Tags");
 pub const BTN_BATCH_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
+pub const DRAG_UNTRACK: BiText = BiText::new("→ 移出此表", "→ Remove from View");
 pub const DRAG_MOVE_FOLDER: BiText = BiText::new("→ 移动到目录", "→ Move to Folder");
 pub const DRAG_TRASH: BiText = BiText::new("→ 移入回收站", "→ Move to Trash");
 pub const BTN_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");
@@ -133,6 +163,52 @@ pub fn doc_count_label(shown: usize, total: usize) -> String {
         format!("{total}")
     } else {
         format!("{shown}/{total}")
+    }
+}
+
+pub fn source_folder_capsule(folder: Option<&str>) -> String {
+    match (locale(), folder.filter(|s| !s.is_empty())) {
+        (Locale::ZhCn, Some(f)) => format!("目录 · {f}"),
+        (Locale::ZhCn, None) => "全项目".to_owned(),
+        (Locale::En, Some(f)) => format!("Folder · {f}"),
+        (Locale::En, None) => "All Project".to_owned(),
+    }
+}
+
+pub fn convert_to_manual_label(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("转为自选清单（保留当前 {count} 篇）"),
+        Locale::En => format!("Convert to Manual ({count} files)"),
+    }
+}
+
+pub fn missing_files_prune_label(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("清理 {count} 个已失效文件"),
+        Locale::En => format!("Remove {count} missing files"),
+    }
+}
+
+pub fn picker_add_confirm(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("加入 ({count})"),
+        Locale::En => format!("Add ({count})"),
+    }
+}
+
+pub fn picker_kind_label(kind: crate::files::FileKind) -> &'static str {
+    use crate::files::FileKind;
+    match (locale(), kind) {
+        (_, FileKind::Markdown) => "Markdown",
+        (_, FileKind::Pdf) => "PDF",
+        (_, FileKind::Canvas) => "Canvas",
+        (_, FileKind::Drawio) => "Draw.io",
+        (_, FileKind::Html) => "HTML",
+        (Locale::ZhCn, FileKind::Image) => "图片",
+        (Locale::En, FileKind::Image) => "Image",
+        (Locale::ZhCn, FileKind::Text) => "文本 / 代码",
+        (Locale::En, FileKind::Text) => "Text / Code",
+        (_, FileKind::Base) => "Base",
     }
 }
 

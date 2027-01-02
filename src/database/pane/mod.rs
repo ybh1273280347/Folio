@@ -15,10 +15,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::AtomicBool,
-    },
+    sync::{Arc, Mutex},
 };
 
 use gpui::{
@@ -45,6 +42,8 @@ pub struct DatabasePane {
     pub(crate) last_synced_json: String,
     pub(crate) parse_error: Option<String>,
     pub(crate) rows: Arc<Vec<DocumentRow>>,
+    pub(crate) rows_current: bool,
+    pub(crate) missing_files: Vec<String>,
     pub(crate) project_folders: Vec<String>,
     pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tags: Vec<Tag>,
@@ -88,6 +87,13 @@ pub struct DatabasePane {
     pub(crate) new_file_ext: &'static str,
     pub(crate) new_file_folder_input: Entity<InputState>,
     pub(crate) new_file_open_preview: bool,
+    pub(crate) file_picker_search_input: Entity<InputState>,
+    pub(crate) file_picker_selected: std::collections::BTreeSet<String>,
+    pub(crate) file_picker_folder_filter: Option<String>,
+    pub(crate) file_picker_kind_filters: std::collections::BTreeSet<crate::files::FileKind>,
+    pub(crate) file_picker_tag_filters: std::collections::BTreeSet<String>,
+    pub(crate) file_picker_scroll: ScrollHandle,
+    pub(crate) source_folder_scroll: ScrollHandle,
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
     pub(crate) col_resize_hover: Option<ColumnKey>,
     pub(crate) col_drag: Option<ColumnDragState>,
@@ -97,7 +103,8 @@ pub struct DatabasePane {
     pub(crate) table_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) suppress_next_th_click: bool,
     pub(crate) col_insert_hover: Option<usize>,
-    pub(crate) dragging_rows: Arc<AtomicBool>,
+    pub(crate) dragged_paths: Vec<String>,
+    pub(crate) batch_untrack_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) batch_move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) batch_trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) overlay: ActiveOverlay,
@@ -566,12 +573,24 @@ impl DatabasePane {
         })
         .detach();
 
+        let file_picker_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::PICKER_SEARCH_PLACEHOLDER.get())
+        });
+        cx.subscribe(&file_picker_search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
         Self {
             mode,
             document,
             last_synced_json,
             parse_error,
             rows: Arc::new(Vec::new()),
+            rows_current: false,
+            missing_files: Vec::new(),
             project_folders: Vec::new(),
             project_schemas: Vec::new(),
             tags: Vec::new(),
@@ -614,6 +633,13 @@ impl DatabasePane {
             new_file_ext: "md",
             new_file_folder_input,
             new_file_open_preview: false,
+            file_picker_search_input,
+            file_picker_selected: std::collections::BTreeSet::new(),
+            file_picker_folder_filter: None,
+            file_picker_kind_filters: std::collections::BTreeSet::new(),
+            file_picker_tag_filters: std::collections::BTreeSet::new(),
+            file_picker_scroll: ScrollHandle::new(),
+            source_folder_scroll: ScrollHandle::new(),
             col_resize: None,
             col_resize_hover: None,
             col_drag: None,
@@ -623,7 +649,8 @@ impl DatabasePane {
             table_bounds: Rc::new(Cell::new(Bounds::default())),
             suppress_next_th_click: false,
             col_insert_hover: None,
-            dragging_rows: Arc::new(AtomicBool::new(false)),
+            dragged_paths: Vec::new(),
+            batch_untrack_bounds: Arc::new(Mutex::new(None)),
             batch_move_bounds: Arc::new(Mutex::new(None)),
             batch_trash_bounds: Arc::new(Mutex::new(None)),
             overlay: ActiveOverlay::None,
@@ -697,20 +724,28 @@ impl DatabasePane {
     pub fn set_snapshot(
         &mut self,
         rows: Arc<Vec<DocumentRow>>,
+        rows_current: bool,
         tags: Vec<Tag>,
         schemas: Vec<PropertySchema>,
         folders: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let query_changed = !Arc::ptr_eq(&self.rows, &rows) || self.project_schemas != schemas;
+        let query_changed = !Arc::ptr_eq(&self.rows, &rows)
+            || self.rows_current != rows_current || self.project_schemas != schemas;
+        self.rows_current = rows_current;
+        if query_changed {
+            self.dragged_paths.clear();
+        }
         self.rows = rows;
         self.tags = tags;
         self.project_schemas = schemas;
         self.project_folders = folders;
-        if query_changed && (!self.selected_rows.is_empty() || self.selection_anchor.is_some()) {
+        if query_changed && rows_current && (!self.selected_rows.is_empty()
+            || !self.file_picker_selected.is_empty() || self.selection_anchor.is_some()) {
             let live: std::collections::HashSet<&str> =
                 self.rows.iter().map(|r| r.path.as_str()).collect();
             self.selected_rows.retain(|p| live.contains(p.as_str()));
+            self.file_picker_selected.retain(|p| live.contains(p.as_str()));
             if let Some((anchor, _)) = &self.selection_anchor
                 && !live.contains(anchor.as_str())
             {
@@ -742,6 +777,7 @@ impl DatabasePane {
             return;
         }
         self.last_synced_json = text.to_owned();
+        self.dragged_paths.clear();
         match BaseDocument::from_json(text) {
             Ok(mut doc) => {
                 doc.sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
@@ -808,6 +844,9 @@ impl DatabasePane {
         });
         self.new_file_folder_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_PATH.get(), window, cx);
+        });
+        self.file_picker_search_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PICKER_SEARCH_PLACEHOLDER.get(), window, cx);
         });
         cx.notify();
     }

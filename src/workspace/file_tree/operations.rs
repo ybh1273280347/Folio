@@ -394,7 +394,7 @@ impl Workspace {
         self.move_project_document_files(&root, relatives.iter().map(String::as_str), &folder, window, cx)
     }
 
-    pub(super) fn move_tree_files(&mut self, dragged: &crate::terminal::DraggedPaths, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+    pub(super) fn move_tree_files(&mut self, dragged: &crate::files::DraggedPaths, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let project = self.projects.directory().ok_or_else(|| io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get()))?;
         if dragged.1.as_deref() != Some(project.id.as_str()) {
             return Err(io::Error::other(crate::i18n::workspace::ERR_MOVE_SAME_PROJECT_FILE_ONLY.get()));
@@ -411,7 +411,7 @@ impl Workspace {
         self.move_project_document_files(&root, relatives.iter().map(String::as_str), folder, window, cx)
     }
 
-    pub(super) fn move_tree_folder(&mut self, dragged: &crate::terminal::DraggedFolder, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+    pub(super) fn move_tree_folder(&mut self, dragged: &crate::files::DraggedFolder, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let project = self.projects.directory().ok_or_else(|| io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get()))?;
         if dragged.1 != project.id {
             return Err(io::Error::other(crate::i18n::workspace::ERR_MOVE_SAME_PROJECT_FOLDER_ONLY.get()));
@@ -631,7 +631,7 @@ impl Workspace {
         palette: crate::theme::Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        use crate::terminal::{DraggedFolder, DraggedPaths};
+        use crate::files::{DraggedFolder, DraggedPaths};
         use gpui_kit::ExternalPaths;
 
         let destination = if is_file {

@@ -46,7 +46,7 @@ use types::*;
 use crate::math::{MathDisplaySize, MathReady, MathRenderer};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::model::{AppSettings, ToolExecutionView};
-use crate::terminal::{DraggedFolder, DraggedPaths};
+use crate::files::{DraggedFolder, DraggedPaths};
 use crate::theme::{Palette, color as theme_color, palette as active_palette};
 use crate::ui::{RADIUS, SPACING};
 use crate::markdown::{LinkHost, LinkPopover, LinkPopoverView, LinkTrigger};

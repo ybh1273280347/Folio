@@ -486,10 +486,12 @@ impl DatabasePane {
                 let p_tab = path.clone();
                 let p_split = path.clone();
                 let p_tags = path.clone();
+                let p_untrack = path.clone();
                 let p_rename = path.clone();
                 let p_move = path.clone();
                 let p_delete = path.clone();
                 let rename_group = group.clone();
+                let is_manual = self.document.source.is_manual();
 
                 let card = popover_card("db-row-menu")
                     .w(px(192.))
@@ -497,6 +499,25 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.none)
+                    .when(is_manual, |menu| {
+                        menu.child(self.menu_action_row(
+                            "db-row-act-untrack",
+                            IconName::Close,
+                            i18n_db::ROW_MENU_UNTRACK.get(),
+                            db_type.header,
+                            move |this, cx| {
+                                this.remove_tracked_files(std::slice::from_ref(&p_untrack), cx);
+                                this.close_overlay(None, cx);
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .my(SPACING.inline_tight)
+                                .h(px(1.))
+                                .bg(palette.subtle_divider()),
+                        )
+                    })
                     .child(self.menu_action_row(
                         "db-row-act-open-tab",
                         IconName::ExternalLink,

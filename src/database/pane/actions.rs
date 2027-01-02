@@ -86,6 +86,15 @@ impl DatabasePane {
         }
     }
 
+    pub(super) fn take_dragged_paths(
+        &mut self,
+        drag: &super::DatabaseRowDrag,
+        cx: &Context<Self>,
+    ) -> Option<Vec<String>> {
+        (drag.owner == cx.entity_id() && !self.dragged_paths.is_empty())
+            .then(|| std::mem::take(&mut self.dragged_paths))
+    }
+
     pub(crate) fn selected_paths_in_order(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.selected_rows.len());
         let mut seen = std::collections::HashSet::with_capacity(self.selected_rows.len());
@@ -203,6 +212,10 @@ impl DatabasePane {
         self.tag_manager_creating = false;
         self.tag_manager_renaming = None;
         self.tag_manager_coloring = None;
+        self.file_picker_selected.clear();
+        self.file_picker_folder_filter = None;
+        self.file_picker_kind_filters.clear();
+        self.file_picker_tag_filters.clear();
         if let Some(window) = window {
             self.focus_handle.focus(window, cx);
         }
@@ -256,6 +269,11 @@ impl DatabasePane {
     }
 
     pub(crate) fn recompute_query(&mut self) {
+        self.missing_files = if self.rows_current {
+            self.document.source.missing_files(&self.rows)
+        } else {
+            Vec::new()
+        };
         self.query_result = execute_query(
             &self.rows,
             &self.document,
@@ -934,6 +952,132 @@ impl DatabasePane {
         self.recompute_query();
         self.emit_document_change(cx);
         self.close_overlay(None, cx);
+    }
+
+    pub(crate) fn open_add_files_overlay(
+        &mut self,
+        trigger_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == ActiveOverlay::AddFiles
+            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
+        {
+            self.close_overlay(Some(window), cx);
+            return;
+        }
+        self.file_picker_selected.clear();
+        self.file_picker_folder_filter = None;
+        self.file_picker_kind_filters.clear();
+        self.file_picker_tag_filters.clear();
+        self.file_picker_search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        self.open_anchored_overlay(trigger_key, false, false, ActiveOverlay::AddFiles, cx);
+    }
+
+    pub(crate) fn add_tracked_files<I, S>(&mut self, paths: I, cx: &mut Context<Self>) -> usize
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        if !self.document.source.is_manual() {
+            return 0;
+        }
+        let added = self.document.source.add_files(paths);
+        if added > 0 {
+            self.document
+                .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+            self.recompute_query();
+            self.emit_document_change(cx);
+            cx.notify();
+        }
+        added
+    }
+
+    pub(crate) fn remove_tracked_files(&mut self, paths: &[String], cx: &mut Context<Self>) -> usize {
+        if !self.document.source.is_manual() {
+            return 0;
+        }
+        let removed = self.document.source.remove_files(paths);
+        if removed > 0 {
+            for path in paths {
+                self.selected_rows.remove(path);
+                if self
+                    .selected_cell
+                    .as_ref()
+                    .is_some_and(|(p, _, _)| p == path)
+                {
+                    self.selected_cell = None;
+                }
+            }
+            self.recompute_query();
+            self.emit_document_change(cx);
+            cx.notify();
+        }
+        removed
+    }
+
+    pub(crate) fn set_source_mode(&mut self, mode: model::BaseSourceMode, cx: &mut Context<Self>) {
+        if self.document.source.mode == mode {
+            return;
+        }
+        self.document.source.mode = mode;
+        self.selected_rows.clear();
+        self.selection_anchor = None;
+        self.document
+            .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+        self.recompute_query();
+        self.emit_document_change(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn convert_auto_to_manual(&mut self, cx: &mut Context<Self>) {
+        let mut captured: Vec<String> = Vec::new();
+        for group in &self.query_result.groups {
+            for &idx in &group.row_indices {
+                if let Some(row) = self.rows.get(idx) {
+                    captured.push(row.path.clone());
+                }
+            }
+        }
+        self.document.source.mode = model::BaseSourceMode::Manual;
+        self.document.source.set_files(captured);
+        self.selected_rows.clear();
+        self.selection_anchor = None;
+        self.document
+            .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+        self.recompute_query();
+        self.emit_document_change(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_source_folder(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+        let normalized = folder
+            .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
+            .filter(|f| !f.is_empty());
+        if self.document.source.folder == normalized && self.document.source.mode.is_auto() {
+            return;
+        }
+        self.document.source.mode = model::BaseSourceMode::Auto;
+        self.document.source.folder = normalized;
+        self.selected_rows.clear();
+        self.selection_anchor = None;
+        self.document
+            .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+        self.recompute_query();
+        self.emit_document_change(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_include_subfolders(&mut self, cx: &mut Context<Self>) {
+        self.document.source.include_subfolders = !self.document.source.include_subfolders;
+        self.document
+            .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+        self.recompute_query();
+        self.emit_document_change(cx);
+        cx.notify();
     }
 
     pub(crate) fn open_new_note_overlay(
