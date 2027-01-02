@@ -49,6 +49,8 @@ impl ScholarPane {
         let mut card = div()
             .id(SharedString::from(format!("scholar-card-{idx}")))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .px(SPACING.inset)
             .py(SPACING.inset_surface)
             .when(idx > 0, |el| el.border_t_1().border_color(divider))
@@ -99,20 +101,23 @@ impl ScholarPane {
                 }),
         );
 
-        // Row 2: Authors (selectable, expandable if >6)
+        // Row 2: Authors (selectable, wraps cleanly within narrow panes, expandable if >6)
         if !shown_authors.is_empty() {
             let auth_key = card_data.paper_key.clone();
             card = card.child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .flex_wrap()
+                    .items_start()
                     .gap(SPACING.inline_tight)
                     .text_size(px(12.5))
+                    .line_height(relative(1.42))
                     .text_color(muted)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .cursor(CursorStyle::IBeam)
                             .child(
                                 SelectableText::new(
@@ -128,7 +133,9 @@ impl ScholarPane {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("scholar-more-auth-{idx}")))
+                                .flex_shrink_0()
                                 .px(px(5.))
+                                .py(px(1.))
                                 .rounded(RADIUS.chip)
                                 .cursor_pointer()
                                 .text_size(px(11.5))
@@ -150,41 +157,55 @@ impl ScholarPane {
             );
         }
 
-        // Row 3: Metadata line + read-only citation metric (selectable, not styled as a button)
+        // Row 3: Highlighted citation count badge + wrapping metadata line
         if !card_data.meta_line.is_empty() || card_data.citations_label.is_some() {
+            let cite_bg = if palette.is_dark() {
+                fg_alpha(0xf59e0b, 0.16)
+            } else {
+                fg_alpha(0xd97706, 0.11)
+            };
+            let cite_fg = gpui_kit::rgb(if palette.is_dark() { 0xfbbf24 } else { 0xb45309 });
+
             let mut meta_row = div()
                 .w_full()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .flex_wrap()
+                .items_start()
                 .gap(SPACING.inline)
                 .text_size(px(12.))
+                .line_height(relative(1.42))
                 .text_color(muted);
 
             if let Some(cites_label) = &card_data.citations_label {
                 meta_row = meta_row.child(
                     div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.5))
+                        .rounded(RADIUS.chip)
+                        .bg(cite_bg)
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .font_medium()
-                        .text_color(text)
+                        .text_size(px(11.5))
+                        .font_semibold()
+                        .text_color(cite_fg)
                         .child(
                             gpui_kit::component::Icon::empty()
                                 .path("icons/folio-quote.svg")
-                                .size(px(11.5))
-                                .text_color(muted),
+                                .size(px(11.))
+                                .text_color(cite_fg),
                         )
                         .child(cites_label.clone()),
                 );
             }
 
             if !card_data.meta_line.is_empty() {
-                if card_data.citations_label.is_some() {
-                    meta_row = meta_row.child("·");
-                }
                 meta_row = meta_row.child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(card_data.citations_label.is_some(), |d| d.pt(px(1.5)))
                         .cursor(CursorStyle::IBeam)
                         .child(
                             SelectableText::new(
@@ -251,12 +272,14 @@ impl ScholarPane {
             card = card.child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .text_size(px(12.5))
                             .line_height(relative(1.52))
                             .text_color(fg_alpha(palette.text, 0.86))
@@ -301,6 +324,8 @@ impl ScholarPane {
         {
             card = card.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .pt(px(2.))
                     .text_size(px(11.5))
                     .text_color(muted)

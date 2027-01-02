@@ -20,7 +20,26 @@ pub const FILTER_YEAR_ALL: BiText = BiText::new("年份不限", "Any Year");
 pub const FILTER_YEAR_1Y: BiText = BiText::new("近 1 年", "Past Year");
 pub const FILTER_YEAR_3Y: BiText = BiText::new("近 3 年", "Past 3 Years");
 pub const FILTER_YEAR_5Y: BiText = BiText::new("近 5 年", "Past 5 Years");
-pub const FILTER_YEAR_2020: BiText = BiText::new("2020 年起", "Since 2020");
+pub const FILTER_YEAR_10Y: BiText = BiText::new("近 10 年", "Past 10 Years");
+pub const FILTER_YEAR_CUSTOM: BiText = BiText::new("自定义范围", "Custom Range");
+pub const FILTER_YEAR_FROM_PH: BiText = BiText::new("起始年", "From");
+pub const FILTER_YEAR_TO_PH: BiText = BiText::new("结束年", "To");
+pub const FILTER_YEAR_APPLY: BiText = BiText::new("应用年份范围", "Apply Year Range");
+pub const FILTER_YEAR_INVALID: BiText =
+    BiText::new("请输入 4 位年份（如 2022）", "Enter a 4-digit year (e.g. 2022)");
+
+pub fn filter_year_custom_label(from: Option<i32>, to: Option<i32>) -> String {
+    match (locale(), from, to) {
+        (Locale::ZhCn, Some(a), Some(b)) if a == b => format!("{a} 年"),
+        (Locale::En, Some(a), Some(b)) if a == b => format!("{a}"),
+        (_, Some(a), Some(b)) => format!("{a}–{b}"),
+        (Locale::ZhCn, Some(a), None) => format!("{a} 年起"),
+        (Locale::En, Some(a), None) => format!("Since {a}"),
+        (Locale::ZhCn, None, Some(b)) => format!("{b} 年前"),
+        (Locale::En, None, Some(b)) => format!("Up to {b}"),
+        (_, None, None) => FILTER_YEAR_ALL.get().to_owned(),
+    }
+}
 pub const FILTER_PDF_ONLY: BiText = BiText::new("仅含 PDF", "Has PDF");
 
 pub const SORT_RELEVANCE: BiText = BiText::new("相关度", "Relevance");

@@ -215,35 +215,68 @@ const CS_CATEGORIES: &[(&str, Option<&str>)] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum YearPreset {
+enum YearFilter {
     Any,
     PastYear,
     Past3Years,
     Past5Years,
-    Since2020,
+    Past10Years,
+    Custom { from: Option<i32>, to: Option<i32> },
 }
 
-impl YearPreset {
-    fn label(self) -> &'static str {
+impl YearFilter {
+    fn label(self) -> String {
         match self {
-            Self::Any => s::FILTER_YEAR_ALL.get(),
-            Self::PastYear => s::FILTER_YEAR_1Y.get(),
-            Self::Past3Years => s::FILTER_YEAR_3Y.get(),
-            Self::Past5Years => s::FILTER_YEAR_5Y.get(),
-            Self::Since2020 => s::FILTER_YEAR_2020.get(),
+            Self::Any => s::FILTER_YEAR_ALL.get().to_owned(),
+            Self::PastYear => s::FILTER_YEAR_1Y.get().to_owned(),
+            Self::Past3Years => s::FILTER_YEAR_3Y.get().to_owned(),
+            Self::Past5Years => s::FILTER_YEAR_5Y.get().to_owned(),
+            Self::Past10Years => s::FILTER_YEAR_10Y.get().to_owned(),
+            Self::Custom { from, to } => s::filter_year_custom_label(from, to),
         }
     }
 
-    fn year_from(self) -> Option<i32> {
+    fn bounds(self) -> (Option<i32>, Option<i32>) {
         let now_year = chrono::Utc::now().year();
         match self {
-            Self::Any => None,
-            Self::PastYear => Some(now_year - 1),
-            Self::Past3Years => Some(now_year - 3),
-            Self::Past5Years => Some(now_year - 5),
-            Self::Since2020 => Some(2020),
+            Self::Any => (None, None),
+            Self::PastYear => (Some(now_year - 1), None),
+            Self::Past3Years => (Some(now_year - 3), None),
+            Self::Past5Years => (Some(now_year - 5), None),
+            Self::Past10Years => (Some(now_year - 10), None),
+            Self::Custom { from, to } => (from, to),
         }
     }
+}
+
+fn parse_custom_year_range(
+    from_raw: &str,
+    to_raw: &str,
+    max_year: i32,
+) -> Result<(Option<i32>, Option<i32>), &'static str> {
+    let parse_one = |raw: &str| -> Result<Option<i32>, &'static str> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Ok(None);
+        }
+        if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid");
+        }
+        let y = s.parse::<i32>().map_err(|_| "invalid")?;
+        if !(1900..=max_year).contains(&y) {
+            return Err("invalid");
+        }
+        Ok(Some(y))
+    };
+    let mut from = parse_one(from_raw)?;
+    let mut to = parse_one(to_raw)?;
+    if let (Some(a), Some(b)) = (from, to)
+        && a > b
+    {
+        from = Some(b);
+        to = Some(a);
+    }
+    Ok((from, to))
 }
 
 pub struct ScholarPane {
@@ -258,7 +291,12 @@ pub struct ScholarPane {
 
     mode: SearchMode,
     filter: SearchFilter,
-    year_preset: YearPreset,
+    year_filter: YearFilter,
+    year_popover_open: bool,
+    year_popover_hovered: bool,
+    year_from_input: Entity<InputState>,
+    year_to_input: Entity<InputState>,
+    year_input_error: Option<String>,
     active_query: String,
 
     autocomplete_items: Vec<AutocompleteItem>,
@@ -361,6 +399,24 @@ impl ScholarPane {
         )
         .detach();
 
+        let year_from_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(s::FILTER_YEAR_FROM_PH.get())
+        });
+        let year_to_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(s::FILTER_YEAR_TO_PH.get())
+        });
+        for inp in [&year_from_input, &year_to_input] {
+            cx.subscribe_in(inp, window, |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_custom_year_range(cx);
+                } else if matches!(event, InputEvent::Change) && this.year_input_error.is_some() {
+                    this.year_input_error = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+
         Self {
             service,
             init_error,
@@ -371,7 +427,12 @@ impl ScholarPane {
             cite_scroll: ScrollHandle::new(),
             mode: SearchMode::Arxiv,
             filter: SearchFilter::default(),
-            year_preset: YearPreset::Any,
+            year_filter: YearFilter::Any,
+            year_popover_open: false,
+            year_popover_hovered: false,
+            year_from_input,
+            year_to_input,
+            year_input_error: None,
             active_query: String::new(),
             autocomplete_items: Vec::new(),
             autocomplete_open: false,
@@ -428,6 +489,12 @@ impl ScholarPane {
         };
         self.search_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        self.year_from_input.update(cx, |input, cx| {
+            input.set_placeholder(s::FILTER_YEAR_FROM_PH.get(), window, cx)
+        });
+        self.year_to_input.update(cx, |input, cx| {
+            input.set_placeholder(s::FILTER_YEAR_TO_PH.get(), window, cx)
+        });
         cx.notify();
     }
 
@@ -975,6 +1042,62 @@ impl ScholarPane {
         .detach();
     }
 
+    fn toggle_year_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.year_popover_open = !self.year_popover_open;
+        self.year_popover_hovered = false;
+        self.year_input_error = None;
+        if self.year_popover_open {
+            let from_text = self
+                .filter
+                .year_from
+                .map(|y| y.to_string())
+                .unwrap_or_default();
+            let to_text = self
+                .filter
+                .year_to
+                .map(|y| y.to_string())
+                .unwrap_or_default();
+            self.year_from_input
+                .update(cx, |inp, cx| inp.set_value(from_text, window, cx));
+            self.year_to_input
+                .update(cx, |inp, cx| inp.set_value(to_text, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn select_year_preset(&mut self, preset: YearFilter, cx: &mut Context<Self>) {
+        let (from, to) = preset.bounds();
+        self.year_filter = preset;
+        self.filter.year_from = from;
+        self.filter.year_to = to;
+        self.year_popover_open = false;
+        self.year_popover_hovered = false;
+        self.year_input_error = None;
+        self.rerun_active_query(false, cx);
+    }
+
+    fn apply_custom_year_range(&mut self, cx: &mut Context<Self>) {
+        let from_raw = self.year_from_input.read(cx).value().to_string();
+        let to_raw = self.year_to_input.read(cx).value().to_string();
+        let max_year = chrono::Utc::now().year() + 1;
+        match parse_custom_year_range(&from_raw, &to_raw, max_year) {
+            Ok((None, None)) => self.select_year_preset(YearFilter::Any, cx),
+            Ok((from, to)) => {
+                self.year_filter = YearFilter::Custom { from, to };
+                self.filter.year_from = from;
+                self.filter.year_to = to;
+                self.year_popover_open = false;
+                self.year_popover_hovered = false;
+                self.year_input_error = None;
+                self.rerun_active_query(false, cx);
+            }
+            Err(_) => {
+                self.year_input_error = Some(s::FILTER_YEAR_INVALID.get().to_owned());
+                cx.notify();
+            }
+        }
+    }
+
     fn rerun_active_query(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         if !self.active_query.trim().is_empty() {
             let q = self.active_query.clone();
@@ -1385,6 +1508,7 @@ impl Render for ScholarPane {
                 .collect();
             div()
                 .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .children(cards)
@@ -1403,10 +1527,18 @@ impl Render for ScholarPane {
                 if event.button != MouseButton::Left {
                     return;
                 }
-                if pane.selection_toolbar_hovered || pane.translate.is_hovered() {
+                if pane.selection_toolbar_hovered
+                    || pane.translate.is_hovered()
+                    || pane.year_popover_hovered
+                {
                     return;
                 }
                 let mut changed = false;
+                if pane.year_popover_open {
+                    pane.year_popover_open = false;
+                    pane.year_input_error = None;
+                    changed = true;
+                }
                 if pane.selection_toolbar.take().is_some() {
                     pane.selection_toolbar_hovered = false;
                     changed = true;
@@ -1466,6 +1598,12 @@ impl Render for ScholarPane {
                     if pane.cite_modal.is_some() {
                         pane.close_cite_modal(cx);
                         cx.stop_propagation();
+                    } else if pane.year_popover_open {
+                        pane.year_popover_open = false;
+                        pane.year_popover_hovered = false;
+                        pane.year_input_error = None;
+                        cx.notify();
+                        cx.stop_propagation();
                     } else if pane.translate.is_open() {
                         pane.translate.dismiss();
                         cx.notify();
@@ -1491,6 +1629,7 @@ impl Render for ScholarPane {
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .flex()
                             .justify_center()
                             .px(SPACING.group)
@@ -1498,6 +1637,7 @@ impl Render for ScholarPane {
                             .child(
                                 div()
                                     .w_full()
+                                    .min_w_0()
                                     .max_w(px(860.))
                                     .flex()
                                     .flex_col()
@@ -1683,47 +1823,165 @@ impl ScholarPane {
                 }
             });
 
-        let year_btn = Button::new("scholar-filter-year")
-            .ghost()
-            .compact()
-            .h(px(26.))
-            .px(SPACING.inset_compact)
-            .rounded(RADIUS.chip)
-            .bg(if self.year_preset != YearPreset::Any {
-                chip_active_bg
-            } else {
-                soft_bg
-            })
-            .text_size(px(12.))
-            .label(format!("{} ▾", self.year_preset.label()))
-            .folio_dropdown_menu({
-                let entity = pane_entity.clone();
-                let active = self.year_preset;
-                move |mut menu, _, _| {
-                    menu = menu.min_w(px(140.));
-                    for preset in [
-                        YearPreset::Any,
-                        YearPreset::PastYear,
-                        YearPreset::Past3Years,
-                        YearPreset::Past5Years,
-                        YearPreset::Since2020,
-                    ] {
-                        let e = entity.clone();
-                        menu = menu.item(
-                            FolioMenuItem::new(preset.label())
-                                .checked(active == preset)
-                                .on_click(move |_, _, cx| {
-                                    e.update(cx, |pane, cx| {
-                                        pane.year_preset = preset;
-                                        pane.filter.year_from = preset.year_from();
-                                        pane.rerun_active_query(false, cx);
-                                    });
-                                }),
-                        );
-                    }
-                    menu
+        let year_label = self.year_filter.label();
+        let year_active = self.year_filter != YearFilter::Any;
+        let year_popover = self.year_popover_open.then(|| {
+            let active = self.year_filter;
+            let text_c = gpui_kit::rgb(palette.text);
+            let hover_c = gpui_kit::rgb(palette.hover);
+            let divider_c = palette.subtle_divider();
+            let err_c = gpui_kit::rgb(if palette.is_dark() { 0xf87171 } else { 0xc53030 });
+            let mut panel = div()
+                .id("scholar-year-popover")
+                .w(px(216.))
+                .p(px(6.))
+                .rounded(RADIUS.card)
+                .bg(palette.elevated_surface())
+                .border_1()
+                .border_color(palette.card_border())
+                .shadow(palette.popover_shadow())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
+                    pane.year_popover_hovered = *hovered;
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            for preset in [
+                YearFilter::Any,
+                YearFilter::PastYear,
+                YearFilter::Past3Years,
+                YearFilter::Past5Years,
+                YearFilter::Past10Years,
+            ] {
+                let checked = active == preset;
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("scholar-yr-preset-{preset:?}")))
+                        .h(px(28.))
+                        .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.5))
+                        .text_color(text_c)
+                        .hover(move |st| st.bg(hover_c))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.select_year_preset(preset, cx);
+                        }))
+                        .child(preset.label())
+                        .when(checked, |row| {
+                            row.child(
+                                crate::ui::icon(IconName::Check)
+                                    .size(px(13.))
+                                    .text_color(accent),
+                            )
+                        }),
+                );
+            }
+
+            panel = panel
+                .child(div().my(px(4.)).h(px(1.)).w_full().bg(divider_c))
+                .child(
+                    div()
+                        .px(SPACING.inset_compact)
+                        .pt(px(2.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(s::FILTER_YEAR_CUSTOM.get()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(crate::ui::TextField::new(&self.year_from_input).compact()),
+                                )
+                                .child(div().text_size(px(12.)).text_color(muted).child("–"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(crate::ui::TextField::new(&self.year_to_input).compact()),
+                                )
+                                .child(with_folio_tooltip(
+                                    "scholar-year-apply-tip",
+                                    "scholar-year-pop",
+                                    s::FILTER_YEAR_APPLY.get(),
+                                    Button::new("scholar-year-apply")
+                                        .ghost()
+                                        .compact()
+                                        .size(px(26.))
+                                        .rounded(RADIUS.chip)
+                                        .bg(chip_active_bg)
+                                        .text_color(accent)
+                                        .icon(crate::ui::icon(IconName::Check).size(px(13.)))
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.apply_custom_year_range(cx);
+                                        })),
+                                )),
+                        )
+                        .when_some(self.year_input_error.clone(), |col, err| {
+                            col.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(err_c)
+                                    .child(err),
+                            )
+                        }),
+                );
+
+            deferred(
+                div()
+                    .absolute()
+                    .top(px(30.))
+                    .left_0()
+                    .child(panel),
+            )
+            .with_priority(20)
+        });
+
+        let year_btn = div()
+            .id("scholar-year-wrap")
+            .relative()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
+                if pane.year_popover_open {
+                    pane.year_popover_hovered = *hovered;
                 }
-            });
+            }))
+            .child(
+                Button::new("scholar-filter-year")
+                    .ghost()
+                    .compact()
+                    .h(px(26.))
+                    .px(SPACING.inset_compact)
+                    .rounded(RADIUS.chip)
+                    .bg(if year_active || self.year_popover_open {
+                        chip_active_bg
+                    } else {
+                        soft_bg
+                    })
+                    .text_size(px(12.))
+                    .label(format!("{year_label} ▾"))
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        pane.toggle_year_popover(window, cx);
+                    })),
+            )
+            .children(year_popover);
 
         let sort_btn = Button::new("scholar-filter-sort")
             .ghost()
@@ -1839,5 +2097,28 @@ impl ScholarPane {
             })
             .into_any_element()
     }
+}
 
+#[cfg(test)]
+mod year_filter_tests {
+    use super::parse_custom_year_range;
+
+    #[test]
+    fn parses_open_closed_swapped_and_invalid_year_ranges() {
+        assert_eq!(parse_custom_year_range("", "", 2028), Ok((None, None)));
+        assert_eq!(parse_custom_year_range("2018", "", 2028), Ok((Some(2018), None)));
+        assert_eq!(parse_custom_year_range("", "2022", 2028), Ok((None, Some(2022))));
+        assert_eq!(
+            parse_custom_year_range("2018", "2024", 2028),
+            Ok((Some(2018), Some(2024)))
+        );
+        // Reversed range auto-normalizes cleanly.
+        assert_eq!(
+            parse_custom_year_range("2025", "2019", 2028),
+            Ok((Some(2019), Some(2025)))
+        );
+        assert!(parse_custom_year_range("20", "", 2028).is_err());
+        assert!(parse_custom_year_range("abcd", "", 2028).is_err());
+        assert!(parse_custom_year_range("1800", "", 2028).is_err());
+    }
 }
