@@ -2,10 +2,11 @@
 //! `DefinitionProvider`, `ShowDocumentHandler`, and inline `DiagnosticSet` sync)
 //! powered by `folio-latex-core` + optional `TexLab`.
 
+use super::CiteScholarMeta;
 use folio_latex_core::completion::{self, CompletionKind};
 use folio_latex_core::diagnostics::localize_diagnostic_message;
 use folio_latex_core::index::ProjectIndex;
-use folio_latex_core::navigation;
+use folio_latex_core::navigation::{self, SymbolAtCursor};
 use folio_latex_core::texlab::TexlabPool;
 use folio_latex_core::{Diagnostic as CoreDiagnostic, DiagnosticLevel, UiLang};
 use gpui_kit::{
@@ -19,6 +20,7 @@ use gpui_kit::{
     },
     px,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
@@ -31,6 +33,7 @@ pub(crate) struct LatexLspProvider {
     pub(crate) project_root: Arc<RwLock<PathBuf>>,
     pub(crate) index: Arc<RwLock<Arc<ProjectIndex>>>,
     pub(crate) project_files: Arc<RwLock<Arc<Vec<String>>>>,
+    pub(crate) cite_scholar_meta: Arc<RwLock<HashMap<String, CiteScholarMeta>>>,
     pub(crate) texlab: Arc<Mutex<TexlabPool>>,
 }
 
@@ -275,6 +278,7 @@ impl HoverProvider for LatexLspProvider {
         let rope_copy = text.clone();
         let root_lock = self.project_root.clone();
         let index = self.index.clone();
+        let cite_meta = self.cite_scholar_meta.clone();
         let texlab = self.texlab.clone();
         let rel_path = self.file_rel_path.clone();
         let lang = current_ui_lang();
@@ -285,9 +289,16 @@ impl HoverProvider for LatexLspProvider {
                 .read()
                 .map(|g| Arc::clone(&g))
                 .unwrap_or_else(|_| Arc::new(ProjectIndex::default()));
-            if let Some(info) =
+            if let Some(mut info) =
                 navigation::hover_info_localized(&root, &rel_path, &line_text, local_offset, &idx, lang)
             {
+                if let Some(SymbolAtCursor::Citation { key, .. }) =
+                    navigation::symbol_at_offset(&line_text, local_offset)
+                    && let Ok(guard) = cite_meta.read()
+                    && let Some(extra) = guard.get(&key)
+                {
+                    append_cite_scholar_hover_lines(&mut info.markdown, extra);
+                }
                 let start = rope_copy.offset_to_position(line_start + info.range.start);
                 let end = rope_copy.offset_to_position(line_start + info.range.end);
                 return Ok(Some(lsp_types::Hover {
@@ -392,4 +403,43 @@ fn make_location_link(
         target_range,
         target_selection_range: target_range,
     })
+}
+
+fn append_cite_scholar_hover_lines(md: &mut String, meta: &CiteScholarMeta) {
+    let mut parts = Vec::new();
+    if let Some(count) = meta.citation_count {
+        parts.push(crate::i18n::media::latex_hover_citations(
+            &format_citation_count(count),
+        ));
+    }
+    if let Some(venue) = meta.published_venue.as_deref() {
+        parts.push(crate::i18n::media::latex_hover_published_venue(
+            venue,
+            meta.published_year,
+        ));
+    }
+    if !parts.is_empty() {
+        md.push_str("\n\n");
+        md.push_str(&parts.join(" · "));
+    }
+    if let Some(pdf) = meta.imported_pdf_rel.as_deref() {
+        md.push_str("\n\n");
+        md.push_str(&crate::i18n::media::latex_hover_local_pdf(pdf));
+    }
+}
+
+fn format_citation_count(n: i64) -> String {
+    if n >= 1000 {
+        let s = n.to_string();
+        let mut out = String::with_capacity(s.len() + s.len() / 3);
+        for (i, ch) in s.chars().rev().enumerate() {
+            if i > 0 && i % 3 == 0 {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out.chars().rev().collect()
+    } else {
+        n.to_string()
+    }
 }

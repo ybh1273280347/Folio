@@ -71,7 +71,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 2.1 | 实验数据（CSV/TSV）→ `booktabs` 受管 LaTeX 表格生成器（支持小数位/对齐/再次编辑） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.2 | 离线 Draw.io → LaTeX 一键插图（拖入 `.drawio` 导出伴生 PDF + 插 `figure`）与剪贴板图片落盘插图 | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
-| 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
+| 2.3 | `.bib` 增强与纯 Rust 引用核验（`citation_audit`：arXiv 预印本升级正式会议版、字段 diff 一键修复、DOI/arXiv 快速追加） | 已接入 `.bib` 写入、快速追加与 `\cite` 联动 | 学术库引用弹窗直写 `.bib`、DOI/arXiv 快速追加弹窗、`\cite` 本地学术库悬停提示与分栏开 PDF 已在 `feat/latex-scholar-bib` 落地；整库 `citation_audit` diff 核验继续按需延后 |
 | 2.4 | arXiv 一键体检与打包 ZIP（`.fls` 收集、路径大小写敏感检查、`.bbl` 检查、去注释/合并 `\input`、双盲匿名检查、隔离干净编译验证） | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |
 | 2.5 | `latexdiff` 版本对比 PDF | 已接入旧主文件和 Folio 历史 | 旧版 → 当前稿，红删蓝增。Git 提交选择继续暂缓 |
 | 2.6 | Windows 专项 TeX Doctor（TeX Live / MiKTeX / Perl / 自动装包检测）+ `texcount` / `latexindent` | 暂缓不做 | 尚未发现明确痛点，不增加复杂度 |

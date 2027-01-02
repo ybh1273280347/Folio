@@ -501,12 +501,36 @@ pub fn parse_bib_entries(rel_path: &str, text: &str) -> Vec<CitationEntry> {
                 "author" => entry.authors = value,
                 "year" => entry.year = value,
                 "booktitle" | "journal" | "journaltitle" => {
+                    if entry.arxiv_id.is_none()
+                        && let Some(id) = crate::bib::extract_arxiv_id_from_text(&value)
+                    {
+                        entry.arxiv_id = Some(id);
+                    }
                     if entry.venue.is_empty() {
                         entry.venue = value;
                     }
                 }
-                "doi" => entry.doi = (!value.is_empty()).then_some(value),
-                "eprint" => entry.arxiv_id = (!value.is_empty()).then_some(value),
+                "doi" => {
+                    entry.doi = crate::bib::normalize_doi_key(&value)
+                        .or_else(|| (!value.is_empty()).then_some(value));
+                    if entry.arxiv_id.is_none()
+                        && let Some(doi) = entry.doi.as_deref()
+                        && let Some(id) = crate::bib::extract_arxiv_id_from_text(doi)
+                    {
+                        entry.arxiv_id = Some(id);
+                    }
+                }
+                "eprint" => {
+                    entry.arxiv_id = crate::bib::normalize_arxiv_key(&value)
+                        .or_else(|| (!value.is_empty()).then_some(value));
+                }
+                "url" | "note" | "howpublished" => {
+                    if entry.arxiv_id.is_none()
+                        && let Some(id) = crate::bib::extract_arxiv_id_from_text(&value)
+                    {
+                        entry.arxiv_id = Some(id);
+                    }
+                }
                 _ => {}
             }
         }

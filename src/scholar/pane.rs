@@ -52,6 +52,11 @@ pub enum ScholarPaneEvent {
         rel_path: String,
         split: bool,
     },
+    WriteBibtexToProject {
+        paper: Arc<Paper>,
+        bibtex: String,
+        target_bib: Option<String>,
+    },
     OpenApiSettings,
 }
 
@@ -169,10 +174,20 @@ impl PreparedPaperCard {
 
 #[derive(Clone, Debug)]
 struct CiteModalState {
+    paper: Arc<Paper>,
     paper_key: String,
     paper_title: String,
     variants: BibtexVariants,
     use_arxiv_variant: bool,
+}
+
+#[derive(Clone, Debug)]
+struct BibWriteFeedback {
+    paper_key: String,
+    cite_key: String,
+    target_path: String,
+    already_exists: bool,
+    created_file: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -266,6 +281,11 @@ pub struct ScholarPane {
     expanded_cards: HashSet<String>,
     expanded_authors: HashSet<String>,
     copied_bibtex: Option<(String, Instant)>,
+    copied_cite_cmd: Option<(String, Instant)>,
+    bib_write_feedback: Option<BibWriteFeedback>,
+    has_active_project: bool,
+    project_bib_files: Vec<String>,
+    selected_bib_target: Option<String>,
     busy_downloads: HashSet<String>,
     refreshing_papers: HashSet<String>,
 
@@ -371,6 +391,11 @@ impl ScholarPane {
             expanded_cards: HashSet::new(),
             expanded_authors: HashSet::new(),
             copied_bibtex: None,
+            copied_cite_cmd: None,
+            bib_write_feedback: None,
+            has_active_project: false,
+            project_bib_files: Vec::new(),
+            selected_bib_target: None,
             busy_downloads: HashSet::new(),
             refreshing_papers: HashSet::new(),
             imported_pdfs: HashMap::new(),
@@ -427,6 +452,47 @@ impl ScholarPane {
     ) {
         self.imported_pdfs = pdfs;
         self.imported_latex = latex;
+        cx.notify();
+    }
+
+    pub fn set_project_bib_context(
+        &mut self,
+        has_project: bool,
+        bib_files: Vec<String>,
+        preferred: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.has_active_project = has_project;
+        self.project_bib_files = bib_files;
+        let current_valid = self
+            .selected_bib_target
+            .as_ref()
+            .is_some_and(|cur| self.project_bib_files.contains(cur));
+        if !current_valid {
+            self.selected_bib_target = preferred
+                .filter(|p| self.project_bib_files.contains(p))
+                .or_else(|| self.project_bib_files.first().cloned());
+        }
+        cx.notify();
+    }
+
+    pub fn notify_bib_write_result(
+        &mut self,
+        paper_key: String,
+        cite_key: String,
+        target_path: String,
+        already_exists: bool,
+        created_file: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_bib_target = Some(target_path.clone());
+        self.bib_write_feedback = Some(BibWriteFeedback {
+            paper_key,
+            cite_key,
+            target_path,
+            already_exists,
+            created_file,
+        });
         cx.notify();
     }
 
@@ -887,6 +953,28 @@ impl ScholarPane {
         .detach();
     }
 
+    fn copy_cite_cmd(&mut self, cite_key: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(format!("\\cite{{{cite_key}}}")));
+        self.copied_cite_cmd = Some((cite_key.clone(), Instant::now()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane
+                    .copied_cite_cmd
+                    .as_ref()
+                    .is_some_and(|(k, t)| k == &cite_key && t.elapsed() >= Duration::from_millis(1700))
+                {
+                    pane.copied_cite_cmd = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn rerun_active_query(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         if !self.active_query.trim().is_empty() {
             let q = self.active_query.clone();
@@ -896,16 +984,24 @@ impl ScholarPane {
         }
     }
 
-    fn open_cite_modal(&mut self, paper: &Paper, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_cite_modal(&mut self, paper: Arc<Paper>, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_selection_ui();
         TextSelection::clear(window, cx);
         self.focus.focus(window, cx);
         self.cite_scroll.set_offset(point(px(0.), px(0.)));
+        if self
+            .bib_write_feedback
+            .as_ref()
+            .is_some_and(|f| f.paper_key != paper.paper_key)
+        {
+            self.bib_write_feedback = None;
+        }
         self.cite_modal = Some(CiteModalState {
             paper_key: paper.paper_key.clone(),
             paper_title: paper.title.clone(),
-            variants: bibtex_variants(paper),
+            variants: bibtex_variants(&paper),
             use_arxiv_variant: false,
+            paper,
         });
         cx.notify();
     }

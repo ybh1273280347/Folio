@@ -112,6 +112,7 @@ impl Workspace {
         })
         .detach();
         self.scholar.pane = Some(pane.clone());
+        self.sync_scholar_project_bibs(cx);
         pane
     }
 
@@ -122,6 +123,7 @@ impl Workspace {
         self.database.dismiss();
         let pane = self.ensure_scholar_pane(window, cx);
         self.scholar.open = true;
+        self.sync_scholar_project_bibs(cx);
         self.refresh_scholar_imported_map(cx);
         pane.update(cx, |pane, cx| pane.focus_search(window, cx));
         cx.notify();
@@ -165,7 +167,24 @@ impl Workspace {
     /// Scan current project custom properties / folder names so Scholar cards reflect
     /// papers already imported into the active space. Defers work while Scholar is closed
     /// and runs SQLite + regex work off the GPUI UI thread when open.
+    pub(super) fn sync_scholar_project_bibs(&self, cx: &mut Context<Self>) {
+        let Some(pane) = &self.scholar.pane else {
+            return;
+        };
+        let has_project = self.projects.directory().is_some();
+        let bibs = if has_project {
+            self.project_bib_files()
+        } else {
+            Vec::new()
+        };
+        let preferred = self.latex.last_bib_target.clone();
+        pane.update(cx, |pane, cx| {
+            pane.set_project_bib_context(has_project, bibs, preferred, cx);
+        });
+    }
+
     pub(super) fn refresh_scholar_imported_map(&mut self, cx: &mut Context<Self>) {
+        self.sync_scholar_project_bibs(cx);
         self.scholar.imported_gen = self.scholar.imported_gen.wrapping_add(1);
         let seq = self.scholar.imported_gen;
         let Some(pane) = &self.scholar.pane else { return };
@@ -283,6 +302,37 @@ impl Workspace {
                     self.report(error, cx);
                 }
             }
+            ScholarPaneEvent::WriteBibtexToProject {
+                paper,
+                bibtex,
+                target_bib,
+            } => {
+                match self.write_bibtex_to_project(
+                    target_bib.clone(),
+                    bibtex,
+                    paper.doi.as_deref(),
+                    paper.arxiv_id.as_deref(),
+                    &paper.title,
+                    window,
+                    cx,
+                ) {
+                    Ok(outcome) => {
+                        if let Some(pane) = &self.scholar.pane {
+                            pane.update(cx, |pane, cx| {
+                                pane.notify_bib_write_result(
+                                    paper.paper_key.clone(),
+                                    outcome.key.clone(),
+                                    outcome.path.clone(),
+                                    outcome.already_exists,
+                                    outcome.created_file,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                    Err(err) => self.report(err, cx),
+                }
+            }
             ScholarPaneEvent::OpenApiSettings => {
                 self.open_preferences(true, window, cx);
             }
@@ -378,6 +428,7 @@ impl Workspace {
                             return;
                         }
                         app.refresh_scholar_imported_map(cx);
+                        app.refresh_latex_index(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_pdf_imported(paper_key.clone(), rel.clone(), cx);
@@ -543,6 +594,7 @@ impl Workspace {
                             }
                         };
                         app.refresh_scholar_imported_map(cx);
+                        app.refresh_latex_index(cx);
                         if let Some(pane) = &app.scholar.pane {
                             pane.update(cx, |pane, cx| {
                                 pane.mark_latex_imported(paper_key.clone(), main_rel.clone(), cx);

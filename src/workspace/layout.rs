@@ -48,6 +48,7 @@ impl Render for Workspace {
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
             || self.latex.math_editor.is_some()
+            || self.latex.bib_add.is_some()
             || self.image_lightbox.is_some()
             || self.table_lightbox.is_some()
             || self.database.is_fullscreen();
@@ -563,6 +564,7 @@ impl Render for Workspace {
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
                 app.latex_cancel_formula_editor(window, cx);
+                app.latex_cancel_bib_add(window, cx);
                 app.latex.dismiss_hover_preview();
                 app.close_database_fullscreen(cx);
                 app.close_project_menu(cx);
@@ -1266,6 +1268,9 @@ impl Render for Workspace {
                 app.child(preview)
             })
             .when_some(self.render_latex_formula_modal(cx), |app, modal| {
+                app.child(deferred(modal).with_priority(20))
+            })
+            .when_some(self.render_latex_bib_add_modal(cx), |app, modal| {
                 app.child(deferred(modal).with_priority(20))
             })
     }

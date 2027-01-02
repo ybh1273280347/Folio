@@ -4,6 +4,7 @@
 //! Pure-Rust logic lives in `folio-latex-core`. This module owns GPUI state and
 //! views and never depends on `crate::workspace`.
 
+pub(crate) mod bib_add;
 pub(crate) mod lsp;
 pub(crate) mod math_preview;
 pub(crate) mod nav_panel;
@@ -25,6 +26,21 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
+
+pub(crate) use bib_add::{BibAddDialogState, FetchedBibCandidate};
+
+/// Local-only academic metadata resolved from `scholar.sqlite3` + project PDF imports
+/// for a `.bib` citation key (zero network requests on hover).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CiteScholarMeta {
+    pub(crate) citation_count: Option<i64>,
+    /// Populated only when the `.bib` entry looks like a preprint/arXiv record while the
+    /// local scholar database already holds a formal publication venue.
+    pub(crate) published_venue: Option<String>,
+    pub(crate) published_year: Option<i32>,
+    /// Project-relative path to an imported PDF matching this citation, if present on disk.
+    pub(crate) imported_pdf_rel: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LatexNavTab {
@@ -113,6 +129,12 @@ pub(crate) struct LatexSession {
     pub(crate) references: Option<ReferenceSearchResult>,
     /// Active Cross-File Rename (F2) inline dialog state.
     pub(crate) rename: Option<RenameDialogState>,
+    /// Active DOI / arXiv BibTeX quick-append dialog state.
+    pub(crate) bib_add: Option<BibAddDialogState>,
+    /// Last `.bib` file written to in the current project.
+    pub(crate) last_bib_target: Option<String>,
+    /// Local scholar cache + imported PDF projection keyed by `.bib` cite key.
+    pub(crate) cite_scholar_meta: Arc<RwLock<HashMap<String, CiteScholarMeta>>>,
     /// Debounced fold recomputation task for `.tex` typing.
     pub(crate) fold_sync_task: Option<Task<()>>,
 }
@@ -149,6 +171,9 @@ impl Default for LatexSession {
             math_editor: None,
             references: None,
             rename: None,
+            bib_add: None,
+            last_bib_target: None,
+            cite_scholar_meta: Arc::new(RwLock::new(HashMap::new())),
             fold_sync_task: None,
         }
     }
@@ -165,6 +190,9 @@ impl LatexSession {
         if let Ok(mut files) = self.project_files.write() {
             *files = Arc::new(Vec::new());
         }
+        if let Ok(mut meta) = self.cite_scholar_meta.write() {
+            meta.clear();
+        }
         if let Ok(mut pool) = self.texlab.lock() {
             pool.shutdown();
         }
@@ -178,6 +206,8 @@ impl LatexSession {
         self.math_editor = None;
         self.references = None;
         self.rename = None;
+        self.bib_add = None;
+        self.last_bib_target = None;
         self.fold_sync_task = None;
     }
 
