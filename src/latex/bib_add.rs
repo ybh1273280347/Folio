@@ -6,8 +6,9 @@ use std::sync::Arc;
 use folio_scholar::{BibtexVariants, Paper};
 use gpui_kit::{
     assets::IconName,
-    base::StyledExt,
+    base::{SelectableText, StyledExt},
     component::{
+        ActiveTheme as _,
         button::{Button, ButtonVariants},
         input::InputState,
     },
@@ -16,7 +17,9 @@ use gpui_kit::{
 };
 
 use crate::i18n::{common as i18n_common, media as m, scholar as s};
-use crate::ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING, TextField};
+use crate::ui::{
+    FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING, TextField, with_folio_tooltip,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct FetchedBibCandidate {
@@ -61,13 +64,16 @@ pub(crate) struct BibAddCallbacks {
 pub(crate) fn render_bib_add_modal(
     state: &BibAddDialogState,
     callbacks: BibAddCallbacks,
+    cx: &App,
 ) -> AnyElement {
     let palette = crate::theme::palette();
     let text = gpui_kit::rgb(palette.text);
     let muted = gpui_kit::rgb(palette.muted);
     let accent = gpui_kit::rgb(palette.accent);
     let soft_bg = gpui_kit::rgb(palette.hover);
-    let code_bg = gpui_kit::rgb(palette.background);
+    let mut code_bg = gpui_kit::rgb(palette.text);
+    code_bg.a = if palette.is_dark() { 0.06 } else { 0.035 };
+    let mono_font = cx.theme().mono_font_family.clone();
     let chip_active_bg = palette.accent_alpha(if palette.is_dark() { 0.22 } else { 0.14 });
     let err_color = gpui_kit::rgb(if palette.is_dark() { 0xf87171 } else { 0xc53030 });
 
@@ -140,22 +146,36 @@ pub(crate) fn render_bib_add_modal(
                         .items_center()
                         .gap(SPACING.inline)
                         .child(div().flex_1().min_w_0().child(TextField::new(&state.input)))
-                        .child(
-                            crate::ui::button_secondary(
-                                "latex-bib-add-fetch",
-                                if is_loading {
-                                    m::LATEX_BIB_ADD_FETCHING.get()
-                                } else {
-                                    m::LATEX_BIB_ADD_FETCH.get()
-                                },
-                            )
-                            .when(is_loading, |b| b.opacity(0.45).cursor_default())
-                            .on_click(move |_, window, cx| {
-                                if !is_loading {
-                                    fetch_btn(window, cx);
-                                }
-                            }),
-                        ),
+                        .child(with_folio_tooltip(
+                            "latex-bib-add-fetch-tip",
+                            "latex-bib-add",
+                            if is_loading {
+                                m::LATEX_BIB_ADD_FETCHING.get()
+                            } else {
+                                m::LATEX_BIB_ADD_FETCH.get()
+                            },
+                            Button::new("latex-bib-add-fetch")
+                                .ghost()
+                                .compact()
+                                .size(px(32.))
+                                .rounded(RADIUS.control)
+                                .bg(soft_bg)
+                                .text_color(text)
+                                .when(is_loading, |b| b.opacity(0.45).cursor_default())
+                                .icon(
+                                    crate::ui::icon(if is_loading {
+                                        IconName::RefreshCw
+                                    } else {
+                                        IconName::Search
+                                    })
+                                    .size(px(14.5)),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if !is_loading {
+                                        fetch_btn(window, cx);
+                                    }
+                                }),
+                        )),
                 )
                 .when_some(state.error.clone(), |col, err| {
                     col.child(
@@ -185,6 +205,12 @@ pub(crate) fn render_bib_add_modal(
                     let meta_line = meta_parts.join(" · ");
                     let on_official = callbacks.on_select_variant.clone();
                     let on_arxiv = callbacks.on_select_variant.clone();
+
+                    let mono_font = mono_font.clone();
+                    let preview_key = format!(
+                        "latex-bib-add-bibtex-{}-{}",
+                        paper.paper_key, use_arxiv
+                    );
 
                     col.child(
                         div()
@@ -256,11 +282,14 @@ pub(crate) fn render_bib_add_modal(
                                     .overflow_y_scroll()
                                     .track_scroll(&state.preview_scroll)
                                     .p(SPACING.inset)
-                                    .font_family("Consolas")
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
+                                    .text_size(px(12.5))
+                                    .font_family(mono_font)
                                     .text_color(text)
-                                    .child(bibtex_text),
+                                    .cursor(CursorStyle::IBeam)
+                                    .child(SelectableText::new(
+                                        SharedString::from(preview_key),
+                                        bibtex_text,
+                                    )),
                             )
                             .child(
                                 div()

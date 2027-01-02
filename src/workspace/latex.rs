@@ -1381,6 +1381,7 @@ impl Workspace {
                     app_cancel.update(cx, |app, cx| app.latex_cancel_bib_add(window, cx));
                 }),
             },
+            cx,
         ))
     }
 
