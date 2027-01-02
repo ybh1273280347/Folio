@@ -17,31 +17,36 @@ use super::{
     model::ColumnKey,
     pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag},
     query::{BoardProjection, GroupKey, UNSET_GROUP_KEY, plan_board_move, unset_lane_conflicts_with_filter},
+    table_view::TableHScrollHandle,
 };
 use crate::i18n::database as i18n_db;
 
-pub(super) const LANE_WIDTH: f32 = 272.0;
+pub(super) const LANE_WIDTH: f32 = 264.0;
+pub(super) const LANE_WIDTH_COMPACT: f32 = 236.0;
 pub(super) const COLLAPSED_LANE_WIDTH: f32 = 38.0;
+pub(super) const TRAILING_WIDTH: f32 = 152.0;
 
 /// View-local runtime state owned exclusively by the Board view.
 pub(crate) struct BoardViewState {
     pub(crate) projection: BoardProjection,
-    pub(crate) hscroll: ScrollHandle,
+    pub(crate) hscroll: TableHScrollHandle,
     pub(crate) lane_scrolls: BTreeMap<String, ScrollHandle>,
     pub(crate) inline_new_lane: Option<GroupKey>,
     pub(crate) focused_card: Option<(String, GroupKey)>,
     pub(crate) viewport_size: Rc<Cell<Size<Pixels>>>,
+    pub(crate) last_measured_viewport_w: f32,
 }
 
 impl BoardViewState {
     pub(crate) fn new() -> Self {
         Self {
             projection: BoardProjection::default(),
-            hscroll: ScrollHandle::new(),
+            hscroll: TableHScrollHandle::new(),
             lane_scrolls: BTreeMap::new(),
             inline_new_lane: None,
             focused_card: None,
             viewport_size: Rc::new(Cell::new(Size::default())),
+            last_measured_viewport_w: 0.0,
         }
     }
 

@@ -156,7 +156,6 @@ pub const BOARD_LANE_ADD_CARD_TOOLTIP: BiText = BiText::new("在此列新建文�
 pub const BOARD_ADD_LANE_BTN: BiText = BiText::new("添加分组", "Add group");
 pub const BOARD_ADD_LANE_PLACEHOLDER: BiText = BiText::new("输入新选项名，回车添加…", "Option name, Enter to add…");
 pub const BOARD_CARD_FIELDS_TITLE: BiText = BiText::new("卡片显示字段", "Card fields");
-pub const BOARD_CARD_SPLIT_TOOLTIP: BiText = BiText::new("在阅读分栏打开", "Open in Split Preview");
 pub const BOARD_GROUP_SELECT_ONLY: BiText = BiText::new("看板分组（单选属性）", "Board Group (Select)");
 pub const BOARD_RENAME_OPTION: BiText = BiText::new("重命名选项", "Rename option");
 pub const BOARD_OPTION_COLOR: BiText = BiText::new("颜色", "Color");

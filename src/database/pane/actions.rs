@@ -1496,7 +1496,7 @@ impl DatabasePane {
                     cx.stop_propagation();
                     cx.emit(DatabaseEvent::OpenDocument {
                         path: focused.0,
-                        in_reading_pane: key == "space",
+                        in_reading_pane: true,
                     });
                     return;
                 }

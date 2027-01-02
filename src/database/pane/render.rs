@@ -102,12 +102,12 @@ impl Render for DatabasePane {
         };
         let fields_active = match &active_view.layout {
             super::super::model::ViewLayout::Table(t) => t.columns.iter().any(|c| c.hidden),
-            super::super::model::ViewLayout::Board(b) => !b.card_fields.is_empty(),
+            super::super::model::ViewLayout::Board(_) => false,
             super::super::model::ViewLayout::Unknown { .. } => false,
         };
         let filter_count = active_view.filters.conditions.len();
         let sort_count = active_view.sorts.len();
-        let has_group = active_view.group_by().is_some();
+        let has_group = !is_board && active_view.group_by().is_some();
         let group_label_override = if is_board {
             active_view.group_by().map(|col| {
                 let schema = match col {
@@ -399,13 +399,17 @@ impl Render for DatabasePane {
                             .min_w(px(15.))
                             .px(SPACING.inline_tight)
                             .rounded_full()
-                            .bg(palette.accent_alpha(0.16))
+                            .bg(if highlighted {
+                                palette.accent_alpha(0.15)
+                            } else {
+                                gpui_kit::rgb(palette.text).opacity(if palette.is_dark() { 0.09 } else { 0.06 })
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_size(px(10.5))
                             .font_medium()
-                            .text_color(accent)
+                            .text_color(if highlighted { accent } else { muted })
                             .child(format!("{n}")),
                     )
                 })
@@ -542,9 +546,12 @@ impl Render for DatabasePane {
                 .gap(SPACING.inline_tight)
                 .child(
                     self.view_tab_indicator
-                        .layer(cur_view_id.clone(), palette.paper_surface())
-                        .radius(RADIUS.control)
-                        .border(px(1.), palette.paper_border()),
+                        .layer(
+                            cur_view_id.clone(),
+                            gpui_kit::rgb(palette.text)
+                                .opacity(if palette.is_dark() { 0.10 } else { 0.065 }),
+                        )
+                        .radius(px(999.)),
                 );
             for view in &views_snapshot {
                 let vid = view.id.clone();
@@ -561,8 +568,8 @@ impl Render for DatabasePane {
                         .relative()
                         .h(px(26.))
                         .max_w(px(148.))
-                        .px(SPACING.inset_compact)
-                        .rounded(RADIUS.control)
+                        .px(SPACING.inset)
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .gap(SPACING.inline_tight)
@@ -579,7 +586,7 @@ impl Render for DatabasePane {
                             crate::ui::icon(icon_name)
                                 .size(px(12.5))
                                 .flex_shrink_0()
-                                .text_color(if is_active { accent } else { muted }),
+                                .text_color(if is_active { text_color } else { muted }),
                         )
                         .child(
                             div()
@@ -754,7 +761,7 @@ impl Render for DatabasePane {
                             IconName::ArrowDown,
                             i18n_db::BTN_SORT.get().to_owned(),
                             i18n_db::BTN_SORT.get(),
-                            sort_count > 0,
+                            false,
                             Some(sort_count),
                             ActiveOverlay::Sort,
                             cx,

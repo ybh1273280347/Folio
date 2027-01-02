@@ -1,7 +1,9 @@
 //! GPUI rendering for the Kanban Board view (swimlanes, cards, inline creation, cross-lane drops)
 //! and the forward-compatible unknown view placeholder.
 
-use gpui::{MouseButton, ScrollEvent, Window, canvas, point};
+use std::rc::Rc;
+
+use gpui::{BoxShadow, MouseButton, ScrollEvent, Window, canvas};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -12,40 +14,106 @@ use gpui_kit::{
 
 use folio_properties::{CellValue, PropertyType};
 
-use super::{COLLAPSED_LANE_WIDTH, LANE_WIDTH};
+use super::{COLLAPSED_LANE_WIDTH, LANE_WIDTH, LANE_WIDTH_COMPACT, TRAILING_WIDTH};
 use crate::{
     database::{
-        cell_editor::{column_label, pill_colors, render_colored_pill},
+        cell_editor::{column_label, render_colored_pill},
         model::{BuiltInColumn, ColumnKey, DocumentRow, row_kind_display},
-        pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DatabaseRowDragPreview, DbType},
+        pane::{
+            ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DatabaseRowDragPreview,
+            DbType,
+        },
         query::{BoardLane, GroupKey, unset_lane_conflicts_with_filter},
         table_view::resolve_horizontal_wheel,
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{FolioTooltipExt, RADIUS, SPACING, TAG_COLORS},
+    ui::{FolioTooltipExt, RADIUS, SPACING, TAG_COLORS, scrollbar_horizontal_handle},
 };
 
-fn lane_surface_colors(color: Option<u8>, dark: bool) -> (Rgba, Rgba, Rgba, Rgba) {
+struct LanePalette {
+    lane_bg: Rgba,
+    drop_bg: Rgba,
+    drop_border: Rgba,
+    pill_bg: Rgba,
+    pill_fg: Rgba,
+    dot: Rgba,
+    add_btn_border: Rgba,
+    add_btn_fg: Rgba,
+}
+
+/// Clean, low-saturation Notion-inspired swimlane palette (borderless airy tint on pure surface).
+fn lane_palette(color: Option<u8>, dark: bool) -> LanePalette {
     let palette = active_palette();
+    // (light lane bg, light pill bg, light dot/accent, light text/count)
+    const LIGHT_LANES: [(u32, u32, u32, u32); 6] = [
+        (0xf7f7f5, 0xe8e7e4, 0x787774, 0x55534e), // gray
+        (0xf1f7fe, 0xdbeafe, 0x2b82f6, 0x1d5bbf), // blue
+        (0xf2faf5, 0xdcf5e5, 0x2ea063, 0x1b6e42), // green
+        (0xfef8f1, 0xfde8d0, 0xd97706, 0x9a4d09), // orange
+        (0xfef4f6, 0xfde0e6, 0xe11d48, 0xa2193d), // red
+        (0xf8f5fe, 0xede3fd, 0x7c3aed, 0x5b21b6), // purple
+    ];
+
     match color {
         Some(slot) => {
-            let (_, bg_hex, fg_hex) = TAG_COLORS[(slot as usize) % TAG_COLORS.len()];
-            let lane_bg = gpui_kit::rgb(if dark { fg_hex } else { bg_hex })
-                .opacity(if dark { 0.14 } else { 0.24 });
-            let lane_border = gpui_kit::rgb(if dark { bg_hex } else { fg_hex })
-                .opacity(if dark { 0.16 } else { 0.14 });
-            let dot = gpui_kit::rgb(if dark { bg_hex } else { fg_hex });
-            let (pill_bg, _) = pill_colors(slot, dark);
-            (lane_bg, lane_border, dot, pill_bg)
+            let ix = (slot as usize) % LIGHT_LANES.len();
+            if dark {
+                let (_, bg_hex, fg_hex) = TAG_COLORS[ix % TAG_COLORS.len()];
+                let accent = gpui_kit::rgb(bg_hex);
+                LanePalette {
+                    lane_bg: gpui_kit::rgb(fg_hex).opacity(0.14),
+                    drop_bg: accent.opacity(0.18),
+                    drop_border: accent.opacity(0.75),
+                    pill_bg: accent.opacity(0.20),
+                    pill_fg: accent,
+                    dot: accent,
+                    add_btn_border: accent.opacity(0.16),
+                    add_btn_fg: accent.opacity(0.82),
+                }
+            } else {
+                let (bg, pill, dot, fg) = LIGHT_LANES[ix];
+                let dot_c = gpui_kit::rgb(dot);
+                let fg_c = gpui_kit::rgb(fg);
+                LanePalette {
+                    lane_bg: gpui_kit::rgb(bg),
+                    drop_bg: gpui_kit::rgb(pill).opacity(0.65),
+                    drop_border: dot_c.opacity(0.70),
+                    pill_bg: gpui_kit::rgb(pill),
+                    pill_fg: fg_c,
+                    dot: dot_c,
+                    add_btn_border: dot_c.opacity(0.18),
+                    add_btn_fg: fg_c.opacity(0.85),
+                }
+            }
         }
         None => {
-            let lane_bg = palette.paper_header();
-            let lane_border = palette.subtle_border();
-            let dot = gpui_kit::rgb(palette.muted);
-            let pill_bg = gpui_kit::rgb(palette.text).opacity(if dark { 0.09 } else { 0.06 });
-            (lane_bg, lane_border, dot, pill_bg)
+            let muted = gpui_kit::rgb(palette.muted);
+            let text = gpui_kit::rgb(palette.text);
+            let accent = gpui_kit::rgb(palette.accent);
+            LanePalette {
+                lane_bg: if dark {
+                    text.opacity(0.035)
+                } else {
+                    gpui_kit::rgb(0xf7f7f5)
+                },
+                drop_bg: palette.accent_alpha(0.10),
+                drop_border: accent.opacity(0.70),
+                pill_bg: text.opacity(if dark { 0.09 } else { 0.065 }),
+                pill_fg: muted,
+                dot: muted,
+                add_btn_border: text.opacity(if dark { 0.10 } else { 0.08 }),
+                add_btn_fg: muted,
+            }
         }
+    }
+}
+
+fn subtle_card_shadow(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.))]
+    } else {
+        vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.045)).blur_radius(px(2.))]
     }
 }
 
@@ -61,7 +129,7 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         div()
             .size_full()
-            .bg(palette.island_canvas())
+            .bg(gpui_kit::rgb(palette.surface))
             .flex()
             .items_center()
             .justify_center()
@@ -121,19 +189,33 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
         let hover_bg = gpui_kit::rgb(palette.hover);
+        let surface_bg = gpui_kit::rgb(palette.surface);
 
         let view = self.current_view().clone();
         let Some(board_cfg) = view.board_config().cloned() else {
-            return div().size_full().into_any_element();
+            return div().size_full().bg(surface_bg).into_any_element();
         };
 
-        let viewport_cell = self
-            .board_opt()
-            .map(|b| b.viewport_size.clone())
-            .expect("Board view state");
+        let (viewport_cell, last_vp_w) = {
+            let b = self.board_opt().expect("Board view state");
+            (b.viewport_size.clone(), b.last_measured_viewport_w)
+        };
+        let weak_pane = cx.weak_entity();
         let measure_vp = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, cx| {
                 viewport_cell.set(bounds.size);
+                let w = f32::from(bounds.size.width);
+                if w > 1.0 && (w - last_vp_w).abs() > 1.0 {
+                    let weak = weak_pane.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if let Some(board) = this.board_opt_mut() {
+                                board.last_measured_viewport_w = w;
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
             },
             |_, _, _, _| {},
         )
@@ -149,6 +231,15 @@ impl DatabasePane {
             return self.render_board_setup_empty(measure_vp, db_type, cx);
         }
 
+        let viewport_w = self.measured_viewport_width();
+        let lane_w = if viewport_w < 620.0 {
+            LANE_WIDTH_COMPACT
+        } else {
+            LANE_WIDTH
+        };
+        let lane_gap = 12.0_f32;
+        let h_pad = if viewport_w < 460.0 { 12.0_f32 } else { 16.0_f32 };
+
         let projection = self
             .board_opt()
             .map(|b| b.projection.clone())
@@ -163,6 +254,28 @@ impl DatabasePane {
         let card_fields = board_cfg.card_fields.clone();
         let view_id = view.id.clone();
 
+        // Compute exact track width so horizontal scrolling and scrollbar always stay accurate
+        // regardless of screen size, zoom, or side-by-side reading pane splits.
+        let lanes_w: f32 = projection
+            .lanes
+            .iter()
+            .map(|lane| {
+                if lane.collapsed {
+                    COLLAPSED_LANE_WIDTH
+                } else {
+                    lane_w
+                }
+            })
+            .sum();
+        let item_count = projection.lanes.len() + 1; // +1 for trailing "+ Add group" column
+        let total_w = (h_pad * 2.0
+            + lanes_w
+            + TRAILING_WIDTH
+            + lane_gap * item_count.saturating_sub(1) as f32)
+            .max(viewport_w);
+        let max_hx = (total_w - viewport_w).max(0.0);
+        let hx = hscroll.sync_layout(max_hx, viewport_w);
+
         let schema_option_set: std::collections::HashSet<String> = match board_cfg.group_by.as_ref()
         {
             Some(ColumnKey::Property(k)) => self
@@ -175,13 +288,16 @@ impl DatabasePane {
 
         let mut lanes_row = div()
             .id("db-board-lanes-row")
+            .relative()
+            .left(px(-hx))
+            .w(px(total_w))
             .h_full()
             .flex()
             .items_start()
-            .gap(SPACING.inset)
-            .px(SPACING.inset_surface)
+            .gap(px(lane_gap))
+            .px(px(h_pad))
             .pt(SPACING.inset)
-            .pb(SPACING.inset_surface);
+            .pb(px(22.)); // room for the bottom horizontal scrollbar
 
         for (lane_idx, lane) in projection.lanes.iter().enumerate() {
             let lane_key = lane.key().to_owned();
@@ -189,7 +305,8 @@ impl DatabasePane {
                 .board_opt_mut()
                 .expect("Board view state")
                 .lane_scroll(&lane_key);
-            let is_schema_option = matches!(&lane.group_key, GroupKey::Value(v) if schema_option_set.contains(v));
+            let is_schema_option =
+                matches!(&lane.group_key, GroupKey::Value(v) if schema_option_set.contains(v));
 
             if lane.collapsed {
                 lanes_row = lanes_row.child(self.render_collapsed_lane(
@@ -203,6 +320,7 @@ impl DatabasePane {
                 lanes_row = lanes_row.child(self.render_expanded_lane(
                     lane_idx,
                     lane,
+                    lane_w,
                     lane_scroll,
                     is_schema_option,
                     &view_id,
@@ -217,12 +335,12 @@ impl DatabasePane {
             }
         }
 
-        // Trailing "+ Add group" column button & optional hidden-lanes quick restore badge.
+        // Trailing "+ Add group" button & hidden-lanes restore trigger.
         let add_lane_open = self.overlay == ActiveOverlay::BoardAddLane;
         let hidden_count = projection.hidden_lanes.len();
         let mut trailing = div()
             .flex_shrink_0()
-            .w(px(176.))
+            .w(px(TRAILING_WIDTH))
             .flex()
             .flex_col()
             .gap(SPACING.inline)
@@ -230,27 +348,18 @@ impl DatabasePane {
                 div()
                     .id("db-board-add-lane-btn")
                     .relative()
-                    .h(px(34.))
+                    .h(px(32.))
                     .px(SPACING.inset)
-                    .rounded(RADIUS.card)
-                    .border_1()
-                    .border_color(if add_lane_open {
-                        palette.accent_alpha(0.35)
-                    } else {
-                        palette.subtle_border()
-                    })
-                    .bg(if add_lane_open {
-                        palette.accent_alpha(0.10)
-                    } else {
-                        palette.paper_header()
-                    })
+                    .rounded(RADIUS.control)
+                    .when(add_lane_open, |d| d.bg(palette.accent_alpha(0.10)))
+                    .when(!add_lane_open, |d| d.hover(move |s| s.bg(hover_bg)))
                     .flex()
                     .items_center()
-                    .gap(SPACING.inline)
+                    .gap(SPACING.inline_tight)
                     .cursor_pointer()
                     .text_size(px(db_type.header))
                     .text_color(if add_lane_open { accent } else { muted })
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .hover(move |s| s.text_color(text_color))
                     .child(self.anchor_marker("db-board-add-lane-btn"))
                     .child(crate::ui::icon(IconName::Plus).size(px(13.)))
                     .child(i18n_db::BOARD_ADD_LANE_BTN.get())
@@ -275,12 +384,12 @@ impl DatabasePane {
                 div()
                     .id("db-board-hidden-lanes-btn")
                     .relative()
-                    .h(px(30.))
+                    .h(px(28.))
                     .px(SPACING.inset)
                     .rounded(RADIUS.control)
                     .flex()
                     .items_center()
-                    .gap(SPACING.inline)
+                    .gap(SPACING.inline_tight)
                     .cursor_pointer()
                     .text_size(px(db_type.meta))
                     .text_color(muted)
@@ -325,33 +434,34 @@ impl DatabasePane {
         lanes_row = lanes_row.child(trailing);
 
         let hscroll_wheel = hscroll.clone();
-        let scroller = div()
-            .id("db-board-hscroll")
-            .size_full()
-            .overflow_x_scroll()
-            .track_scroll(&hscroll)
-            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
-                let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
-                if horiz.abs() > 0.01 {
-                    let cur = hscroll_wheel.offset();
-                    let next_x = (f32::from(cur.x) + horiz).min(0.0);
-                    hscroll_wheel.set_offset(point(px(next_x), cur.y));
-                    cx.notify();
-                }
-                if stop {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(lanes_row);
-
         div()
             .id("db-board-root")
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(palette.island_canvas())
+            .bg(surface_bg)
             .overflow_hidden()
+            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
+                if max_hx <= 0.01 {
+                    return;
+                }
+                let (mut horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
+                if horiz.abs() <= 0.01 {
+                    // Unconsumed vertical wheel on empty board area or non-overflowing lanes
+                    // naturally scrolls the board horizontally for Windows mouse users.
+                    horiz = match ev.delta {
+                        gpui::ScrollDelta::Pixels(d) => f32::from(d.y),
+                        gpui::ScrollDelta::Lines(l) => l.y * 42.0,
+                    };
+                }
+                if horiz.abs() > 0.01 && hscroll_wheel.scroll_by(-horiz, max_hx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if stop {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -366,8 +476,20 @@ impl DatabasePane {
                 }),
             )
             .child(measure_vp)
-            .child(scroller)
-            .child(crate::ui::scrollbar_horizontal(&hscroll))
+            .child(lanes_row)
+            .when(max_hx > 0.5, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            scrollbar_horizontal_handle(Rc::new(hscroll.clone()))
+                                .id("db-board-hscroll")
+                                .viewport_from_layout()
+                                .always_visible(true),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -511,7 +633,7 @@ impl DatabasePane {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(palette.island_canvas())
+            .bg(gpui_kit::rgb(palette.surface))
             .flex()
             .items_center()
             .justify_center()
@@ -529,12 +651,7 @@ impl DatabasePane {
         db_type: DbType,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = active_palette();
-        let accent = gpui_kit::rgb(palette.accent);
-        let text_color = gpui_kit::rgb(palette.text);
-        let muted = gpui_kit::rgb(palette.muted);
-        let (lane_bg, lane_border, dot_color, _) = lane_surface_colors(lane.color, dark);
-
+        let lp = lane_palette(lane.color, dark);
         let lane_key = lane.key().to_owned();
         let drop_key = lane.group_key.clone();
         let label = if lane.is_unset() {
@@ -551,33 +668,32 @@ impl DatabasePane {
             .gap(px(1.))
             .text_size(px(db_type.meta))
             .font_medium()
-            .text_color(text_color);
+            .text_color(lp.pill_fg);
         for ch in label.chars().take(12) {
             vertical_chars = vertical_chars.child(ch.to_string());
         }
 
+        let drop_border = lp.drop_border;
+        let drop_bg = lp.drop_bg;
         div()
             .id(SharedString::from(format!("db-board-lane-col-{lane_idx}")))
             .flex_shrink_0()
             .w(px(COLLAPSED_LANE_WIDTH))
-            .min_h(px(180.))
+            .min_h(px(164.))
             .max_h_full()
             .py(SPACING.inset_compact)
-            .rounded(RADIUS.card)
-            .bg(lane_bg)
+            .rounded(px(12.))
+            .bg(lp.lane_bg)
             .border_1()
-            .border_color(lane_border)
+            .border_color(gpui::transparent_black())
             .flex()
             .flex_col()
             .items_center()
             .gap(SPACING.inline)
             .cursor_pointer()
-            .hover(move |s| s.border_color(accent.opacity(0.45)))
+            .hover(move |s| s.border_color(drop_border.opacity(0.45)))
             .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
-                style
-                    .border_2()
-                    .border_color(accent)
-                    .bg(palette.accent_alpha(0.14))
+                style.border_2().border_color(drop_border).bg(drop_bg)
             })
             .on_drop(cx.listener(move |this, dragged: &DatabaseRowDrag, _, cx| {
                 cx.stop_propagation();
@@ -591,14 +707,14 @@ impl DatabasePane {
             .child(
                 crate::ui::icon(IconName::ChevronRight)
                     .size(px(12.))
-                    .text_color(muted),
+                    .text_color(lp.pill_fg.opacity(0.7)),
             )
-            .child(div().size(px(7.)).rounded_full().bg(dot_color))
+            .child(div().size(px(6.5)).rounded_full().bg(lp.dot))
             .child(vertical_chars)
             .child(
                 div()
                     .text_size(px(db_type.meta))
-                    .text_color(muted)
+                    .text_color(lp.pill_fg.opacity(0.7))
                     .child(format!("{count}")),
             )
             .into_any_element()
@@ -609,6 +725,7 @@ impl DatabasePane {
         &self,
         lane_idx: usize,
         lane: &BoardLane,
+        lane_w: f32,
         lane_scroll: gpui::ScrollHandle,
         is_schema_option: bool,
         view_id: &str,
@@ -624,8 +741,8 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
         let text_color = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let (lane_bg, lane_border, dot_color, pill_bg) = lane_surface_colors(lane.color, dark);
+        let hover_bg = gpui_kit::rgb(palette.text).opacity(if dark { 0.08 } else { 0.05 });
+        let lp = lane_palette(lane.color, dark);
 
         let lane_key = lane.key().to_owned();
         let lane_grp = SharedString::from(format!("db-board-lane-grp-{lane_idx}"));
@@ -655,9 +772,9 @@ impl DatabasePane {
         let lane_header = div()
             .w_full()
             .flex_shrink_0()
-            .px(SPACING.inset_compact)
-            .pt(SPACING.inset_compact)
-            .pb(SPACING.inline)
+            .px(px(10.))
+            .pt(px(10.))
+            .pb(px(8.))
             .flex()
             .items_center()
             .justify_between()
@@ -672,20 +789,20 @@ impl DatabasePane {
                     .child(
                         div()
                             .h(px(22.))
-                            .max_w(px(164.))
+                            .max_w(px(156.))
                             .px(SPACING.inset_compact)
                             .rounded_full()
-                            .bg(pill_bg)
+                            .bg(lp.pill_bg)
                             .flex()
                             .items_center()
-                            .gap(SPACING.inline_tight)
+                            .gap(px(5.))
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .size(px(6.5))
+                                    .size(px(6.))
                                     .flex_shrink_0()
                                     .rounded_full()
-                                    .bg(dot_color),
+                                    .bg(lp.dot),
                             )
                             .child(
                                 div()
@@ -695,11 +812,7 @@ impl DatabasePane {
                                     .whitespace_nowrap()
                                     .text_size(px(db_type.meta))
                                     .font_medium()
-                                    .text_color(if lane.color.is_some() {
-                                        dot_color
-                                    } else {
-                                        text_color
-                                    })
+                                    .text_color(lp.pill_fg)
                                     .child(label),
                             ),
                     )
@@ -707,7 +820,7 @@ impl DatabasePane {
                         div()
                             .flex_shrink_0()
                             .text_size(px(db_type.meta))
-                            .text_color(muted)
+                            .text_color(lp.pill_fg.opacity(0.75))
                             .child(format!("{count}")),
                     ),
             )
@@ -729,9 +842,12 @@ impl DatabasePane {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .text_color(muted)
-                                .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                .folio_tooltip("db-board", i18n_db::BOARD_LANE_ADD_CARD_TOOLTIP.get())
+                                .text_color(lp.pill_fg.opacity(0.75))
+                                .hover(move |s| s.bg(hover_bg).text_color(lp.pill_fg))
+                                .folio_tooltip(
+                                    "db-board",
+                                    i18n_db::BOARD_LANE_ADD_CARD_TOOLTIP.get(),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.start_inline_board_new_card(
@@ -752,8 +868,8 @@ impl DatabasePane {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(muted)
-                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            .text_color(lp.pill_fg.opacity(0.75))
+                            .hover(move |s| s.bg(hover_bg).text_color(lp.pill_fg))
                             .folio_tooltip("db-board", i18n_db::BOARD_LANE_COLLAPSE.get())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -771,8 +887,8 @@ impl DatabasePane {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(muted)
-                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            .text_color(lp.pill_fg.opacity(0.75))
+                            .hover(move |s| s.bg(hover_bg).text_color(lp.pill_fg))
                             .child(self.anchor_marker(menu_trigger))
                             .folio_tooltip("db-board", i18n_db::BOARD_LANE_ACTIONS.get())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -791,11 +907,11 @@ impl DatabasePane {
         let mut cards_list = div()
             .id(SharedString::from(format!("db-board-lane-cards-{lane_idx}")))
             .flex_1()
-            .min_h(px(36.))
+            .min_h(px(8.))
             .overflow_y_scroll()
             .track_scroll(&lane_scroll)
-            .px(SPACING.inset_compact)
-            .pb(SPACING.inline_tight)
+            .px(px(10.))
+            .pb(px(6.))
             .flex()
             .flex_col()
             .gap(SPACING.inline);
@@ -822,12 +938,13 @@ impl DatabasePane {
             cards_list = cards_list.child(
                 div()
                     .id(SharedString::from(format!("db-board-inline-new-{lane_idx}")))
-                    .p(SPACING.inset_compact)
+                    .px(px(12.))
+                    .py(px(10.))
                     .rounded(RADIUS.control)
                     .bg(palette.paper_surface())
                     .border_1()
                     .border_color(accent)
-                    .shadow(palette.card_shadow())
+                    .shadow(subtle_card_shadow(dark))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Input::new(&self.new_note_input)
@@ -842,22 +959,26 @@ impl DatabasePane {
             );
         }
 
+        let add_btn_fg = lp.add_btn_fg;
+        let add_btn_border = lp.add_btn_border;
         let lane_footer = div()
             .w_full()
             .flex_shrink_0()
-            .px(SPACING.inset_compact)
-            .pb(SPACING.inset_compact)
-            .pt(SPACING.inline_tight)
+            .px(px(10.))
+            .pb(px(10.))
+            .pt(px(2.))
             .child(
                 div()
                     .id(SharedString::from(format!("db-board-lane-new-btn-{lane_idx}")))
-                    .h(px(30.))
-                    .px(SPACING.inset_compact)
+                    .h(px(34.))
+                    .px(px(12.))
                     .rounded(RADIUS.control)
+                    .border_1()
+                    .border_color(add_btn_border)
                     .flex()
                     .items_center()
                     .gap(SPACING.inline_tight)
-                    .text_size(px(db_type.meta))
+                    .text_size(px(db_type.header))
                     .when(new_disabled_by_filter, |d| {
                         d.opacity(0.45)
                             .text_color(muted)
@@ -868,10 +989,9 @@ impl DatabasePane {
                     })
                     .when(!new_disabled_by_filter, |d| {
                         d.cursor_pointer()
-                            .text_color(muted)
+                            .text_color(add_btn_fg)
                             .hover(move |s| {
-                                s.bg(palette.paper_surface().opacity(0.75))
-                                    .text_color(text_color)
+                                s.bg(palette.paper_surface().opacity(if dark { 0.35 } else { 0.72 }))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -882,35 +1002,27 @@ impl DatabasePane {
                                 );
                             }))
                     })
-                    .child(crate::ui::icon(IconName::Plus).size(px(12.5)))
+                    .child(crate::ui::icon(IconName::Plus).size(px(13.)))
                     .child(i18n_db::BOARD_LANE_NEW_CARD.get()),
             );
 
-        let drop_border_color = if lane.color.is_some() { dot_color } else { accent };
-        let drop_tint_bg = if lane.color.is_some() {
-            dot_color.opacity(if dark { 0.20 } else { 0.14 })
-        } else {
-            palette.accent_alpha(0.12)
-        };
-
+        let drop_border = lp.drop_border;
+        let drop_bg = lp.drop_bg;
         div()
             .id(SharedString::from(format!("db-board-lane-{lane_idx}")))
             .group(lane_grp)
             .flex_shrink_0()
-            .w(px(LANE_WIDTH))
+            .w(px(lane_w))
             .max_h_full()
-            .rounded(RADIUS.card)
-            .bg(lane_bg)
+            .rounded(px(12.))
+            .bg(lp.lane_bg)
             .border_1()
-            .border_color(lane_border)
+            .border_color(gpui::transparent_black())
             .flex()
             .flex_col()
             .overflow_hidden()
             .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
-                style
-                    .border_2()
-                    .border_color(drop_border_color)
-                    .bg(drop_tint_bg)
+                style.border_2().border_color(drop_border).bg(drop_bg)
             })
             .on_drop(cx.listener(move |this, dragged: &DatabaseRowDrag, _, cx| {
                 cx.stop_propagation();
@@ -963,7 +1075,7 @@ impl DatabasePane {
         let path_focus = path.clone();
         let path_select = path.clone();
         let group_select = group_str.clone();
-        let path_split = path.clone();
+        let path_main_tab = path.clone();
         let path_menu = path.clone();
         let group_menu = group_str.clone();
         let path_rclick = path.clone();
@@ -972,8 +1084,6 @@ impl DatabasePane {
         let menu_btn_key = format!("db-bcard-menu-{lane_idx}-{card_pos}");
         let menu_btn_key_click = menu_btn_key.clone();
 
-        // Drag payload & preview reusing `DatabaseRowDrag` so cards drop cleanly into both
-        // sibling Board lanes AND the shared bottom batch action bar.
         let drag_count = if is_selected {
             self.selected_rows.len().max(1)
         } else {
@@ -1012,34 +1122,109 @@ impl DatabasePane {
             }
         }
 
+        let hairline_border = gpui_kit::rgb(palette.text).opacity(if dark { 0.11 } else { 0.08 });
+        let hover_border = gpui_kit::rgb(palette.text).opacity(if dark { 0.22 } else { 0.16 });
         let card_border = if is_selected || is_focused {
-            accent
+            accent.opacity(0.85)
         } else {
-            palette.paper_border()
+            hairline_border
         };
+
+        // File icon shares the exact 16x16 slot with the selection checkbox on hover/selection
+        // so cards stay flush-left with zero wasted indentation.
+        let show_checkbox_always = is_selected || has_any_selection;
+        let leading_slot = div()
+            .id(SharedString::from(format!(
+                "db-bcard-chk-{lane_idx}-{card_pos}"
+            )))
+            .relative()
+            .mt(px(2.))
+            .size(px(16.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_row_selection(
+                    &path_select,
+                    group_select.clone(),
+                    ev.modifiers().shift,
+                    cx,
+                );
+            }))
+            .when(!show_checkbox_always, |slot| {
+                slot.child(
+                    div()
+                        .opacity(1.)
+                        .group_hover(card_grp.clone(), |s| s.opacity(0.))
+                        .child(crate::ui::file_icon(&row.path, false, false)),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!show_checkbox_always, |d| {
+                        d.opacity(0.)
+                            .group_hover(card_grp.clone(), |s| s.opacity(1.))
+                    })
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .rounded(px(3.5))
+                            .border_1()
+                            .border_color(if is_selected {
+                                accent
+                            } else {
+                                muted.opacity(0.50)
+                            })
+                            .bg(if is_selected {
+                                accent
+                            } else {
+                                palette.paper_surface()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(is_selected, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(10.))
+                                        .text_color(gpui_kit::rgb(palette.on_accent)),
+                                )
+                            }),
+                    ),
+            );
 
         div()
             .id(SharedString::from(format!("db-bcard-{lane_idx}-{card_pos}")))
             .group(card_grp.clone())
             .relative()
             .w_full()
-            .p(SPACING.inset_compact)
+            .px(px(12.))
+            .py(px(10.))
             .rounded(RADIUS.control)
             .bg(if is_selected {
-                palette.accent_alpha(0.08)
+                palette.accent_alpha(0.06)
             } else {
                 palette.paper_surface()
             })
             .border_1()
             .border_color(card_border)
-            .shadow(palette.card_shadow())
-            .when(is_being_dragged, |d| d.opacity(0.38))
+            .shadow(subtle_card_shadow(dark))
+            .when(is_being_dragged, |d| d.opacity(0.35))
             .cursor_pointer()
             .hover(move |s| {
                 if is_selected || is_focused {
                     s
                 } else {
-                    s.border_color(palette.accent_alpha(0.40))
+                    s.border_color(hover_border)
                 }
             })
             .child(self.anchor_marker(card_anchor))
@@ -1074,16 +1259,19 @@ impl DatabasePane {
                     cx.notify();
                 }),
             )
+            // Align with Notion side-peek & Folio Table view: clicking a card opens it
+            // in the right reading pane without displacing the Board.
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.modifiers().shift {
                     this.toggle_row_selection(&path_open, group_str.clone(), true, cx);
                     return;
                 }
-                let in_split = ev.modifiers().control || ev.modifiers().alt || ev.modifiers().platform;
+                let open_in_main_tab =
+                    ev.modifiers().control || ev.modifiers().alt || ev.modifiers().platform;
                 cx.emit(DatabaseEvent::OpenDocument {
                     path: path_open.clone(),
-                    in_reading_pane: in_split,
+                    in_reading_pane: !open_in_main_tab,
                 });
             }))
             .on_mouse_down(
@@ -1104,59 +1292,14 @@ impl DatabasePane {
             .flex()
             .flex_col()
             .gap(SPACING.inline)
-            // Card header row: checkbox + file icon + title + hover actions
+            // Card header row: flush-left icon/checkbox + title + floating hover actions
             .child(
                 div()
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(SPACING.inline_tight)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("db-bcard-chk-{lane_idx}-{card_pos}")))
-                            .mt(px(2.))
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if is_selected { accent } else { muted.opacity(0.45) })
-                            .bg(if is_selected {
-                                accent
-                            } else {
-                                gpui::transparent_black().into()
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(!is_selected && !has_any_selection, |d| {
-                                d.opacity(0.)
-                                    .group_hover(card_grp.clone(), |s| s.opacity(1.))
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_row_selection(
-                                    &path_select,
-                                    group_select.clone(),
-                                    ev.modifiers().shift,
-                                    cx,
-                                );
-                            }))
-                            .when(is_selected, |d| {
-                                d.child(
-                                    crate::ui::icon(IconName::Check)
-                                        .size(px(10.))
-                                        .text_color(gpui_kit::rgb(palette.on_accent)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .flex_shrink_0()
-                            .child(crate::ui::file_icon(&row.path, false, false)),
-                    )
+                    .gap(SPACING.inline)
+                    .child(leading_slot)
                     .child(
                         div()
                             .flex_1()
@@ -1167,78 +1310,84 @@ impl DatabasePane {
                             .text_color(text_color)
                             .line_clamp(2)
                             .child(row.title.clone()),
+                    ),
+            )
+            // Floating hover actions pinned top-right so they never squeeze or reflow card titles.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .px(px(2.))
+                    .py(px(2.))
+                    .rounded(RADIUS.chip)
+                    .bg(palette.paper_surface())
+                    .border_1()
+                    .border_color(hairline_border)
+                    .shadow(subtle_card_shadow(dark))
+                    .flex()
+                    .items_center()
+                    .gap(px(1.))
+                    .opacity(0.)
+                    .group_hover(card_grp, |s| s.opacity(1.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "db-bcard-open-tab-{lane_idx}-{card_pos}"
+                            )))
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            .folio_tooltip("db-board", i18n_db::ROW_MENU_OPEN_TAB.get())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DatabaseEvent::OpenDocument {
+                                    path: path_main_tab.clone(),
+                                    in_reading_pane: false,
+                                });
+                            }))
+                            .child(crate::ui::icon(IconName::ExternalLink).size(px(11.5))),
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .id(SharedString::from(menu_btn_key.clone()))
+                            .relative()
+                            .size(px(20.))
+                            .rounded(px(4.))
                             .flex()
                             .items_center()
-                            .gap(px(2.))
-                            .opacity(0.)
-                            .group_hover(card_grp, |s| s.opacity(1.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "db-bcard-split-{lane_idx}-{card_pos}"
-                                    )))
-                                    .size(px(20.))
-                                    .rounded(RADIUS.chip)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .folio_tooltip(
-                                        "db-board",
-                                        i18n_db::BOARD_CARD_SPLIT_TOOLTIP.get(),
-                                    )
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(DatabaseEvent::OpenDocument {
-                                            path: path_split.clone(),
-                                            in_reading_pane: true,
-                                        });
-                                    }))
-                                    .child(crate::ui::icon(IconName::Columns2).size(px(12.))),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(menu_btn_key.clone()))
-                                    .relative()
-                                    .size(px(20.))
-                                    .rounded(RADIUS.chip)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .child(self.anchor_marker(menu_btn_key))
-                                    .folio_tooltip("db-board", i18n_db::ROW_ACTIONS_TOOLTIP.get())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_anchored_overlay(
-                                            &menu_btn_key_click,
-                                            true,
-                                            false,
-                                            ActiveOverlay::RowMenu {
-                                                path: path_menu.clone(),
-                                                group: group_menu.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                    .child(crate::ui::icon(IconName::Ellipsis).size(px(12.))),
-                            ),
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            .child(self.anchor_marker(menu_btn_key))
+                            .folio_tooltip("db-board", i18n_db::ROW_ACTIONS_TOOLTIP.get())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_anchored_overlay(
+                                    &menu_btn_key_click,
+                                    true,
+                                    false,
+                                    ActiveOverlay::RowMenu {
+                                        path: path_menu.clone(),
+                                        group: group_menu.clone(),
+                                    },
+                                    cx,
+                                );
+                            }))
+                            .child(crate::ui::icon(IconName::Ellipsis).size(px(12.))),
                     ),
             )
-            // Card properties area (omitted when all configured fields are empty)
+            // Card properties area (flush-left, omitted when all configured fields are empty)
             .when(!field_chips.is_empty(), |card| {
                 card.child(
                     div()
-                        .pl(px(18.))
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -1298,7 +1447,8 @@ impl DatabasePane {
                     }));
                 for tag in row.tags.iter().take(4) {
                     let color = self.tag_color_for_name(tag);
-                    group = group.child(render_colored_pill(tag, color, Some("#"), dark, db_type.pill));
+                    group =
+                        group.child(render_colored_pill(tag, color, Some("#"), dark, db_type.pill));
                 }
                 if row.tags.len() > 4 {
                     group = group.child(
@@ -1317,9 +1467,7 @@ impl DatabasePane {
                         .h(px(20.))
                         .px(SPACING.inline_tight)
                         .rounded(RADIUS.chip)
-                        .bg(palette.paper_header())
-                        .border_1()
-                        .border_color(palette.subtle_border())
+                        .bg(gpui_kit::rgb(palette.text).opacity(if dark { 0.07 } else { 0.045 }))
                         .flex()
                         .items_center()
                         .text_size(px((db_type.meta - 0.5).max(10.0)))
@@ -1338,7 +1486,7 @@ impl DatabasePane {
                         .max_w(px(160.))
                         .px(SPACING.inline_tight)
                         .rounded(RADIUS.chip)
-                        .bg(palette.paper_header())
+                        .bg(gpui_kit::rgb(palette.text).opacity(if dark { 0.07 } else { 0.045 }))
                         .flex()
                         .items_center()
                         .gap(px(3.))
@@ -1420,9 +1568,7 @@ impl DatabasePane {
                                 );
                             }));
                         for val in values.iter().take(3) {
-                            let color = schema
-                                .and_then(|s| s.option_color(val))
-                                .unwrap_or(0);
+                            let color = schema.and_then(|s| s.option_color(val)).unwrap_or(0);
                             wrap = wrap.child(render_colored_pill(
                                 val,
                                 color,
@@ -1448,7 +1594,8 @@ impl DatabasePane {
                             .h(px(20.))
                             .px(SPACING.inline_tight)
                             .rounded(RADIUS.chip)
-                            .bg(palette.paper_header())
+                            .bg(gpui_kit::rgb(palette.text)
+                                .opacity(if dark { 0.07 } else { 0.045 }))
                             .flex()
                             .items_center()
                             .gap(px(3.))
@@ -1478,7 +1625,8 @@ impl DatabasePane {
                                 .bg(if checked {
                                     palette.accent_alpha(0.12)
                                 } else {
-                                    palette.paper_header()
+                                    gpui_kit::rgb(palette.text)
+                                        .opacity(if dark { 0.07 } else { 0.045 })
                                 })
                                 .flex()
                                 .items_center()
@@ -1516,7 +1664,8 @@ impl DatabasePane {
                                 .max_w(px(180.))
                                 .px(SPACING.inline_tight)
                                 .rounded(RADIUS.chip)
-                                .bg(palette.paper_header())
+                                .bg(gpui_kit::rgb(palette.text)
+                                    .opacity(if dark { 0.07 } else { 0.045 }))
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
