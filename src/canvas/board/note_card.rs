@@ -56,12 +56,16 @@ impl CanvasPane {
                 let edit_w = sw.max(280.0);
                 let edit_min_h = sh.max(150.0);
                 let color_pane = cx.weak_entity();
+                let remove_topic_pane = cx.weak_entity();
                 let save_pane = cx.weak_entity();
                 let cancel_pane = cx.weak_entity();
                 let editor_card = crate::cards::sticky::render_sticky_inline_editor(
                     SharedString::from(format!("folio-sticky-note-edit-{id}")),
                     &session.editor,
                     session.color,
+                    session.timestamp,
+                    &session.topics,
+                    &session.topic_input,
                     palette,
                     self.card_use_handwritten,
                     &self.markdown_font,
@@ -69,6 +73,11 @@ impl CanvasPane {
                     move |next_color, _window, cx| {
                         let _ = color_pane.update(cx, |pane, cx| {
                             pane.set_sticky_card_edit_color(next_color, cx);
+                        });
+                    },
+                    move |topic, _window, cx| {
+                        let _ = remove_topic_pane.update(cx, |pane, cx| {
+                            pane.remove_sticky_card_edit_topic(&topic, cx);
                         });
                     },
                     move |window, cx| {

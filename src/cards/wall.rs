@@ -3,6 +3,7 @@
 
 use super::model::{
     CARD_CHAR_LIMIT, CardColor, CardDocument, format_card_time, measure_card_length,
+    push_topics_from_input,
 };
 use super::sticky::{
     StickyCardStyle, StickySurfaceMode, card_math_extensions, new_tweet_card_editor,
@@ -97,21 +98,6 @@ struct InlineEditSession {
 }
 
 /// Parse one or more comma-separated topic tokens and append non-duplicate entries.
-fn push_topics_from_input(topics: &mut Vec<String>, raw: &str) -> bool {
-    let mut added = false;
-    for part in raw.split([',', '，', ';', '；']) {
-        let cleaned = part.trim().trim_start_matches('#').trim();
-        if cleaned.is_empty() {
-            continue;
-        }
-        if !topics.iter().any(|t| t.eq_ignore_ascii_case(cleaned)) {
-            topics.push(cleaned.to_owned());
-            added = true;
-        }
-    }
-    added
-}
-
 pub struct CardWallPane {
     focus: FocusHandle,
     math: Entity<MathRenderer>,

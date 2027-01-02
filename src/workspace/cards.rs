@@ -380,10 +380,12 @@ impl Workspace {
         rel_path: &str,
         body: &str,
         color: CardColor,
+        topics: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.update_card_note(rel_path, Some(body), Some(color), None, window, cx)
+        if let Err(error) =
+            self.update_card_note(rel_path, Some(body), Some(color), Some(topics), window, cx)
         {
             self.report(error, cx);
         }

@@ -485,11 +485,31 @@ pub struct CardDocument {
     pub color: CardColor,
     #[cfg_attr(not(test), allow(dead_code))]
     pub created_at: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub updated_at: Option<String>,
+    /// Effective display & sort timestamp: prefers `updated_at` (refreshed on edit),
+    /// then `created_at`, then file mtime.
     pub sort_timestamp: i64,
     /// Card-local topics (`topics:` in YAML + inline `#topic`), decoupled from global file `tags:`.
     pub topics: Vec<String>,
     pub metrics: CardLengthMetrics,
     pub dirty: bool,
+}
+
+/// Split comma/semicolon-separated topic input and append deduplicated entries.
+pub fn push_topics_from_input(topics: &mut Vec<String>, raw: &str) -> bool {
+    let mut added = false;
+    for part in raw.split([',', '，', ';', '；']) {
+        let cleaned = part.trim().trim_start_matches('#').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !topics.iter().any(|t| t.eq_ignore_ascii_case(cleaned)) {
+            topics.push(cleaned.to_owned());
+            added = true;
+        }
+    }
+    added
 }
 
 /// Split optional YAML frontmatter from raw Markdown, returning `(yaml_content, body)`.
@@ -578,6 +598,7 @@ pub fn parse_card_document(
     let body = body_slice.trim_start_matches(['\r', '\n']).to_owned();
     let mut color = CardColor::default();
     let mut created_at: Option<String> = None;
+    let mut updated_at: Option<String> = None;
     let mut merged_topics: Vec<String> = Vec::new();
     let mut seen_topics: BTreeSet<String> = BTreeSet::new();
 
@@ -607,6 +628,14 @@ pub fn parse_card_document(
                         }
                     }
                 }
+                "updated" | "updated_at" | "modified" => {
+                    if let FrontMatterValue::Text(val) = entry.value {
+                        let trimmed = val.trim();
+                        if !trimmed.is_empty() && updated_at.is_none() {
+                            updated_at = Some(trimmed.to_owned());
+                        }
+                    }
+                }
                 "topics" | "topic" => match entry.value {
                     FrontMatterValue::List(items) => {
                         for item in items.iter() {
@@ -629,10 +658,15 @@ pub fn parse_card_document(
         push_topic(topic);
     }
 
-    let sort_timestamp = created_at
-        .as_deref()
-        .and_then(parse_iso_timestamp)
-        .unwrap_or(fallback_mtime);
+    let sort_timestamp = if dirty {
+        Local::now().timestamp()
+    } else {
+        updated_at
+            .as_deref()
+            .and_then(parse_iso_timestamp)
+            .or_else(|| created_at.as_deref().and_then(parse_iso_timestamp))
+            .unwrap_or(fallback_mtime)
+    };
     let metrics = measure_card_length(&raw);
 
     CardDocument {
@@ -640,6 +674,7 @@ pub fn parse_card_document(
         body,
         color,
         created_at,
+        updated_at,
         sort_timestamp,
         topics: merged_topics,
         metrics,
@@ -756,6 +791,18 @@ pub fn update_card_source(
                 yaml_body.push_str(eol);
             }
             yaml_body.push_str(&format!("topics: [{}]{eol}", formatted.join(", ")));
+        }
+    }
+
+    if new_body.is_some() || new_color.is_some() || new_topics.is_some() {
+        let now_iso = current_iso_timestamp();
+        if has_yaml_key(&yaml_body, "updated") {
+            yaml_body = yaml::set_text_value_in_yaml(&yaml_body, "updated", &now_iso);
+        } else {
+            if !yaml_body.is_empty() && !yaml_body.ends_with('\n') {
+                yaml_body.push_str(eol);
+            }
+            yaml_body.push_str(&format!("updated: {now_iso}{eol}"));
         }
     }
 
@@ -994,6 +1041,11 @@ mod tests {
         let doc2 = parse_card_document("Cards/20270101.card.md".into(), updated, 0, false);
         assert_eq!(doc2.color, CardColor::Sage);
         assert_eq!(doc2.created_at.as_deref(), Some("2027-01-01T22:28:00"));
+        assert!(doc2.updated_at.is_some());
+        assert_eq!(
+            doc2.sort_timestamp,
+            parse_iso_timestamp(doc2.updated_at.as_deref().unwrap()).unwrap()
+        );
         assert_eq!(doc2.topics, vec!["新话题".to_owned()]);
         assert_eq!(doc2.body.trim(), "新内容");
     }

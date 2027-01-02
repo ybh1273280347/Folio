@@ -1331,8 +1331,9 @@ impl Workspace {
                     rel_path,
                     body,
                     color,
+                    topics,
                 } => {
-                    app.save_card_note_from_embed(rel_path, body, *color, window, cx);
+                    app.save_card_note_from_embed(rel_path, body, *color, topics, window, cx);
                 }
                 CanvasEvent::RequestDocumentLinkPicker { element_id } => {
                     app.open_canvas_document_link_picker(&file, *element_id, window, cx);
@@ -1595,8 +1596,9 @@ impl Workspace {
                     rel_path,
                     body,
                     color,
+                    topics,
                 } => {
-                    app.save_card_note_from_embed(rel_path, body, *color, window, cx);
+                    app.save_card_note_from_embed(rel_path, body, *color, topics, window, cx);
                 }
                 MarkdownEvent::CreateCardEmbed { initial_text } => {
                     app.create_and_embed_card_in_markdown(&pane, initial_text, window, cx);

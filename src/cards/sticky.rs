@@ -14,6 +14,10 @@ use crate::ui::RADIUS;
 use gpui_kit::{
     assets::IconName,
     base::text::{MarkdownExtensions, TextView, TextViewStyle},
+    component::{
+        Icon,
+        input::{Input, InputState},
+    },
     prelude::FluentBuilder,
     *,
 };
@@ -444,18 +448,22 @@ pub fn render_markdown_embed_card(
 }
 
 /// Render an in-place tweet-grade WYSIWYG sticky note editor shared by Markdown embeds
-/// and Canvas sticky nodes. Stops pointer/scroll propagation so outer editors or canvases
-/// never steal clicks, selections, or wheel gestures while editing the card.
+/// and Canvas sticky nodes. Includes paper color swatches, updated timestamp, inline `#topic`
+/// editing, and soft length indicator while stopping pointer/scroll propagation.
 #[allow(clippy::too_many_arguments)]
 pub fn render_sticky_inline_editor(
     id: impl Into<ElementId>,
     editor: &Entity<BlockEditorState>,
     color: CardColor,
+    timestamp: i64,
+    topics: &[String],
+    topic_input: &Entity<InputState>,
     palette: Palette,
     use_handwritten: bool,
     markdown_font: &str,
     mode: StickySurfaceMode,
     on_color: impl Fn(CardColor, &mut Window, &mut App) + Clone + 'static,
+    on_remove_topic: impl Fn(String, &mut Window, &mut App) + Clone + 'static,
     on_save: impl Fn(&mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&mut Window, &mut App) + Clone + 'static,
     cx: &App,
@@ -470,6 +478,11 @@ pub fn render_sticky_inline_editor(
     } else {
         style.muted()
     };
+    let chip_bg: Hsla = if style.is_dark {
+        gpui_kit::rgba(0xffffff12).into()
+    } else {
+        gpui_kit::rgba(0x0000000b).into()
+    };
     let hover_chip: Hsla = if style.is_dark {
         gpui_kit::rgba(0xffffff16).into()
     } else {
@@ -477,6 +490,17 @@ pub fn render_sticky_inline_editor(
     };
     let accent: Hsla = gpui_kit::rgb(palette.accent).into();
     let cancel_on_esc = on_cancel.clone();
+
+    let header_meta = if timestamp > 0 {
+        let formatted = format_card_time(timestamp);
+        if formatted.is_empty() {
+            copy::EMBED_BADGE.get().to_owned()
+        } else {
+            format!("{} · {formatted}", copy::EMBED_BADGE.get())
+        }
+    } else {
+        copy::EMBED_BADGE.get().to_owned()
+    };
 
     let color_dots = CardColor::ALL.into_iter().map(|c| {
         let on_color = on_color.clone();
@@ -488,6 +512,66 @@ pub fn render_sticky_inline_editor(
                 on_color(c, window, cx);
             })
     });
+
+    let mut topic_row = div()
+        .w_full()
+        .pt(px(2.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(6.))
+        .gap_y(px(5.));
+
+    for (idx, topic) in topics.iter().enumerate() {
+        let topic_rm = topic.clone();
+        let on_rm = on_remove_topic.clone();
+        let muted = style.muted();
+        let text_col = style.text();
+        topic_row = topic_row.child(
+            div()
+                .id(ElementId::from(format!("{elem_id:?}-topic-{idx}")))
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(RADIUS.chip)
+                .bg(chip_bg)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(11.5))
+                .text_color(text_col)
+                .child(format!("#{topic}"))
+                .child(
+                    div()
+                        .id(ElementId::from(format!("{elem_id:?}-topic-rm-{idx}")))
+                        .cursor_pointer()
+                        .text_color(muted)
+                        .hover(move |s| s.text_color(text_col))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_rm(topic_rm.clone(), window, cx);
+                        })
+                        .child(Icon::new(IconName::Close).size(px(10.))),
+                ),
+        );
+    }
+
+    topic_row = topic_row.child(
+        div()
+            .w(px(96.))
+            .min_w(px(76.))
+            .text_size(px(11.5))
+            .text_color(style.text())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Input::new(topic_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .px_0()
+                    .py_0()
+                    .h(px(20.)),
+            ),
+    );
 
     div()
         .id(elem_id.clone())
@@ -526,7 +610,7 @@ pub fn render_sticky_inline_editor(
                         .text_size(px(11.5))
                         .text_color(style.muted())
                         .child(crate::ui::icon(IconName::StickyNote).size(px(12.)))
-                        .child(copy::EMBED_BADGE.get()),
+                        .child(header_meta),
                 )
                 .child(
                     div()
@@ -546,6 +630,7 @@ pub fn render_sticky_inline_editor(
                 .text_color(style.text())
                 .child(BlockEditor::new(editor)),
         )
+        .child(topic_row)
         .child(
             div()
                 .w_full()
@@ -687,6 +772,18 @@ pub fn render_canvas_sticky_card(
                     .into_any_element(),
             };
 
+            let header_label = match card {
+                Some(doc) if sw >= 185.0 && doc.sort_timestamp > 0 => {
+                    let formatted = format_card_time(doc.sort_timestamp);
+                    if formatted.is_empty() {
+                        copy::EMBED_BADGE.get().to_owned()
+                    } else {
+                        format!("{} · {formatted}", copy::EMBED_BADGE.get())
+                    }
+                }
+                _ => copy::EMBED_BADGE.get().to_owned(),
+            };
+
             card_el
                 .px(px(pad_x))
                 .py(px(pad_y))
@@ -709,7 +806,7 @@ pub fn render_canvas_sticky_card(
                                     crate::ui::icon(IconName::StickyNote)
                                         .size(px((11.5 * zoom).clamp(8.5, 14.0))),
                                 )
-                                .child(copy::EMBED_BADGE.get()),
+                                .child(header_label),
                         )
                         .child(open_button),
                 )

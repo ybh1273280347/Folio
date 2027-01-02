@@ -173,6 +173,7 @@ pub enum CanvasEvent {
         rel_path: String,
         body: String,
         color: crate::cards::CardColor,
+        topics: Vec<String>,
     },
     RequestDocumentLinkPicker {
         element_id: ElementId,
@@ -197,8 +198,12 @@ pub(super) struct StickyCardEditSession {
     pub(super) element_id: ElementId,
     pub(super) rel_path: String,
     pub(super) color: crate::cards::CardColor,
+    pub(super) timestamp: i64,
+    pub(super) topics: Vec<String>,
     pub(super) editor: Entity<markdown_editor::BlockEditorState>,
+    pub(super) topic_input: Entity<InputState>,
     _sub: Subscription,
+    _topic_sub: Subscription,
 }
 
 pub struct CanvasPane {
@@ -1213,6 +1218,11 @@ impl CanvasPane {
         let color = card_doc
             .as_ref()
             .map_or(crate::cards::CardColor::Wheat, |c| c.color);
+        let timestamp = card_doc.as_ref().map_or(0, |c| c.sort_timestamp);
+        let topics = card_doc
+            .as_ref()
+            .map(|c| c.topics.clone())
+            .unwrap_or_default();
         let initial_body = card_doc.map(|c| c.body).unwrap_or_default();
         let palette = active_palette();
         let style = crate::cards::sticky::StickyCardStyle::resolve(
@@ -1243,12 +1253,45 @@ impl CanvasPane {
                 _ => {}
             },
         );
+        let topic_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::cards::TOPIC_INPUT_PLACEHOLDER.get())
+        });
+        let topic_sub = cx.subscribe_in(&topic_input, window, |pane, input, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => {
+                    let val = input.read(cx).value();
+                    if val.contains([',', '，', ';', '；']) {
+                        if let Some(session) = pane.sticky_card_editor.as_mut() {
+                            crate::cards::push_topics_from_input(&mut session.topics, &val);
+                        }
+                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let val = input.read(cx).value();
+                    if !val.trim().is_empty() {
+                        if let Some(session) = pane.sticky_card_editor.as_mut() {
+                            crate::cards::push_topics_from_input(&mut session.topics, &val);
+                        }
+                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        });
         self.sticky_card_editor = Some(StickyCardEditSession {
             element_id,
             rel_path,
             color,
+            timestamp,
+            topics,
             editor: editor.clone(),
+            topic_input,
             _sub: sub,
+            _topic_sub: topic_sub,
         });
         window.defer(cx, move |window, cx| {
             editor.update(cx, |ed, cx| ed.focus(window, cx));
@@ -1277,21 +1320,32 @@ impl CanvasPane {
         cx.notify();
     }
 
+    pub(super) fn remove_sticky_card_edit_topic(&mut self, topic: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.sticky_card_editor.as_mut() else {
+            return;
+        };
+        session.topics.retain(|t| !t.eq_ignore_ascii_case(topic));
+        cx.notify();
+    }
+
     pub(super) fn commit_sticky_card_edit(
         &mut self,
         save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.sticky_card_editor.take() else {
+        let Some(mut session) = self.sticky_card_editor.take() else {
             return;
         };
         if save {
+            let pending = session.topic_input.read(cx).value();
+            crate::cards::push_topics_from_input(&mut session.topics, &pending);
             let body = session.editor.read(cx).model().source();
             cx.emit(CanvasEvent::SaveCardNote {
                 rel_path: session.rel_path,
                 body,
                 color: session.color,
+                topics: session.topics,
             });
         }
         self.focus_handle.focus(window, cx);

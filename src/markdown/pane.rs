@@ -101,6 +101,7 @@ pub enum MarkdownEvent {
         rel_path: String,
         body: String,
         color: crate::cards::CardColor,
+        topics: Vec<String>,
     },
     CreateCardEmbed {
         initial_text: String,
@@ -422,8 +423,12 @@ struct CardEmbedEditSession {
     block_id: BlockId,
     rel_path: String,
     color: crate::cards::CardColor,
+    timestamp: i64,
+    topics: Vec<String>,
     editor: Entity<BlockEditorState>,
+    topic_input: Entity<InputState>,
     _sub: Subscription,
+    _topic_sub: Subscription,
 }
 
 impl EventEmitter<MarkdownEvent> for MarkdownPane {}
@@ -860,7 +865,15 @@ impl MarkdownPane {
                                         p.editing_card_embed
                                             .as_ref()
                                             .filter(|s| s.block_id == block_id)
-                                            .map(|s| (s.editor.clone(), s.color))
+                                            .map(|s| {
+                                                (
+                                                    s.editor.clone(),
+                                                    s.color,
+                                                    s.timestamp,
+                                                    s.topics.clone(),
+                                                    s.topic_input.clone(),
+                                                )
+                                            })
                                     })
                                     .flatten();
                                 let current_rel = p.current_rel_path().unwrap_or_default();
@@ -881,14 +894,25 @@ impl MarkdownPane {
                             })
                             .unwrap_or_else(|| (None, None, None, true, String::new()));
                     let palette = crate::theme::palette();
-                    if let Some((edit_editor, edit_color)) = editing_session {
+                    if let Some((
+                        edit_editor,
+                        edit_color,
+                        edit_ts,
+                        edit_topics,
+                        edit_topic_input,
+                    )) = editing_session
+                    {
                         let color_pane = card_pane.clone();
+                        let remove_topic_pane = card_pane.clone();
                         let save_pane = card_pane.clone();
                         let cancel_pane = card_pane.clone();
                         return crate::cards::sticky::render_sticky_inline_editor(
                             ("md-card-embed-edit", block_id.as_u64() as usize),
                             &edit_editor,
                             edit_color,
+                            edit_ts,
+                            &edit_topics,
+                            &edit_topic_input,
                             palette,
                             use_handwritten,
                             &markdown_font,
@@ -896,6 +920,11 @@ impl MarkdownPane {
                             move |next_color, _window, cx| {
                                 let _ = color_pane.update(cx, |pane, cx| {
                                     pane.set_card_embed_edit_color(next_color, cx);
+                                });
+                            },
+                            move |topic, _window, cx| {
+                                let _ = remove_topic_pane.update(cx, |pane, cx| {
+                                    pane.remove_card_embed_edit_topic(&topic, cx);
                                 });
                             },
                             move |window, cx| {
@@ -1970,12 +1999,53 @@ impl MarkdownPane {
                 _ => {}
             }
         });
+        let topic_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::cards::TOPIC_INPUT_PLACEHOLDER.get())
+        });
+        let topic_sub = cx.subscribe_in(&topic_input, window, |pane, input, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => {
+                    let val = input.read(cx).value();
+                    if val.contains([',', '，', ';', '；']) {
+                        if let Some(session) = pane.editing_card_embed.as_mut() {
+                            crate::cards::push_topics_from_input(&mut session.topics, &val);
+                        }
+                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                        pane.visual_editor.update(cx, |ed, cx| {
+                            ed.clear_projection_cache();
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let val = input.read(cx).value();
+                    if !val.trim().is_empty() {
+                        if let Some(session) = pane.editing_card_embed.as_mut() {
+                            crate::cards::push_topics_from_input(&mut session.topics, &val);
+                        }
+                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                        pane.visual_editor.update(cx, |ed, cx| {
+                            ed.clear_projection_cache();
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        });
         self.editing_card_embed = Some(CardEmbedEditSession {
             block_id,
             rel_path,
             color: doc.color,
+            timestamp: doc.sort_timestamp,
+            topics: doc.topics,
             editor: editor.clone(),
+            topic_input,
             _sub: sub,
+            _topic_sub: topic_sub,
         });
         self.visual_editor.update(cx, |ed, cx| {
             let _ = ed.set_selection(BlockSelection::caret(BlockPosition::new(block_id, 0)), cx);
@@ -2013,21 +2083,36 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    fn remove_card_embed_edit_topic(&mut self, topic: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.editing_card_embed.as_mut() else {
+            return;
+        };
+        session.topics.retain(|t| !t.eq_ignore_ascii_case(topic));
+        self.visual_editor.update(cx, |ed, cx| {
+            ed.clear_projection_cache();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     fn commit_card_embed_edit(
         &mut self,
         save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.editing_card_embed.take() else {
+        let Some(mut session) = self.editing_card_embed.take() else {
             return;
         };
         if save {
+            let pending = session.topic_input.read(cx).value();
+            crate::cards::push_topics_from_input(&mut session.topics, &pending);
             let body = session.editor.read(cx).model().source();
             cx.emit(MarkdownEvent::SaveCardNote {
                 rel_path: session.rel_path,
                 body,
                 color: session.color,
+                topics: session.topics,
             });
         }
         self.visual_editor.update(cx, |ed, cx| {
