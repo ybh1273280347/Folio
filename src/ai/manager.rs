@@ -188,6 +188,19 @@ impl AiPane {
                 }
             }
         });
+        let error_task = if error.is_some() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(6))
+                    .await;
+                let _ = this.update(cx, |pane: &mut Self, cx| {
+                    pane.error = None;
+                    cx.notify();
+                });
+            })
+        } else {
+            Task::ready(())
+        };
         Self {
             cwd,
             project_key,
@@ -213,7 +226,7 @@ impl AiPane {
             pending_focus: None,
             displayed_view: None,
             error,
-            error_task: Task::ready(()),
+            error_task,
             creating: HashSet::new(),
             restoring,
             pending_deletion: None,
@@ -231,7 +244,7 @@ impl AiPane {
     fn project(&self) -> String {
         self.project_key.clone()
     }
-    fn save(&mut self) {
+    fn save(&mut self, cx: &mut Context<Self>) {
         let result = (|| -> std::io::Result<()> {
             let location = crate::storage::data_directory()?.join("ai-tabs.json");
             std::fs::create_dir_all(location.parent().expect("data parent"))?;
@@ -240,7 +253,7 @@ impl AiPane {
             std::fs::rename(temp, location)
         })();
         if let Err(error) = result {
-            self.error = Some(crate::i18n::ai::err_save_tags(&error));
+            self.set_error(crate::i18n::ai::err_save_tags(&error), cx);
         }
     }
 
@@ -266,7 +279,7 @@ impl AiPane {
         self.error = Some(message);
         self.error_task = cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_secs(5))
+                .timer(Duration::from_secs(6))
                 .await;
             let _ = this.update(cx, |pane, cx| {
                 pane.error = None;
@@ -371,7 +384,7 @@ impl AiPane {
         self.history_expanded = false;
         self.history_page_direction = 0;
         self.renaming = None;
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
@@ -438,7 +451,7 @@ impl AiPane {
                                         owner != &project || tabs.tabs.contains(id)
                                     });
                                     let empty = tabs.tabs.is_empty();
-                                    self.save();
+                                    self.save(cx);
                                     if empty && project == self.project() && self.opened {
                                         self.create(cx);
                                     }
@@ -465,7 +478,7 @@ impl AiPane {
                                 self.release_if_idle(&project, &prev_id, cx);
                             }
                             self.pending_focus = Some((project.clone(), id));
-                            self.save();
+                            self.save(cx);
                             if let Some(client) = self.controls.get(&project) {
                                 let _ = client.send(json!({"type":"list_sessions"}));
                             }
@@ -482,7 +495,7 @@ impl AiPane {
                                         && self.opened;
                                 }
                                 self.sessions.remove(&(project.clone(), id));
-                                self.save();
+                                self.save(cx);
                             }
                             if let Some(client) = self.controls.get(&project) {
                                 let _ = client.send(json!({"type":"list_sessions"}));
@@ -762,7 +775,7 @@ impl AiPane {
         };
         let identity = (project, id.clone());
         if let Err(error) = self.control() {
-            self.error = Some(error);
+            self.set_error(error, cx);
             return;
         }
         let host = self.host.clone().expect("connected host");

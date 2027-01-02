@@ -279,6 +279,8 @@ fn parse_custom_year_range(
     Ok((from, to))
 }
 
+const WARNING_AUTO_DISMISS: Duration = Duration::from_secs(6);
+
 pub struct ScholarPane {
     service: Option<Arc<ScholarService>>,
     init_error: Option<String>,
@@ -310,6 +312,7 @@ pub struct ScholarPane {
     searching_online: bool,
     enriching_metrics: bool,
     warning: Option<String>,
+    warning_task: Task<()>,
     search_gen: u64,
     search_cancel: Option<Arc<AtomicBool>>,
     enrich_cancel: Option<Arc<AtomicBool>>,
@@ -444,6 +447,7 @@ impl ScholarPane {
             searching_online: false,
             enriching_metrics: false,
             warning: None,
+            warning_task: Task::ready(()),
             search_gen: 0,
             search_cancel: None,
             enrich_cancel: None,
@@ -708,6 +712,32 @@ impl ScholarPane {
         self.execute_search(target_query, false, cx);
     }
 
+    fn set_warning(&mut self, msg: Option<String>, cx: &mut Context<Self>) {
+        self.warning = msg.filter(|s| !s.trim().is_empty());
+        if self.warning.is_some() {
+            self.warning_task = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(WARNING_AUTO_DISMISS)
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    pane.warning = None;
+                    cx.notify();
+                });
+            });
+        } else {
+            self.warning_task = Task::ready(());
+        }
+    }
+
+    fn clear_warning(&mut self, cx: &mut Context<Self>) {
+        if self.warning.is_none() {
+            return;
+        }
+        self.warning = None;
+        self.warning_task = Task::ready(());
+        cx.notify();
+    }
+
     fn execute_search(&mut self, raw: String, force_refresh: bool, cx: &mut Context<Self>) {
         if let Some(prev) = self.autocomplete_cancel.take() {
             prev.store(true, Ordering::Relaxed);
@@ -724,7 +754,7 @@ impl ScholarPane {
         self.enriching_metrics = false;
         self.search_gen = self.search_gen.wrapping_add(1);
         self.autocomplete_open = false;
-        self.warning = None;
+        self.set_warning(None, cx);
         self.dismiss_selection_ui();
 
         if trimmed.is_empty() {
@@ -799,7 +829,7 @@ impl ScholarPane {
                     Ok((prepared, total_hint, warning, needs_supp, stale, keys)) => {
                         pane.results = prepared;
                         pane.total_hint = total_hint;
-                        pane.warning = warning;
+                        pane.set_warning(warning, cx);
                         need_online = force_refresh || needs_supp || stale;
                         enrich_keys = keys;
                         pane.searching_online = need_online;
@@ -807,14 +837,14 @@ impl ScholarPane {
                     Err(err) => {
                         pane.results.clear();
                         pane.total_hint = None;
-                        pane.warning = Some(err);
+                        pane.set_warning(Some(err), cx);
                         need_online = true;
                         pane.searching_online = true;
                     }
                 }
                 match recents {
                     Some(Ok(rows)) => pane.recent_queries = rows,
-                    Some(Err(err)) => pane.warning = Some(err),
+                    Some(Err(err)) => pane.set_warning(Some(err), cx),
                     None => {}
                 }
                 pane.scroll.set_offset(point(px(0.), px(0.)));
@@ -876,11 +906,11 @@ impl ScholarPane {
                             }
                         }
                         if warning.is_some() {
-                            pane.warning = warning;
+                            pane.set_warning(warning, cx);
                         }
                     }
                     Err(err) => {
-                        pane.warning = Some(err);
+                        pane.set_warning(Some(err), cx);
                     }
                 }
                 cx.notify();
@@ -951,7 +981,7 @@ impl ScholarPane {
                             }
                         }
                     }
-                    Err(err) if pane.warning.is_none() => pane.warning = Some(err),
+                    Err(err) if pane.warning.is_none() => pane.set_warning(Some(err), cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -989,7 +1019,7 @@ impl ScholarPane {
                             }
                         }
                         Ok(None) => {}
-                        Err(err) => pane.warning = Some(err),
+                        Err(err) => pane.set_warning(Some(err), cx),
                     }
                 }
                 cx.notify();
@@ -1322,7 +1352,7 @@ impl Render for ScholarPane {
                                 pane.total_hint = None;
                                 pane.searching_online = false;
                                 pane.enriching_metrics = false;
-                                pane.warning = None;
+                                pane.set_warning(None, cx);
                                 cx.notify();
                             }))
                             .child(crate::ui::icon(IconName::Close).size(px(12.))),
@@ -1652,9 +1682,42 @@ impl Render for ScholarPane {
                                                 .py(px(6.))
                                                 .rounded(RADIUS.control)
                                                 .bg(fg_alpha(palette.danger, 0.08))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(SPACING.inline)
                                                 .text_size(px(12.))
                                                 .text_color(gpui_kit::rgb(palette.danger))
-                                                .child(warn),
+                                                .child(div().flex_1().min_w_0().child(warn))
+                                                .child(
+                                                    div()
+                                                        .id("scholar-warning-close")
+                                                        .size(px(20.))
+                                                        .flex_shrink_0()
+                                                        .rounded(RADIUS.chip)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .text_color(fg_alpha(palette.danger, 0.72))
+                                                        .hover(move |s| {
+                                                            s.bg(fg_alpha(palette.danger, 0.14))
+                                                                .text_color(gpui_kit::rgb(
+                                                                    palette.danger,
+                                                                ))
+                                                        })
+                                                        .folio_tooltip(
+                                                            "scholar-warning",
+                                                            crate::i18n::common::CLOSE.get(),
+                                                        )
+                                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                                            pane.clear_warning(cx);
+                                                        }))
+                                                        .child(
+                                                            crate::ui::icon(IconName::Close)
+                                                                .size(px(12.)),
+                                                        ),
+                                                ),
                                         )
                                     })
                                     .child(body),
