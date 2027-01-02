@@ -14,7 +14,7 @@
 - 运行与改动范围对应的编译检查或行为验证。实际未验证的运行路径在交付时说明。
 - Windows 日常功能和端到端验收默认用快速构建。执行 `pwsh -NoProfile -File .\scripts\fast-release.ps1`，从 `target\fast-release\` 取 `folio-gpui-prototype.exe` 和同目录的 `WebView2Loader.dll` 制作验收包。直接运行 `cargo build --profile fast-release` 会漏掉脚本传给主程序的 ThinLTO 和 LLD 参数。
 - 日常本机更新桌面版使用 `scripts/update-local.ps1`（`本机编译并更新桌面.cmd`，通过目录联接复用 `pi-host` 与 `resources/drawio`）。正式对外发布、验证独立发行包、测量正式版性能或用户明确要求 Release 时，使用 `cargo build --release`，打包沿用 `scripts/package.ps1`（`编译并打包发布版.cmd`）。不要用快速构建产物替换正式版。
-- 需要端到端验证的改动，先构建可运行的测试版，随包提供预设的验收文本，写明启动方式、操作步骤和预期结果。验收需要输入材料时，一并准备可直接使用的样例。
+- 需要端到端验证或涉及 GUI 交互验收的改动，必须主动构建可运行的验收包并帮用户直接启动（不要等用户提醒），随包提供预设的验收文本，写明启动方式、操作步骤和预期结果。验收需要输入材料时，一并准备可直接使用的样例。
 - 端到端验收产物（测试版可执行文件、验收说明、样例、启动脚本等）统一放进 `dist/acceptance/<topic>-<YYYYMMDD>/`，验收用独立数据目录统一放进 `runtime/qa-<topic>/`；禁止将验收包或临时测试文件散落在 `dist/`、`dist/releases/` 或 `target/` 根目录，以便 `scripts/clean-build.ps1`（`清理构建产物.cmd`）按统一规范清理且不误伤编译与测试缓存。
 
 ## 分支与合并
