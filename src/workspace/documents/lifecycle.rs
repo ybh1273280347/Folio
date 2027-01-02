@@ -79,7 +79,7 @@ impl Workspace {
             .is_some_and(|time| time.elapsed() >= Duration::from_millis(200))
         {
             self.documents.document_watch.changed_at = None;
-            if let Err(error) = self.refresh_files(window, cx) {
+            if let Err(error) = self.reconcile_files(false, window, cx) {
                 self.report(error, cx);
             }
         }
@@ -185,7 +185,6 @@ impl Workspace {
         self.relocate_file_state(key, &renamed, window, cx);
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);
         let relocated = [(key.to_owned(), renamed.clone())];
-        self.relocate_document_references(&relocated, false, window, cx);
         if self.projects.directory().is_some() {
             self.tree.apply_file_rename(key, &renamed, new_kind);
             if files::is_card_markdown_path(key) || files::is_card_markdown_path(&renamed) {
@@ -197,6 +196,9 @@ impl Workspace {
             if files::is_tex(Path::new(key)) || files::is_tex(Path::new(&renamed)) {
                 self.build.invalidate_compile_target();
             }
+        }
+        self.relocate_document_references(&relocated, false, window, cx);
+        if self.projects.directory().is_some() {
             self.projects.save()?;
         }
         self.remember_session()?;

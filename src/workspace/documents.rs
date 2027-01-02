@@ -1800,6 +1800,10 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+        self.reconcile_files(true, window, cx)
+    }
+
+    fn reconcile_files(&mut self, force_tree: bool, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let root = self.projects.directory().map(Project::root_path);
         let had_watch_paths = !self.documents.document_watch.paths.is_empty();
         let watch_tree = self.documents.document_watch.tree;
@@ -1809,11 +1813,13 @@ impl Workspace {
                 .document_watch
                 .self_echoes
                 .filter_confirmed_echoes(&mut self.documents.document_watch.paths)
+            && !force_tree
         {
             self.documents.document_watch.tree = false;
             return Ok(());
         }
-        let refresh_tree = self.documents.document_watch.paths.is_empty() || watch_tree;
+        // An explicit tree mutation can race with a pending content-only watch batch.
+        let refresh_tree = force_tree || self.documents.document_watch.paths.is_empty() || watch_tree;
         let previous: BTreeSet<String> = if refresh_tree {
             self.tree.files().iter().map(|file| file.path.clone()).collect()
         } else {
@@ -1914,6 +1920,11 @@ impl Workspace {
             self.refresh_scholar_imported_map(cx);
             self.refresh_latex_index(cx);
         } else if !changed.is_empty() {
+            if changed.iter().any(|path| files::is_tex(path)
+                || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bib")))
+            {
+                self.refresh_latex_index(cx);
+            }
             self.schedule_rag_sync();
             for path in &changed {
                 let key = if let Some(root) = &root {

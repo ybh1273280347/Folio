@@ -1525,11 +1525,12 @@ fn build_cite_scholar_meta(
     if let Some(db_path) = metadata_db
         && let Ok(rows) = db_store::load_custom_properties_by_keys(
             db_path,
+            Some(project_root),
             &["scholar_paper_key", "arxiv_id", "doi"],
         )
     {
         for (rel_path, props) in rows {
-            if !files::is_pdf(Path::new(&rel_path)) || !project_root.join(&rel_path).is_file() {
+            if !files::is_pdf(Path::new(&rel_path)) {
                 continue;
             }
             if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
@@ -1766,5 +1767,25 @@ mod tests {
         assert_eq!(meta.published_venue.as_deref(), Some("NeurIPS"));
         assert_eq!(meta.published_year, Some(2017));
         assert_eq!(meta.imported_pdf_rel.as_deref(), Some("papers/vaswani2017.pdf"));
+
+        // A second copy must resolve to the same path in the card and the citation.
+        let copy = root.join("papers/copy.pdf");
+        std::fs::copy(&pdf_abs, &copy).unwrap();
+        db_store::set_non_md_properties(
+            &meta_db,
+            "papers/copy.pdf",
+            &copy,
+            &[("scholar_paper_key", CellValue::Text("arxiv:1706.03762".into()))],
+        )
+        .unwrap();
+        let map = build_cite_scholar_meta(root, &citations, Some(&meta_db), Some(&scholar_db));
+        assert_eq!(map["vaswani2017"].imported_pdf_rel.as_deref(), Some("papers/copy.pdf"));
+        let (pdfs, _) = crate::workspace::scholar::collect_scholar_imported_maps(
+            Some(root), Some(&meta_db), &[],
+        ).unwrap();
+        assert_eq!(map["vaswani2017"].imported_pdf_rel.as_ref(), pdfs.get("arxiv:1706.03762"));
+        std::fs::remove_file(copy).unwrap();
+        let map = build_cite_scholar_meta(root, &citations, Some(&meta_db), Some(&scholar_db));
+        assert_eq!(map["vaswani2017"].imported_pdf_rel.as_deref(), Some("papers/vaswani2017.pdf"));
     }
 }
