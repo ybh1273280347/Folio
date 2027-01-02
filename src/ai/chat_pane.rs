@@ -208,6 +208,9 @@ impl ChatPane {
             toast: None,
             toast_task: Task::ready(()),
             toast_anim_gen: 0,
+            transcript_reset_gen: 0,
+            startup_error_task: Task::ready(()),
+            error_dismiss_tasks: HashMap::new(),
             minimap_hover_index: None,
             minimap_pending_index: None,
             minimap_display_index: None,
@@ -275,6 +278,9 @@ impl ChatPane {
                 sub_pane_keys,
             ],
         };
+        if pane.session.borrow().startup_error.is_some() {
+            pane.schedule_startup_error_auto_dismiss(cx);
+        }
         if pane.session.borrow().messages.iter().any(|m| {
             matches!(m, ChatMessage::User { entry_id: Some(_), .. })
         }) {
@@ -359,6 +365,8 @@ impl ChatPane {
             self.turn_preview_cache.clear();
         }
         if changes.reset_transcript {
+            self.transcript_reset_gen = self.transcript_reset_gen.wrapping_add(1);
+            self.error_dismiss_tasks.clear();
             self.find.reset();
             self.links = LinkPopover::default();
             self.answer_views.get_mut().clear();
@@ -401,6 +409,15 @@ impl ChatPane {
         }
         if let Some((text, is_error)) = changes.toast {
             self.show_toast(text, is_error, cx);
+        }
+        if changes.startup_error_set {
+            self.schedule_startup_error_auto_dismiss(cx);
+        }
+        for idx in changes.new_error_notices {
+            self.schedule_notice_auto_dismiss(idx, cx);
+        }
+        for idx in changes.new_assistant_errors {
+            self.schedule_assistant_error_auto_dismiss(idx, cx);
         }
         if let Some(prefill) = changes.extension_prefill {
             self.pending_ext_prefill = Some(prefill);
@@ -953,6 +970,96 @@ impl ChatPane {
             });
         });
         cx.notify();
+    }
+
+    pub(super) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if self.toast.is_none() {
+            return;
+        }
+        self.toast = None;
+        self.toast_task = Task::ready(());
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_notice(&mut self, msg_idx: usize, cx: &mut Context<Self>) {
+        self.error_dismiss_tasks.remove(&(0, msg_idx));
+        if self.session.borrow_mut().dismiss_notice(msg_idx) {
+            self.transcript_layout.borrow_mut().clear();
+            self.mounted_item_slots.clear();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_assistant_error(&mut self, msg_idx: usize, cx: &mut Context<Self>) {
+        self.error_dismiss_tasks.remove(&(1, msg_idx));
+        if self.session.borrow_mut().dismiss_assistant_error(msg_idx) {
+            self.transcript_layout.borrow_mut().clear();
+            self.mounted_item_slots.clear();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_startup_error(&mut self, cx: &mut Context<Self>) {
+        self.startup_error_task = Task::ready(());
+        if self.session.borrow_mut().dismiss_startup_error() {
+            self.header_height_px.set(0.0);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn retry_connect(&mut self, cx: &mut Context<Self>) {
+        let changes = {
+            let mut session = self.session.borrow_mut();
+            session.connect();
+            session.take_changes()
+        };
+        if self.session.borrow().startup_error.is_none() {
+            self.startup_error_task = Task::ready(());
+            self.header_height_px.set(0.0);
+        }
+        self.apply_session_changes(changes, cx);
+        cx.notify();
+    }
+
+    fn schedule_notice_auto_dismiss(&mut self, msg_idx: usize, cx: &mut Context<Self>) {
+        let reset_gen = self.transcript_reset_gen;
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(6))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.transcript_reset_gen == reset_gen {
+                    pane.dismiss_notice(msg_idx, cx);
+                }
+            });
+        });
+        self.error_dismiss_tasks.insert((0, msg_idx), task);
+    }
+
+    fn schedule_assistant_error_auto_dismiss(&mut self, msg_idx: usize, cx: &mut Context<Self>) {
+        let reset_gen = self.transcript_reset_gen;
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(6))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.transcript_reset_gen == reset_gen {
+                    pane.dismiss_assistant_error(msg_idx, cx);
+                }
+            });
+        });
+        self.error_dismiss_tasks.insert((1, msg_idx), task);
+    }
+
+    pub(super) fn schedule_startup_error_auto_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.startup_error_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(6))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.dismiss_startup_error(cx);
+            });
+        });
     }
 
     pub(super) fn respond_confirm(

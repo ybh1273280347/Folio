@@ -720,6 +720,7 @@ impl ChatPane {
                 div()
                     .id("ai-toast-close")
                     .size(px(18.))
+                    .flex_shrink_0()
                     .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
@@ -727,9 +728,9 @@ impl ChatPane {
                     .cursor_pointer()
                     .text_color(gpui_kit::rgb(palette.muted))
                     .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                    .folio_tooltip("ai-toast", crate::i18n::common::CLOSE.get())
                     .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.toast = None;
-                        cx.notify();
+                        pane.dismiss_toast(cx);
                     }))
                     .child(crate::ui::icon(IconName::Close).w(px(11.)).h(px(11.))),
             )

@@ -194,6 +194,7 @@ pub(super) enum ChatMessage {
     Notice {
         text: String,
         is_error: bool,
+        dismissed: bool,
     },
 }
 

@@ -431,7 +431,7 @@ impl ChatPane {
         let session = self.session.borrow();
         let mut all_parts: Vec<(usize, usize, &AssistantPart)> = Vec::new();
         let mut run_streaming = false;
-        let mut errors: Vec<String> = Vec::new();
+        let mut errors: Vec<(usize, String)> = Vec::new();
         let mut recorded_duration_ms: Option<u64> = None;
 
         for (m_idx, msg) in session.messages[run_start..run_end].iter().enumerate() {
@@ -447,7 +447,7 @@ impl ChatPane {
                     run_streaming = true;
                 }
                 if let Some(err) = error.as_ref().filter(|e| !e.is_empty()) {
-                    errors.push(err.clone());
+                    errors.push((abs_msg_idx, err.clone()));
                 }
                 if let Some(ms) = *duration_ms {
                     recorded_duration_ms =
@@ -860,7 +860,7 @@ impl ChatPane {
                     ))
                 }
             })
-            .children(errors.into_iter().map(|err| {
+            .children(errors.into_iter().map(|(err_msg_idx, err)| {
                 div()
                     .mt(SPACING.stack_tight)
                     .px(SPACING.inset)
@@ -868,9 +868,36 @@ impl ChatPane {
                     .rounded(RADIUS.card)
                     .border_1()
                     .border_color(ps.error_fg)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline)
                     .text_size(ps.detail_size)
                     .text_color(ps.error_fg)
-                    .child(err)
+                    .child(div().flex_1().min_w_0().child(err))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "ai-dismiss-error-{err_msg_idx}"
+                            )))
+                            .size(px(20.))
+                            .flex_shrink_0()
+                            .rounded(RADIUS.chip)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .hover(move |s| {
+                                s.bg(gpui_kit::rgb(palette.hover))
+                                    .text_color(gpui_kit::rgb(palette.text))
+                            })
+                            .folio_tooltip("ai-message", crate::i18n::common::CLOSE.get())
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.dismiss_assistant_error(err_msg_idx, cx);
+                            }))
+                            .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
+                    )
             }))
             .into_any_element()
     }

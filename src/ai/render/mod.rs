@@ -186,7 +186,7 @@ impl Render for ChatPane {
         let typo = AiTypography::from_settings(&self.settings);
         let ui_font = crate::ui::sans_font(&self.settings.ai_font);
 
-        let is_welcome = self.session.borrow().messages.is_empty()
+        let is_welcome = !self.session.borrow().has_visible_messages()
             && self.session.borrow().startup_error.is_none()
             && self.session.borrow().pending_ui.is_none()
             && self.session.borrow().ext_widgets.is_empty();
@@ -452,8 +452,22 @@ impl Render for ChatPane {
                                 let mut last_text_part = 0;
                                 let mut approx_bytes = 0usize;
                                 let mut part_count = 0usize;
+                                let mut has_error = false;
+                                let mut any_streaming = false;
                                 for msg in &session.messages[run_start..run_end] {
-                                    if let ChatMessage::Assistant { parts, .. } = msg {
+                                    if let ChatMessage::Assistant {
+                                        parts,
+                                        error,
+                                        streaming,
+                                        ..
+                                    } = msg
+                                    {
+                                        if error.as_ref().is_some_and(|e| !e.is_empty()) {
+                                            has_error = true;
+                                        }
+                                        if *streaming {
+                                            any_streaming = true;
+                                        }
                                         for part in parts {
                                             part_count += 1;
                                             if let AssistantPart::Text(t) = part {
@@ -466,6 +480,20 @@ impl Render for ChatPane {
                                             }
                                         }
                                     }
+                                }
+                                let has_turn_changes = current_turn_id
+                                    .as_deref()
+                                    .and_then(|id| self.turn_changes.get(id))
+                                    .is_some_and(|s| !s.files.is_empty());
+                                let is_live_tail = run_end == total_msgs && session.is_streaming;
+                                if part_count == 0
+                                    && !has_error
+                                    && !any_streaming
+                                    && !is_live_tail
+                                    && !has_turn_changes
+                                {
+                                    msg_idx = run_end;
+                                    continue;
                                 }
                                 if let Some(last_turn) = navigation.last_mut() {
                                     let run_len = run_end - run_start;
@@ -515,7 +543,13 @@ impl Render for ChatPane {
                                 estimates.push(est);
                                 msg_idx = run_end;
                             }
-                            ChatMessage::Notice { text, .. } => {
+                            ChatMessage::Notice {
+                                text, dismissed, ..
+                            } => {
+                                if *dismissed {
+                                    msg_idx += 1;
+                                    continue;
+                                }
                                 self.message_to_item[msg_idx] = entry_idx;
                                 let est = (48.0 + (text.len() / 64) as f32 * 20.0).clamp(48.0, 240.0);
                                 entries.push(TranscriptEntry::Notice(msg_idx));
@@ -947,7 +981,7 @@ impl Render for ChatPane {
                             ),
                             &TranscriptEntry::Notice(msg_idx) => {
                                 let session = self.session.borrow();
-                                let ChatMessage::Notice { text, is_error } = &session.messages[msg_idx] else {
+                                let ChatMessage::Notice { text, is_error, .. } = &session.messages[msg_idx] else {
                                     unreachable!("notice transcript entry")
                                 };
                                 div()
@@ -961,13 +995,47 @@ impl Render for ChatPane {
                                     } else {
                                         subtle_border(palette.border)
                                     })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(SPACING.inline)
                                     .text_size(typo.sm)
                                     .text_color(gpui_kit::rgb(if *is_error {
                                         palette.danger
                                     } else {
                                         palette.muted
                                     }))
-                                    .child(text.clone())
+                                    .child(div().flex_1().min_w_0().child(text.clone()))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ai-notice-close-{msg_idx}"
+                                            )))
+                                            .size(px(20.))
+                                            .flex_shrink_0()
+                                            .rounded(RADIUS.chip)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_color(gpui_kit::rgb(palette.muted))
+                                            .hover(move |s| {
+                                                s.bg(gpui_kit::rgb(palette.hover))
+                                                    .text_color(gpui_kit::rgb(palette.text))
+                                            })
+                                            .folio_tooltip(
+                                                "ai-notice",
+                                                crate::i18n::common::CLOSE.get(),
+                                            )
+                                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                                pane.dismiss_notice(msg_idx, cx);
+                                            }))
+                                            .child(
+                                                crate::ui::icon(IconName::Close)
+                                                    .w(px(12.))
+                                                    .h(px(12.)),
+                                            ),
+                                    )
                                     .into_any_element()
                             }
                         };
@@ -1089,16 +1157,53 @@ impl Render for ChatPane {
                                             .items_center()
                                             .justify_between()
                                             .gap(SPACING.inline)
-                                            .child(err)
+                                            .child(div().flex_1().min_w_0().child(err))
                                             .child(
-                                                Button::new("ai-retry-start")
-                                                    .ghost()
-                                                    .compact()
-                                                    .label(crate::i18n::common::RETRY.get())
-                                                    .on_click(cx.listener(|pane, _, _, cx| {
-                                                        pane.session.borrow_mut().connect();
-                                                        cx.notify();
-                                                    })),
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(SPACING.inline_tight)
+                                                    .child(
+                                                        Button::new("ai-retry-start")
+                                                            .ghost()
+                                                            .compact()
+                                                            .label(crate::i18n::common::RETRY.get())
+                                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                                pane.retry_connect(cx);
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("ai-startup-error-close")
+                                                            .size(px(20.))
+                                                            .rounded(RADIUS.chip)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .text_color(gpui_kit::rgb(palette.muted))
+                                                            .hover(move |s| {
+                                                                s.bg(gpui_kit::rgb(palette.hover))
+                                                                    .text_color(gpui_kit::rgb(
+                                                                        palette.text,
+                                                                    ))
+                                                            })
+                                                            .folio_tooltip(
+                                                                "ai-startup-error",
+                                                                crate::i18n::common::CLOSE.get(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |pane, _, _, cx| {
+                                                                    pane.dismiss_startup_error(cx);
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                crate::ui::icon(IconName::Close)
+                                                                    .w(px(12.))
+                                                                    .h(px(12.)),
+                                                            ),
+                                                    ),
                                             )
                                             .child(
                                                 canvas(

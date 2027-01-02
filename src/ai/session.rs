@@ -64,6 +64,9 @@ pub(super) struct SessionChanges {
     pub(super) prompt_accepted: Option<bool>,
     pub(super) edit_applied: bool,
     pub(super) agent_settled: bool,
+    pub(super) new_error_notices: Vec<usize>,
+    pub(super) new_assistant_errors: Vec<usize>,
+    pub(super) startup_error_set: bool,
 }
 
 pub(super) struct Session {
@@ -148,8 +151,29 @@ impl Session {
             }
             Err(err) => {
                 self.startup_error = Some(err);
+                self.changes.startup_error_set = true;
             }
         }
+    }
+
+    pub(super) fn dismiss_notice(&mut self, msg_idx: usize) -> bool {
+        dismiss_notice_in(&mut self.messages, msg_idx)
+    }
+
+    pub(super) fn dismiss_assistant_error(&mut self, msg_idx: usize) -> bool {
+        dismiss_assistant_error_in(&mut self.messages, msg_idx)
+    }
+
+    pub(super) fn dismiss_startup_error(&mut self) -> bool {
+        self.startup_error.take().is_some()
+    }
+
+    pub(super) fn take_changes(&mut self) -> SessionChanges {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub(super) fn has_visible_messages(&self) -> bool {
+        has_visible_messages_in(&self.messages, self.is_streaming)
     }
 
     pub(super) fn reconnect(&mut self, host: Arc<rpc::Host>) -> bool {
@@ -314,10 +338,13 @@ impl Session {
                 }
                 if !success {
                     if let Some(err) = error {
+                        let idx = self.messages.len();
                         self.messages.push(ChatMessage::Notice {
                             text: crate::i18n::ai::command_failed(&command, &err),
                             is_error: true,
+                            dismissed: false,
                         });
+                        self.changes.new_error_notices.push(idx);
                     }
                     if command == "prompt" {
                         self.is_streaming = false;
@@ -379,6 +406,7 @@ impl Session {
             RpcInbound::Stderr(line) => {
                 if line.to_ascii_lowercase().contains("error") && self.messages.is_empty() {
                     self.startup_error = Some(line);
+                    self.changes.startup_error_set = true;
                 }
             }
             RpcInbound::Exited(code) => {
@@ -389,10 +417,13 @@ impl Session {
                 self.is_rewinding = false;
                 self.pending_ui = None;
                 let detail = code.map(|c| format!(" (code {c})")).unwrap_or_default();
+                let idx = self.messages.len();
                 self.messages.push(ChatMessage::Notice {
                     text: crate::i18n::ai::host_exited(&detail),
                     is_error: true,
+                    dismissed: false,
                 });
+                self.changes.new_error_notices.push(idx);
             }
         }
     }
@@ -792,6 +823,8 @@ impl Session {
                     .active_thinking_start
                     .take()
                     .map(|t| t.elapsed().as_millis() as u64);
+                let msg_idx = self.messages.len().saturating_sub(1);
+                let mut recorded_error = false;
                 if let Some(msg) = ev.get("message")
                     && msg.get("role").and_then(|v| v.as_str()) == Some("assistant")
                     && let Some(ChatMessage::Assistant {
@@ -808,6 +841,7 @@ impl Session {
                         .filter(|s| !s.is_empty())
                     {
                         *error = Some(err.to_owned());
+                        recorded_error = true;
                     }
                     for p in parts.iter_mut() {
                         if let AssistantPart::Thinking {
@@ -822,6 +856,9 @@ impl Session {
                             }
                         }
                     }
+                }
+                if recorded_error {
+                    self.changes.new_assistant_errors.push(msg_idx);
                 }
                 self.scroll_to_bottom();
             }
@@ -1297,4 +1334,97 @@ impl Session {
         }
     }
 
+}
+
+fn dismiss_notice_in(messages: &mut [ChatMessage], msg_idx: usize) -> bool {
+    if let Some(ChatMessage::Notice { dismissed, .. }) = messages.get_mut(msg_idx)
+        && !*dismissed
+    {
+        *dismissed = true;
+        return true;
+    }
+    false
+}
+
+fn dismiss_assistant_error_in(messages: &mut [ChatMessage], msg_idx: usize) -> bool {
+    if let Some(ChatMessage::Assistant { error, .. }) = messages.get_mut(msg_idx)
+        && error.is_some()
+    {
+        *error = None;
+        return true;
+    }
+    false
+}
+
+fn has_visible_messages_in(messages: &[ChatMessage], is_streaming: bool) -> bool {
+    messages.iter().any(|msg| match msg {
+        ChatMessage::User { .. } => true,
+        ChatMessage::Assistant {
+            parts,
+            error,
+            streaming,
+            ..
+        } => !parts.is_empty() || error.is_some() || *streaming || is_streaming,
+        ChatMessage::Notice { dismissed, .. } => !*dismissed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AssistantPart, ChatMessage, dismiss_assistant_error_in, dismiss_notice_in,
+        has_visible_messages_in,
+    };
+
+    #[test]
+    fn dismiss_notice_hides_notice_without_shifting_indices() {
+        let mut messages = vec![
+            ChatMessage::Notice {
+                text: "network timeout".into(),
+                is_error: true,
+                dismissed: false,
+            },
+            ChatMessage::Assistant {
+                parts: vec![AssistantPart::Text("ok".to_owned().into())],
+                error: None,
+                streaming: false,
+                duration_ms: None,
+            },
+        ];
+
+        assert!(has_visible_messages_in(&messages, false));
+        assert!(dismiss_notice_in(&mut messages, 0));
+        assert!(!dismiss_notice_in(&mut messages, 0));
+        assert_eq!(messages.len(), 2);
+        assert!(has_visible_messages_in(&messages, false));
+    }
+
+    #[test]
+    fn dismiss_only_notice_restores_empty_visible_state() {
+        let mut messages = vec![ChatMessage::Notice {
+            text: "host exited".into(),
+            is_error: true,
+            dismissed: false,
+        }];
+
+        assert!(has_visible_messages_in(&messages, false));
+        assert!(dismiss_notice_in(&mut messages, 0));
+        assert!(!has_visible_messages_in(&messages, false));
+    }
+
+    #[test]
+    fn dismiss_assistant_error_clears_error_and_hides_empty_turn() {
+        let mut messages = vec![ChatMessage::Assistant {
+            parts: Vec::new(),
+            error: Some("HTTP 502 Bad Gateway".into()),
+            streaming: false,
+            duration_ms: None,
+        }];
+
+        assert!(has_visible_messages_in(&messages, false));
+        assert!(dismiss_assistant_error_in(&mut messages, 0));
+        assert!(!dismiss_assistant_error_in(&mut messages, 0));
+        assert!(!has_visible_messages_in(&messages, false));
+        assert!(has_visible_messages_in(&messages, true));
+    }
 }
