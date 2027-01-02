@@ -1185,10 +1185,8 @@ impl Workspace {
                         .child(
                             div()
                                 .p(SPACING.inset)
-                                .rounded(RADIUS.card)
-                                .bg(gpui_kit::rgb(palette.surface))
-                                .border_1()
-                                .border_color(palette.card_border())
+                                .rounded(RADIUS.control)
+                                .bg(palette.paper_header())
                                 .flex()
                                 .flex_col()
                                 .gap(SPACING.inline_tight)
