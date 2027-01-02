@@ -193,6 +193,7 @@ impl Workspace {
             return;
         }
 
+        let project_root = self.canonical_project_root();
         let db_path = self.metadata_db_path().filter(|p| p.exists());
         // Deduplicate `.tex` parent folders before sending to background so we only run
         // arXiv-ID matching once per folder instead of once per `.tex` file.
@@ -212,39 +213,11 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut pdfs: HashMap<String, String> = HashMap::new();
-                    let mut latex: HashMap<String, String> = HashMap::new();
-
-                    if let Some(db_path) = db_path {
-                        let rows = db_store::load_custom_properties_by_keys(
-                            &db_path,
-                            &["scholar_paper_key", "arxiv_id"],
-                        )?;
-                        for (rel_path, props) in rows {
-                            if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
-                                if files::is_pdf(Path::new(&rel_path)) {
-                                    pdfs.insert(key.clone(), rel_path.clone());
-                                } else if files::is_tex(Path::new(&rel_path)) {
-                                    latex.insert(key.clone(), rel_path.clone());
-                                }
-                            }
-                            if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id")
-                                && files::is_pdf(Path::new(&rel_path))
-                            {
-                                pdfs.entry(arxiv.clone()).or_insert_with(|| rel_path.clone());
-                            }
-                        }
-                    }
-
-                    for (parent_name, tex_path) in tex_dir_samples {
-                        if let Some(id_part) = parent_name.split('-').next()
-                            && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
-                        {
-                            latex.entry(arxiv).or_insert(tex_path);
-                        }
-                    }
-
-                    Ok::<_, String>((pdfs, latex))
+                    collect_scholar_imported_maps(
+                        project_root.as_deref(),
+                        db_path.as_deref(),
+                        &tex_dir_samples,
+                    )
                 })
                 .await;
 
@@ -722,5 +695,99 @@ impl Workspace {
         self.mark_database_dirty(cx);
         self.schedule_rag_sync();
         registration
+    }
+}
+
+fn collect_scholar_imported_maps(
+    project_root: Option<&Path>,
+    db_path: Option<&Path>,
+    tex_dir_samples: &[(String, String)],
+) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    let mut pdfs: HashMap<String, String> = HashMap::new();
+    let mut latex: HashMap<String, String> = HashMap::new();
+
+    if let Some(db_path) = db_path {
+        let rows = db_store::load_custom_properties_by_keys(
+            db_path,
+            &["scholar_paper_key", "arxiv_id"],
+        )?;
+        for (rel_path, props) in rows {
+            if let Some(root) = project_root
+                && !root.join(&rel_path).is_file()
+            {
+                continue;
+            }
+            if let Some(CellValue::Text(key)) = props.get("scholar_paper_key") {
+                if files::is_pdf(Path::new(&rel_path)) {
+                    pdfs.insert(key.clone(), rel_path.clone());
+                } else if files::is_tex(Path::new(&rel_path)) {
+                    latex.insert(key.clone(), rel_path.clone());
+                }
+            }
+            if let Some(CellValue::Text(arxiv)) = props.get("arxiv_id")
+                && files::is_pdf(Path::new(&rel_path))
+            {
+                pdfs.entry(arxiv.clone()).or_insert_with(|| rel_path.clone());
+            }
+        }
+    }
+
+    for (parent_name, tex_path) in tex_dir_samples {
+        if let Some(id_part) = parent_name.split('-').next()
+            && let Some(arxiv) = folio_scholar::normalize_arxiv_id(id_part)
+        {
+            latex.entry(arxiv).or_insert_with(|| tex_path.clone());
+        }
+    }
+
+    Ok((pdfs, latex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_scholar_imported_maps;
+    use crate::database::store as db_store;
+    use folio_properties::CellValue;
+
+    #[test]
+    fn imported_map_drops_trashed_and_missing_pdfs_and_restores_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("papers")).unwrap();
+        let pdf_abs = root.join("papers/vaswani2017.pdf");
+        std::fs::write(&pdf_abs, b"%PDF-1.4\n").unwrap();
+        let db_path = root.join("metadata.sqlite3");
+
+        db_store::set_non_md_properties(
+            &db_path,
+            "papers/vaswani2017.pdf",
+            &pdf_abs,
+            &[
+                ("scholar_paper_key", CellValue::Text("arxiv:1706.03762".into())),
+                ("arxiv_id", CellValue::Text("1706.03762".into())),
+            ],
+        )
+        .unwrap();
+
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert_eq!(pdfs.get("arxiv:1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+        assert_eq!(pdfs.get("1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+
+        // Moving to trash re-keys properties under `:trash/<id>` and removes the file from disk.
+        db_store::trash_properties(&db_path, "papers/vaswani2017.pdf", "t1").unwrap();
+        std::fs::remove_file(&pdf_abs).unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert!(pdfs.is_empty());
+
+        // Restoring from trash brings back both file and property.
+        std::fs::write(&pdf_abs, b"%PDF-1.4\n").unwrap();
+        db_store::restore_trashed_properties(&db_path, "t1", "papers/vaswani2017.pdf").unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert_eq!(pdfs.get("arxiv:1706.03762").map(String::as_str), Some("papers/vaswani2017.pdf"));
+
+        // External deletion without trashing properties must also drop the stale entry.
+        std::fs::remove_file(&pdf_abs).unwrap();
+        let (pdfs, _) = collect_scholar_imported_maps(Some(root), Some(&db_path), &[]).unwrap();
+        assert!(pdfs.is_empty());
     }
 }

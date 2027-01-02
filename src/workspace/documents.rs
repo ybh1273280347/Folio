@@ -1885,6 +1885,8 @@ impl Workspace {
             self.reconcile_rag_on_tree_change(&previous);
             self.schedule_rag_sync();
             self.mark_database_dirty(cx);
+            self.refresh_scholar_imported_map(cx);
+            self.refresh_latex_index(cx);
         } else if !changed.is_empty() {
             self.schedule_rag_sync();
             for path in &changed {

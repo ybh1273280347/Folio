@@ -284,6 +284,8 @@ impl Workspace {
         self.relocate_canvas_links(moves, is_folder, cx);
         self.relocate_markdown_links(moves, is_folder, window, cx);
         self.relocate_database_properties(moves, is_folder, cx);
+        self.refresh_scholar_imported_map(cx);
+        self.refresh_latex_index(cx);
     }
 
     /// Re-key the open descendants, including drafts whose backing file was deleted.
