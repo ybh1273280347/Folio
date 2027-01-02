@@ -13,7 +13,7 @@ use gpui_kit::{
     base::StyledExt,
     component::{
         Sizable,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
     },
     prelude::FluentBuilder,
     *,
@@ -1774,6 +1774,11 @@ impl Workspace {
                         }
                     })),
             );
+            let more_variant = ButtonCustomVariant::new(cx)
+                .foreground(if secondary_view_active { text } else { muted }.into())
+                .hover_foreground(text.into())
+                .hover(hover_bg.into())
+                .active(rgb(crate::ui::PRESSED_BG).into());
             let more_btn = div()
                 .relative()
                 .size(px(26.))
@@ -1793,11 +1798,12 @@ impl Workspace {
                     "file-tree-footer",
                     crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get(),
                     Button::new("sidebar-more-views")
-                        .ghost()
+                        .custom(more_variant)
                         .compact()
                         .with_size(px(15.))
                         .size(px(26.))
                         .rounded(RADIUS.chip)
+                        .cursor_pointer()
                         .when(secondary_view_active, |btn| btn.bg(active_bg))
                         .icon(crate::ui::icon(IconName::LayoutGrid).size(px(15.)))
                         .accessibility_label(crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get())
@@ -1880,25 +1886,14 @@ impl Workspace {
                             .bg(accent),
                     )
                 });
-            let cards_btn = with_folio_tooltip(
-                "sidebar-cards-wall-tip",
-                "file-tree-footer",
-                crate::i18n::cards::NAV_TOOLTIP.get(),
-                Button::new("sidebar-cards-wall")
-                    .ghost()
-                    .compact()
-                    .with_size(px(15.))
-                    .size(px(26.))
-                    .rounded(RADIUS.chip)
-                    .when(cards_open, |btn| btn.bg(active_bg))
-                    .icon(crate::ui::icon(IconName::StickyNotes).size(px(15.)))
-                    .accessibility_label(crate::i18n::cards::NAV_TOOLTIP.get())
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.trash.dismiss();
-                        app.dismiss_sidebar_peek(cx);
-                        app.toggle_cards(window, cx);
-                    })),
-            );
+            let cards_btn = footer_btn("sidebar-cards-wall", IconName::StickyNotes, cards_open)
+                .flex_shrink_0()
+                .folio_tooltip("file-tree-footer", crate::i18n::cards::NAV_TOOLTIP.get())
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.trash.dismiss();
+                    app.dismiss_sidebar_peek(cx);
+                    app.toggle_cards(window, cx);
+                }));
             div()
                 .flex_shrink_0()
                 .h(px(34.))
