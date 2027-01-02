@@ -5,6 +5,7 @@
 //! SWR caching with in-flight coalescing, and PDF / LaTeX source downloads.
 
 pub mod bibtex;
+pub mod download;
 pub mod http;
 pub mod identifiers;
 pub mod model;
@@ -14,6 +15,10 @@ pub mod store;
 pub mod title_match;
 
 pub use bibtex::{BibtexVariants, bibtex_variants, generate_bibtex, make_cite_key};
+pub use download::{
+    DownloadedPdf, LatexDownloadOutcome, detect_main_tex, download_latex_source, download_pdf,
+    suggest_latex_dirname, suggest_pdf_filename,
+};
 pub use http::{HttpError, HttpRequest, HttpResponse, HttpTransport, NativeHttpTransport};
 pub use identifiers::{
     PaperId, QueryIntent, canonical_paper_key, classify_query, normalize_arxiv_id, normalize_doi,
