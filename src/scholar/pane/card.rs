@@ -159,13 +159,6 @@ impl ScholarPane {
 
         // Row 3: Highlighted citation count badge + wrapping metadata line
         if !card_data.meta_line.is_empty() || card_data.citations_label.is_some() {
-            let cite_bg = if palette.is_dark() {
-                fg_alpha(0xf59e0b, 0.16)
-            } else {
-                fg_alpha(0xd97706, 0.11)
-            };
-            let cite_fg = gpui_kit::rgb(if palette.is_dark() { 0xfbbf24 } else { 0xb45309 });
-
             let mut meta_row = div()
                 .w_full()
                 .min_w_0()
@@ -183,18 +176,18 @@ impl ScholarPane {
                         .px(px(6.))
                         .py(px(1.5))
                         .rounded(RADIUS.chip)
-                        .bg(cite_bg)
+                        .bg(chip_accent_bg)
                         .flex()
                         .items_center()
                         .gap(px(4.))
                         .text_size(px(11.5))
                         .font_semibold()
-                        .text_color(cite_fg)
+                        .text_color(accent)
                         .child(
                             gpui_kit::component::Icon::empty()
                                 .path("icons/folio-quote.svg")
                                 .size(px(11.))
-                                .text_color(cite_fg),
+                                .text_color(accent),
                         )
                         .child(cites_label.clone()),
                 );
