@@ -2004,33 +2004,39 @@ impl MarkdownPane {
                 .placeholder(crate::i18n::cards::TOPIC_INPUT_PLACEHOLDER.get())
         });
         let topic_sub = cx.subscribe_in(&topic_input, window, |pane, input, ev: &InputEvent, window, cx| {
+            let commit_input = |pane: &mut Self, input: &Entity<InputState>, val: &str, window: &mut Window, cx: &mut Context<Self>| {
+                let added = pane
+                    .editing_card_embed
+                    .as_mut()
+                    .is_some_and(|session| crate::cards::push_topics_from_input(&mut session.topics, val));
+                if added {
+                    input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                    pane.visual_editor.update(cx, |ed, cx| {
+                        ed.clear_projection_cache();
+                        cx.notify();
+                    });
+                    let keep_focus = input.clone();
+                    window.defer(cx, move |window, cx| {
+                        keep_focus.update(cx, |s, cx| s.focus(window, cx));
+                    });
+                }
+                cx.notify();
+            };
             match ev {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
-                    if val.contains([',', '，', ';', '；']) {
-                        if let Some(session) = pane.editing_card_embed.as_mut() {
-                            crate::cards::push_topics_from_input(&mut session.topics, &val);
-                        }
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                        pane.visual_editor.update(cx, |ed, cx| {
-                            ed.clear_projection_cache();
-                            cx.notify();
-                        });
+                    let has_sep = val.contains([',', '，', ';', '；'])
+                        || (val.ends_with(' ') && !val.trim().is_empty());
+                    if has_sep {
+                        commit_input(pane, input, &val, window, cx);
+                    } else {
+                        cx.notify();
                     }
-                    cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     let val = input.read(cx).value();
                     if !val.trim().is_empty() {
-                        if let Some(session) = pane.editing_card_embed.as_mut() {
-                            crate::cards::push_topics_from_input(&mut session.topics, &val);
-                        }
-                        input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                        pane.visual_editor.update(cx, |ed, cx| {
-                            ed.clear_projection_cache();
-                            cx.notify();
-                        });
-                        cx.notify();
+                        commit_input(pane, input, &val, window, cx);
                     }
                 }
                 _ => {}

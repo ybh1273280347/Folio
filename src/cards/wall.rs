@@ -195,7 +195,9 @@ impl CardWallPane {
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
-                    if val.contains([',', '，']) {
+                    if val.contains([',', '，', ';', '；'])
+                        || (val.ends_with(' ') && !val.trim().is_empty())
+                    {
                         push_topics_from_input(&mut pane.composer_topics, &val);
                         input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
                     }
@@ -217,7 +219,9 @@ impl CardWallPane {
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
-                    if val.contains([',', '，']) {
+                    if val.contains([',', '，', ';', '；'])
+                        || (val.ends_with(' ') && !val.trim().is_empty())
+                    {
                         if let Some(session) = pane.editing.as_mut() {
                             push_topics_from_input(&mut session.topics, &val);
                         }
@@ -245,7 +249,9 @@ impl CardWallPane {
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
-                    if val.contains([',', '，']) {
+                    if val.contains([',', '，', ';', '；'])
+                        || (val.ends_with(' ') && !val.trim().is_empty())
+                    {
                         pane.commit_quick_topic_input(window, cx);
                     } else {
                         cx.notify();

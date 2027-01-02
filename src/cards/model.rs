@@ -496,10 +496,10 @@ pub struct CardDocument {
     pub dirty: bool,
 }
 
-/// Split comma/semicolon-separated topic input and append deduplicated entries.
+/// Split comma/semicolon/whitespace-separated topic input and append deduplicated entries.
 pub fn push_topics_from_input(topics: &mut Vec<String>, raw: &str) -> bool {
     let mut added = false;
-    for part in raw.split([',', '，', ';', '；']) {
+    for part in raw.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | ';' | '；')) {
         let cleaned = part.trim().trim_start_matches('#').trim();
         if cleaned.is_empty() {
             continue;
@@ -1055,5 +1055,15 @@ mod tests {
         let body = "# 标题不是标签\n\n正文 #Agent #架构，忽略 #123\n```rust\n// #not_a_tag\n```\n";
         let tags = extract_inline_hashtags(body);
         assert_eq!(tags, vec!["Agent".to_owned(), "架构".to_owned()]);
+    }
+
+    #[test]
+    fn push_topics_splits_commas_semicolons_and_spaces_with_dedup() {
+        let mut topics = Vec::new();
+        assert!(push_topics_from_input(&mut topics, "#Agent 架构, 笔记；agent"));
+        assert_eq!(
+            topics,
+            vec!["Agent".to_owned(), "架构".to_owned(), "笔记".to_owned()]
+        );
     }
 }
