@@ -7,9 +7,9 @@ pub const NAV_TOOLTIP: BiText = BiText::new("灵感集（卡片墙）", "Card Wa
 pub const SUBTITLE_ALL: BiText = BiText::new("全部卡片", "All Cards");
 pub const SUBTITLE_FILTERED: BiText = BiText::new("筛选结果", "Filtered");
 
-pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索卡片内容或标签…", "Search cards or tags…");
+pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索卡片内容或话题…", "Search cards or topics…");
 pub const SEARCH_TOOLTIP: BiText = BiText::new("搜索卡片", "Search cards");
-pub const FILTER_TOOLTIP: BiText = BiText::new("按标签与纸色筛选", "Filter by tag or color");
+pub const FILTER_TOOLTIP: BiText = BiText::new("按话题与纸色筛选", "Filter by topic or color");
 pub const SORT_NEWEST_TOOLTIP: BiText = BiText::new("排序：最新优先（点击切换）", "Sort: Newest first");
 pub const SORT_OLDEST_TOOLTIP: BiText = BiText::new("排序：最早优先（点击切换）", "Sort: Oldest first");
 pub const NEW_CARD_TOOLTIP: BiText = BiText::new("记下一个新想法", "New card note");
@@ -29,8 +29,8 @@ pub const EMPTY_HINT: BiText = BiText::new(
 pub const EMPTY_FILTER_TITLE: BiText = BiText::new("没有匹配的卡片", "No matching cards");
 
 pub const ACTION_EDIT: BiText = BiText::new("原地编辑", "Edit in place");
-pub const ACTION_EDIT_TAGS: BiText = BiText::new("编辑标签", "Edit tags");
-pub const TAG_INPUT_PLACEHOLDER: BiText = BiText::new("+ 标签…", "+ Tag…");
+pub const ACTION_EDIT_TOPICS: BiText = BiText::new("编辑话题", "Edit topics");
+pub const TOPIC_INPUT_PLACEHOLDER: BiText = BiText::new("+ 话题…", "+ Topic…");
 pub const ACTION_DONE: BiText = BiText::new("完成", "Done");
 pub const ACTION_OPEN_SOURCE: BiText = BiText::new("打开源文件", "Open source file");
 pub const ACTION_CONVERT_TO_MD: BiText = BiText::new("转为普通 Markdown 笔记", "Convert to Markdown note");

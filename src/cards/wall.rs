@@ -55,17 +55,17 @@ pub enum CardWallEvent {
     CreateCard {
         body: String,
         color: CardColor,
-        tags: Vec<String>,
+        topics: Vec<String>,
     },
     SaveCard {
         rel_path: String,
         body: String,
         color: CardColor,
-        tags: Vec<String>,
+        topics: Vec<String>,
     },
-    UpdateTags {
+    UpdateTopics {
         rel_path: String,
-        tags: Vec<String>,
+        topics: Vec<String>,
     },
     ChangeColor {
         rel_path: String,
@@ -90,22 +90,22 @@ pub enum CardWallEvent {
 struct InlineEditSession {
     rel_path: String,
     color: CardColor,
-    tags: Vec<String>,
+    topics: Vec<String>,
     original_body: String,
     original_color: CardColor,
-    original_tags: Vec<String>,
+    original_topics: Vec<String>,
 }
 
-/// Parse one or more comma-separated tag tokens and append non-duplicate entries.
-fn push_tags_from_input(tags: &mut Vec<String>, raw: &str) -> bool {
+/// Parse one or more comma-separated topic tokens and append non-duplicate entries.
+fn push_topics_from_input(topics: &mut Vec<String>, raw: &str) -> bool {
     let mut added = false;
     for part in raw.split([',', '，', ';', '；']) {
         let cleaned = part.trim().trim_start_matches('#').trim();
         if cleaned.is_empty() {
             continue;
         }
-        if !tags.iter().any(|t| t.eq_ignore_ascii_case(cleaned)) {
-            tags.push(cleaned.to_owned());
+        if !topics.iter().any(|t| t.eq_ignore_ascii_case(cleaned)) {
+            topics.push(cleaned.to_owned());
             added = true;
         }
     }
@@ -120,19 +120,19 @@ pub struct CardWallPane {
     search_open: bool,
     filter_open: bool,
     search_input: Entity<InputState>,
-    selected_tag: Option<String>,
+    selected_topic: Option<String>,
     selected_color: Option<CardColor>,
     composer_open: bool,
     composer_editor: Entity<BlockEditorState>,
     composer_color: CardColor,
-    composer_tags: Vec<String>,
-    composer_tag_input: Entity<InputState>,
+    composer_topics: Vec<String>,
+    composer_topic_input: Entity<InputState>,
     editing: Option<InlineEditSession>,
     edit_editor: Entity<BlockEditorState>,
-    edit_tag_input: Entity<InputState>,
-    /// Card currently showing inline quick tag editing in read-only mode (by `rel_path`).
-    quick_tag_target: Option<String>,
-    quick_tag_input: Entity<InputState>,
+    edit_topic_input: Entity<InputState>,
+    /// Card currently showing inline quick topic editing in read-only mode (by `rel_path`).
+    quick_topic_target: Option<String>,
+    quick_topic_input: Entity<InputState>,
     use_handwritten_font: bool,
     markdown_font: String,
     last_dark: bool,
@@ -170,14 +170,14 @@ impl CardWallPane {
         });
         let composer_editor = new_tweet_card_editor(&math, &default_style, palette, window, cx);
         let edit_editor = new_tweet_card_editor(&math, &default_style, palette, window, cx);
-        let composer_tag_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(copy::TAG_INPUT_PLACEHOLDER.get())
+        let composer_topic_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(copy::TOPIC_INPUT_PLACEHOLDER.get())
         });
-        let edit_tag_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(copy::TAG_INPUT_PLACEHOLDER.get())
+        let edit_topic_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(copy::TOPIC_INPUT_PLACEHOLDER.get())
         });
-        let quick_tag_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(copy::TAG_INPUT_PLACEHOLDER.get())
+        let quick_topic_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(copy::TOPIC_INPUT_PLACEHOLDER.get())
         });
 
         let sub_search = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
@@ -203,21 +203,21 @@ impl CardWallPane {
                 _ => {}
             },
         );
-        let sub_composer_tag = cx.subscribe_in(
-            &composer_tag_input,
+        let sub_composer_topic = cx.subscribe_in(
+            &composer_topic_input,
             window,
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
                     if val.contains([',', '，']) {
-                        push_tags_from_input(&mut pane.composer_tags, &val);
+                        push_topics_from_input(&mut pane.composer_topics, &val);
                         input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
                     }
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     let val = input.read(cx).value();
-                    if push_tags_from_input(&mut pane.composer_tags, &val) {
+                    if push_topics_from_input(&mut pane.composer_topics, &val) {
                         input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
                         cx.notify();
                     }
@@ -225,15 +225,15 @@ impl CardWallPane {
                 _ => {}
             },
         );
-        let sub_edit_tag = cx.subscribe_in(
-            &edit_tag_input,
+        let sub_edit_topic = cx.subscribe_in(
+            &edit_topic_input,
             window,
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
                     if val.contains([',', '，']) {
                         if let Some(session) = pane.editing.as_mut() {
-                            push_tags_from_input(&mut session.tags, &val);
+                            push_topics_from_input(&mut session.topics, &val);
                         }
                         input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
                     }
@@ -244,7 +244,7 @@ impl CardWallPane {
                     let changed = pane
                         .editing
                         .as_mut()
-                        .is_some_and(|session| push_tags_from_input(&mut session.tags, &val));
+                        .is_some_and(|session| push_topics_from_input(&mut session.topics, &val));
                     if changed {
                         input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
                         cx.notify();
@@ -253,20 +253,20 @@ impl CardWallPane {
                 _ => {}
             },
         );
-        let sub_quick_tag = cx.subscribe_in(
-            &quick_tag_input,
+        let sub_quick_topic = cx.subscribe_in(
+            &quick_topic_input,
             window,
             |pane, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = input.read(cx).value();
                     if val.contains([',', '，']) {
-                        pane.commit_quick_tag_input(window, cx);
+                        pane.commit_quick_topic_input(window, cx);
                     } else {
                         cx.notify();
                     }
                 }
                 InputEvent::PressEnter { .. } => {
-                    pane.commit_quick_tag_input(window, cx);
+                    pane.commit_quick_topic_input(window, cx);
                 }
                 _ => {}
             },
@@ -280,18 +280,18 @@ impl CardWallPane {
             search_open: false,
             filter_open: false,
             search_input,
-            selected_tag: None,
+            selected_topic: None,
             selected_color: None,
             composer_open: false,
             composer_editor,
             composer_color: CardColor::Wheat,
-            composer_tags: Vec::new(),
-            composer_tag_input,
+            composer_topics: Vec::new(),
+            composer_topic_input,
             editing: None,
             edit_editor,
-            edit_tag_input,
-            quick_tag_target: None,
-            quick_tag_input,
+            edit_topic_input,
+            quick_topic_target: None,
+            quick_topic_input,
             use_handwritten_font: settings.card_use_handwritten_font,
             markdown_font: settings.markdown_font.clone(),
             last_dark: palette.is_dark(),
@@ -300,9 +300,9 @@ impl CardWallPane {
                 sub_search,
                 sub_composer_editor,
                 sub_edit_editor,
-                sub_composer_tag,
-                sub_edit_tag,
-                sub_quick_tag,
+                sub_composer_topic,
+                sub_edit_topic,
+                sub_quick_topic,
             ],
         }
     }
@@ -344,12 +344,12 @@ impl CardWallPane {
             input.set_placeholder(copy::SEARCH_PLACEHOLDER.get(), window, cx);
         });
         for input in [
-            &self.composer_tag_input,
-            &self.edit_tag_input,
-            &self.quick_tag_input,
+            &self.composer_topic_input,
+            &self.edit_topic_input,
+            &self.quick_topic_input,
         ] {
             input.update(cx, |state, cx| {
-                state.set_placeholder(copy::TAG_INPUT_PLACEHOLDER.get(), window, cx);
+                state.set_placeholder(copy::TOPIC_INPUT_PLACEHOLDER.get(), window, cx);
             });
         }
     }
@@ -367,18 +367,18 @@ impl CardWallPane {
                 self.editing = None;
             }
         }
-        if let Some(target) = &self.quick_tag_target {
+        if let Some(target) = &self.quick_topic_target {
             if !self.cards.iter().any(|c| c.rel_path == *target) {
-                self.quick_tag_target = None;
+                self.quick_topic_target = None;
             }
         }
-        if let Some(tag) = &self.selected_tag {
+        if let Some(topic) = &self.selected_topic {
             let exists = self
                 .cards
                 .iter()
-                .any(|c| c.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                .any(|c| c.topics.iter().any(|t| t.eq_ignore_ascii_case(topic)));
             if !exists {
-                self.selected_tag = None;
+                self.selected_topic = None;
             }
         }
         cx.notify();
@@ -386,7 +386,7 @@ impl CardWallPane {
 
     pub fn open_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
-        self.quick_tag_target = None;
+        self.quick_topic_target = None;
         self.composer_open = true;
         let palette = crate::theme::palette();
         let style = self.resolve_style(self.composer_color);
@@ -400,11 +400,11 @@ impl CardWallPane {
 
     fn cancel_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer_open = false;
-        self.composer_tags.clear();
+        self.composer_topics.clear();
         self.composer_editor.update(cx, |state, cx| {
             let _ = state.set_source("", cx);
         });
-        self.composer_tag_input.update(cx, |state, cx| {
+        self.composer_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
         cx.notify();
@@ -415,19 +415,19 @@ impl CardWallPane {
         if body.is_empty() {
             return;
         }
-        let pending_tag = self.composer_tag_input.read(cx).value();
-        push_tags_from_input(&mut self.composer_tags, &pending_tag);
+        let pending_topic = self.composer_topic_input.read(cx).value();
+        push_topics_from_input(&mut self.composer_topics, &pending_topic);
 
         let color = self.composer_color;
-        let tags = std::mem::take(&mut self.composer_tags);
+        let topics = std::mem::take(&mut self.composer_topics);
         self.composer_editor.update(cx, |state, cx| {
             let _ = state.set_source("", cx);
         });
-        self.composer_tag_input.update(cx, |state, cx| {
+        self.composer_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
         self.composer_open = false;
-        cx.emit(CardWallEvent::CreateCard { body, color, tags });
+        cx.emit(CardWallEvent::CreateCard { body, color, topics });
         cx.notify();
     }
 
@@ -439,14 +439,14 @@ impl CardWallPane {
         {
             return;
         }
-        self.quick_tag_target = None;
+        self.quick_topic_target = None;
         self.editing = Some(InlineEditSession {
             rel_path: card.rel_path.clone(),
             color: card.color,
-            tags: card.tags.clone(),
+            topics: card.topics.clone(),
             original_body: card.body.clone(),
             original_color: card.color,
-            original_tags: card.tags.clone(),
+            original_topics: card.topics.clone(),
         });
         let palette = crate::theme::palette();
         let style = self.resolve_style(card.color);
@@ -456,7 +456,7 @@ impl CardWallPane {
         self.edit_editor.update(cx, |state, cx| {
             let _ = state.set_source(&body, cx);
         });
-        self.edit_tag_input.update(cx, |state, cx| {
+        self.edit_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
         let edit_editor = self.edit_editor.clone();
@@ -468,7 +468,7 @@ impl CardWallPane {
 
     fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
-        self.edit_tag_input.update(cx, |state, cx| {
+        self.edit_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
         cx.notify();
@@ -478,16 +478,16 @@ impl CardWallPane {
         let Some(mut session) = self.editing.take() else {
             return;
         };
-        let pending_tag = self.edit_tag_input.read(cx).value();
-        push_tags_from_input(&mut session.tags, &pending_tag);
-        self.edit_tag_input.update(cx, |state, cx| {
+        let pending_topic = self.edit_topic_input.read(cx).value();
+        push_topics_from_input(&mut session.topics, &pending_topic);
+        self.edit_topic_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
 
         let body = self.edit_editor.read(cx).source().trim_end().to_owned();
         if body == session.original_body.trim_end()
             && session.color == session.original_color
-            && session.tags == session.original_tags
+            && session.topics == session.original_topics
         {
             cx.notify();
             return;
@@ -496,92 +496,92 @@ impl CardWallPane {
             rel_path: session.rel_path,
             body,
             color: session.color,
-            tags: session.tags,
+            topics: session.topics,
         });
         cx.notify();
     }
 
-    fn open_quick_tag_edit(&mut self, rel_path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_tag_target.as_deref() == Some(rel_path.as_str()) {
-            self.quick_tag_target = None;
+    fn open_quick_topic_edit(&mut self, rel_path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_topic_target.as_deref() == Some(rel_path.as_str()) {
+            self.quick_topic_target = None;
             cx.notify();
             return;
         }
-        self.quick_tag_target = Some(rel_path);
-        self.quick_tag_input.update(cx, |s, cx| {
+        self.quick_topic_target = Some(rel_path);
+        self.quick_topic_input.update(cx, |s, cx| {
             s.set_value(String::new(), window, cx);
         });
-        let input = self.quick_tag_input.clone();
+        let input = self.quick_topic_input.clone();
         window.defer(cx, move |window, cx| {
             input.update(cx, |s, cx| s.focus(window, cx));
         });
         cx.notify();
     }
 
-    fn commit_quick_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rel_path) = self.quick_tag_target.clone() else {
+    fn commit_quick_topic_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel_path) = self.quick_topic_target.clone() else {
             return;
         };
-        let raw = self.quick_tag_input.read(cx).value();
+        let raw = self.quick_topic_input.read(cx).value();
         let Some(card) = self.cards.iter().find(|c| c.rel_path == rel_path) else {
             return;
         };
-        let mut next_tags = card.tags.clone();
-        if push_tags_from_input(&mut next_tags, &raw) {
-            self.quick_tag_input.update(cx, |s, cx| {
+        let mut next_topics = card.topics.clone();
+        if push_topics_from_input(&mut next_topics, &raw) {
+            self.quick_topic_input.update(cx, |s, cx| {
                 s.set_value(String::new(), window, cx);
             });
-            cx.emit(CardWallEvent::UpdateTags {
+            cx.emit(CardWallEvent::UpdateTopics {
                 rel_path,
-                tags: next_tags,
+                topics: next_topics,
             });
         }
         cx.notify();
     }
 
-    fn quick_add_existing_tag(&mut self, rel_path: &str, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn quick_add_existing_topic(&mut self, rel_path: &str, topic: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.cards.iter().find(|c| c.rel_path == rel_path) else {
             return;
         };
-        let mut next_tags = card.tags.clone();
-        if push_tags_from_input(&mut next_tags, tag) {
-            self.quick_tag_input.update(cx, |s, cx| {
+        let mut next_topics = card.topics.clone();
+        if push_topics_from_input(&mut next_topics, topic) {
+            self.quick_topic_input.update(cx, |s, cx| {
                 s.set_value(String::new(), window, cx);
             });
-            cx.emit(CardWallEvent::UpdateTags {
+            cx.emit(CardWallEvent::UpdateTopics {
                 rel_path: rel_path.to_owned(),
-                tags: next_tags,
+                topics: next_topics,
             });
         }
         cx.notify();
     }
 
-    fn quick_remove_tag(&mut self, rel_path: &str, tag: &str, cx: &mut Context<Self>) {
+    fn quick_remove_topic(&mut self, rel_path: &str, topic: &str, cx: &mut Context<Self>) {
         let Some(card) = self.cards.iter().find(|c| c.rel_path == rel_path) else {
             return;
         };
-        let next_tags: Vec<String> = card
-            .tags
+        let next_topics: Vec<String> = card
+            .topics
             .iter()
-            .filter(|t| !t.eq_ignore_ascii_case(tag))
+            .filter(|t| !t.eq_ignore_ascii_case(topic))
             .cloned()
             .collect();
-        cx.emit(CardWallEvent::UpdateTags {
+        cx.emit(CardWallEvent::UpdateTopics {
             rel_path: rel_path.to_owned(),
-            tags: next_tags,
+            topics: next_topics,
         });
         cx.notify();
     }
 
-    fn all_tags(&self) -> Vec<(String, usize)> {
+    fn all_topics(&self) -> Vec<(String, usize)> {
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for card in &self.cards {
-            for tag in &card.tags {
-                let key = tag.to_ascii_lowercase();
+            for topic in &card.topics {
+                let key = topic.to_ascii_lowercase();
                 counts
                     .entry(key)
                     .and_modify(|(_, count)| *count += 1)
-                    .or_insert_with(|| (tag.clone(), 1));
+                    .or_insert_with(|| (topic.clone(), 1));
             }
         }
         let mut list: Vec<(String, usize)> = counts.into_values().collect();
@@ -589,15 +589,15 @@ impl CardWallPane {
         list
     }
 
-    /// Suggest existing workspace tags not already on the card, filtered by the current input query.
-    fn tag_suggestions(&self, existing: &[String], query: &str) -> Vec<String> {
+    /// Suggest existing card topics not already on the card, filtered by the current input query.
+    fn topic_suggestions(&self, existing: &[String], query: &str) -> Vec<String> {
         let q = query.trim().trim_start_matches('#').to_ascii_lowercase();
-        self.all_tags()
+        self.all_topics()
             .into_iter()
-            .map(|(tag, _)| tag)
-            .filter(|tag| {
-                !existing.iter().any(|e| e.eq_ignore_ascii_case(tag))
-                    && (q.is_empty() || tag.to_ascii_lowercase().contains(&q))
+            .map(|(topic, _)| topic)
+            .filter(|topic| {
+                !existing.iter().any(|e| e.eq_ignore_ascii_case(topic))
+                    && (q.is_empty() || topic.to_ascii_lowercase().contains(&q))
             })
             .take(6)
             .collect()
@@ -614,19 +614,19 @@ impl CardWallPane {
                         return false;
                     }
                 }
-                if let Some(tag) = &self.selected_tag {
-                    if !card.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                if let Some(topic) = &self.selected_topic {
+                    if !card.topics.iter().any(|t| t.eq_ignore_ascii_case(topic)) {
                         return false;
                     }
                 }
                 if !query.is_empty() {
                     let body_match = card.body.to_ascii_lowercase().contains(&query);
-                    let tag_match = card
-                        .tags
+                    let topic_match = card
+                        .topics
                         .iter()
                         .any(|t| t.to_ascii_lowercase().contains(&query));
                     let path_match = card.rel_path.to_ascii_lowercase().contains(&query);
-                    if !body_match && !tag_match && !path_match {
+                    if !body_match && !topic_match && !path_match {
                         return false;
                     }
                 }
@@ -650,7 +650,7 @@ impl CardWallPane {
 
     fn has_active_filters(&self, cx: &App) -> bool {
         !self.search_input.read(cx).value().trim().is_empty()
-            || self.selected_tag.is_some()
+            || self.selected_topic.is_some()
             || self.selected_color.is_some()
     }
 
@@ -672,13 +672,13 @@ impl CardWallPane {
         3 + lines.max(wrapped_chars) + media
     }
 
-    /// Reusable borderless inline tag editor row (chips with `×`, inline `+ Tag…` input,
-    /// and clickable suggestions from existing workspace tags).
+    /// Reusable borderless inline topic editor row (chips with `×`, inline `+ Topic…` input,
+    /// and clickable suggestions from existing card topics).
     #[allow(clippy::too_many_arguments)]
-    fn render_tag_editor_row(
+    fn render_topic_editor_row(
         &self,
         id_prefix: &str,
-        tags: &[String],
+        topics: &[String],
         input: &Entity<InputState>,
         style: &StickyCardStyle,
         on_remove: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + Clone + 'static,
@@ -699,7 +699,7 @@ impl CardWallPane {
             gpui_kit::rgba(0x00000014).into()
         };
         let query = input.read(cx).value();
-        let suggestions = self.tag_suggestions(tags, &query);
+        let suggestions = self.topic_suggestions(topics, &query);
 
         let mut row = div()
             .w_full()
@@ -709,8 +709,8 @@ impl CardWallPane {
             .gap_x(px(6.))
             .gap_y(px(5.));
 
-        for (idx, tag) in tags.iter().enumerate() {
-            let tag_remove = tag.clone();
+        for (idx, topic) in topics.iter().enumerate() {
+            let topic_remove = topic.clone();
             let remove_cb = on_remove.clone();
             let muted = style.muted();
             let text_col = style.text();
@@ -726,7 +726,7 @@ impl CardWallPane {
                     .gap(px(4.))
                     .text_size(px(11.5))
                     .text_color(text_col)
-                    .child(format!("#{tag}"))
+                    .child(format!("#{topic}"))
                     .child(
                         div()
                             .id(SharedString::from(format!("{id_prefix}-rm-{idx}")))
@@ -736,7 +736,7 @@ impl CardWallPane {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 cx.stop_propagation();
-                                remove_cb(pane, tag_remove.clone(), window, cx);
+                                remove_cb(pane, topic_remove.clone(), window, cx);
                             }))
                             .child(Icon::new(IconName::Close).size(px(10.))),
                     ),
@@ -812,7 +812,7 @@ impl CardWallPane {
     fn render_header(&self, shown: usize, total: usize, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
         let filtered = self.has_active_filters(cx);
-        let filter_active = self.selected_tag.is_some() || self.selected_color.is_some();
+        let filter_active = self.selected_topic.is_some() || self.selected_color.is_some();
         let sort_icon = match self.sort_order {
             CardSortOrder::NewestFirst => IconName::ArrowDown,
             CardSortOrder::OldestFirst => IconName::ArrowUp,
@@ -992,7 +992,7 @@ impl CardWallPane {
         }
         let palette = crate::theme::palette();
         let is_dark = palette.is_dark();
-        let tags = self.all_tags();
+        let topics = self.all_topics();
 
         Some(
             div()
@@ -1013,7 +1013,7 @@ impl CardWallPane {
                     },
                 )
                 .when(
-                    self.filter_open || self.selected_tag.is_some() || self.selected_color.is_some(),
+                    self.filter_open || self.selected_topic.is_some() || self.selected_color.is_some(),
                     |col| {
                         let mut bar = div()
                             .w_full()
@@ -1059,12 +1059,12 @@ impl CardWallPane {
                         }
                         bar = bar.child(color_group);
 
-                        for (tag, count) in tags.iter().take(18) {
+                        for (topic, count) in topics.iter().take(18) {
                             let active = self
-                                .selected_tag
+                                .selected_topic
                                 .as_deref()
-                                .is_some_and(|t| t.eq_ignore_ascii_case(tag));
-                            let tag_clone = tag.clone();
+                                .is_some_and(|t| t.eq_ignore_ascii_case(topic));
+                            let topic_clone = topic.clone();
                             let bg: Hsla = if active {
                                 palette.accent_alpha(0.16).into()
                             } else {
@@ -1078,7 +1078,7 @@ impl CardWallPane {
                             let hover_bg: Hsla = rgb(palette.hover).into();
                             bar = bar.child(
                                 div()
-                                    .id(SharedString::from(format!("cards-filter-tag-{tag}")))
+                                    .id(SharedString::from(format!("cards-filter-topic-{topic}")))
                                     .px(px(9.))
                                     .py(px(3.))
                                     .rounded(RADIUS.chip)
@@ -1089,14 +1089,14 @@ impl CardWallPane {
                                     .hover(move |s| s.bg(hover_bg))
                                     .on_click(cx.listener(move |pane, _, _, cx| {
                                         let same = pane
-                                            .selected_tag
+                                            .selected_topic
                                             .as_deref()
-                                            .is_some_and(|t| t.eq_ignore_ascii_case(&tag_clone));
-                                        pane.selected_tag =
-                                            if same { None } else { Some(tag_clone.clone()) };
+                                            .is_some_and(|t| t.eq_ignore_ascii_case(&topic_clone));
+                                        pane.selected_topic =
+                                            if same { None } else { Some(topic_clone.clone()) };
                                         cx.notify();
                                     }))
-                                    .child(format!("#{tag} · {count}")),
+                                    .child(format!("#{topic} · {count}")),
                             );
                         }
 
@@ -1113,7 +1113,7 @@ impl CardWallPane {
                                     .cursor_pointer()
                                     .hover(move |s| s.text_color(hover_fg))
                                     .on_click(cx.listener(|pane, _, window, cx| {
-                                        pane.selected_tag = None;
+                                        pane.selected_topic = None;
                                         pane.selected_color = None;
                                         pane.search_input.update(cx, |s, cx| {
                                             s.set_value(String::new(), window, cx);
@@ -1169,19 +1169,19 @@ impl CardWallPane {
             ));
         }
 
-        let tag_row = self.render_tag_editor_row(
-            "composer-tags",
-            &self.composer_tags,
-            &self.composer_tag_input,
+        let topic_row = self.render_topic_editor_row(
+            "composer-topics",
+            &self.composer_topics,
+            &self.composer_topic_input,
             &style,
-            |pane, tag, _, cx| {
-                pane.composer_tags
-                    .retain(|t| !t.eq_ignore_ascii_case(&tag));
+            |pane, topic, _, cx| {
+                pane.composer_topics
+                    .retain(|t| !t.eq_ignore_ascii_case(&topic));
                 cx.notify();
             },
-            |pane, tag, window, cx| {
-                push_tags_from_input(&mut pane.composer_tags, &tag);
-                pane.composer_tag_input
+            |pane, topic, window, cx| {
+                push_topics_from_input(&mut pane.composer_topics, &topic);
+                pane.composer_topic_input
                     .update(cx, |s, cx| s.set_value(String::new(), window, cx));
                 cx.notify();
             },
@@ -1238,7 +1238,7 @@ impl CardWallPane {
                                 .with_content_background_opacity(0.0),
                         ),
                 )
-                .child(tag_row)
+                .child(topic_row)
                 .child(
                     div()
                         .w_full()
@@ -1351,10 +1351,11 @@ impl CardWallPane {
             return self.render_editing_card(card, index, &style, cx);
         }
 
-        let is_quick_tagging = self.quick_tag_target.as_deref() == Some(card.rel_path.as_str());
+        let is_quick_topicking =
+            self.quick_topic_target.as_deref() == Some(card.rel_path.as_str());
         let group_name: SharedString = format!("card-tile-{index}").into();
         let rel_path_edit = card.clone();
-        let rel_path_tags = card.rel_path.clone();
+        let rel_path_topics = card.rel_path.clone();
         let rel_path_open = card.rel_path.clone();
         let rel_path_convert = card.rel_path.clone();
         let rel_path_delete = card.rel_path.clone();
@@ -1441,20 +1442,20 @@ impl CardWallPane {
             .flex()
             .items_center()
             .gap(px(2.))
-            .opacity(if is_quick_tagging { 1. } else { 0. })
+            .opacity(if is_quick_topicking { 1. } else { 0. })
             .group_hover(group_name.clone(), |s| s.opacity(1.))
             .child(color_dots)
             .child(
                 action_icon(
-                    format!("card-tags-{index}"),
-                    IconName::Tag,
+                    format!("card-topics-{index}"),
+                    IconName::Hash,
                     false,
-                    copy::ACTION_EDIT_TAGS.get(),
+                    copy::ACTION_EDIT_TOPICS.get(),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |pane, _, window, cx| {
                     cx.stop_propagation();
-                    pane.open_quick_tag_edit(rel_path_tags.clone(), window, cx);
+                    pane.open_quick_topic_edit(rel_path_topics.clone(), window, cx);
                 })),
             )
             .child(
@@ -1516,15 +1517,15 @@ impl CardWallPane {
                 })),
             );
 
-        // Quick inline tag editor drawer inside the card footer when active
-        let quick_tag_section = is_quick_tagging.then(|| {
+        // Quick inline topic editor drawer inside the card footer when active
+        let quick_topic_section = is_quick_topicking.then(|| {
             let rel_rm = card.rel_path.clone();
             let rel_pick = card.rel_path.clone();
             let done_btn = wall_tip(
-                SharedString::from(format!("card-qtag-done-tip-{index}")),
+                SharedString::from(format!("card-qtopic-done-tip-{index}")),
                 copy::ACTION_DONE.get(),
                 div()
-                    .id(SharedString::from(format!("card-qtag-done-{index}")))
+                    .id(SharedString::from(format!("card-qtopic-done-{index}")))
                     .size(px(20.))
                     .rounded(RADIUS.control)
                     .flex()
@@ -1536,8 +1537,8 @@ impl CardWallPane {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|pane, _, window, cx| {
                         cx.stop_propagation();
-                        pane.commit_quick_tag_input(window, cx);
-                        pane.quick_tag_target = None;
+                        pane.commit_quick_topic_input(window, cx);
+                        pane.quick_topic_target = None;
                         cx.notify();
                     }))
                     .child(Icon::new(IconName::Check).size(px(12.))),
@@ -1551,19 +1552,19 @@ impl CardWallPane {
                 .border_color(style.border())
                 .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key.as_str() == "escape" {
-                        pane.quick_tag_target = None;
+                        pane.quick_topic_target = None;
                         cx.notify();
                         cx.stop_propagation();
                     }
                 }))
-                .child(self.render_tag_editor_row(
-                    &format!("card-qtag-{index}"),
-                    &card.tags,
-                    &self.quick_tag_input,
+                .child(self.render_topic_editor_row(
+                    &format!("card-qtopic-{index}"),
+                    &card.topics,
+                    &self.quick_topic_input,
                     &style,
-                    move |pane, tag, _, cx| pane.quick_remove_tag(&rel_rm, &tag, cx),
-                    move |pane, tag, window, cx| {
-                        pane.quick_add_existing_tag(&rel_pick, &tag, window, cx)
+                    move |pane, topic, _, cx| pane.quick_remove_topic(&rel_rm, &topic, cx),
+                    move |pane, topic, window, cx| {
+                        pane.quick_add_existing_topic(&rel_pick, &topic, window, cx)
                     },
                     Some(done_btn),
                     cx,
@@ -1582,28 +1583,28 @@ impl CardWallPane {
             .text_size(px(12.))
             .text_color(style.muted());
 
-        if !is_quick_tagging {
-            for (tag_idx, tag) in card.tags.iter().enumerate() {
-                let tag_filter = tag.clone();
+        if !is_quick_topicking {
+            for (topic_idx, topic) in card.topics.iter().enumerate() {
+                let topic_filter = topic.clone();
                 let text_hover = style.text();
                 meta_left = meta_left.child(
                     div()
-                        .id(SharedString::from(format!("card-{index}-tag-{tag_idx}")))
+                        .id(SharedString::from(format!("card-{index}-topic-{topic_idx}")))
                         .cursor_pointer()
                         .hover(move |s| s.text_color(text_hover))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             cx.stop_propagation();
-                            pane.selected_tag = Some(tag_filter.clone());
+                            pane.selected_topic = Some(topic_filter.clone());
                             pane.filter_open = true;
                             cx.notify();
                         }))
-                        .child(format!("#{tag}")),
+                        .child(format!("#{topic}")),
                 );
             }
         }
         if !time_label.is_empty() {
-            if !is_quick_tagging && !card.tags.is_empty() {
+            if !is_quick_topicking && !card.topics.is_empty() {
                 meta_left = meta_left.child("·");
             }
             meta_left = meta_left.child(time_label);
@@ -1644,7 +1645,7 @@ impl CardWallPane {
             .rounded(px(10.))
             .bg(style.bg())
             .border_1()
-            .border_color(if is_quick_tagging {
+            .border_color(if is_quick_topicking {
                 palette.accent_alpha(0.45).into()
             } else {
                 style.border()
@@ -1660,7 +1661,7 @@ impl CardWallPane {
                 }
             }))
             .child(body_el)
-            .when_some(quick_tag_section, |card_el, el| card_el.child(el))
+            .when_some(quick_topic_section, |card_el, el| card_el.child(el))
             .child(
                 div()
                     .w_full()
@@ -1691,10 +1692,10 @@ impl CardWallPane {
     ) -> AnyElement {
         let palette = crate::theme::palette();
         let active_color = self.editing.as_ref().map_or(card.color, |s| s.color);
-        let active_tags: Vec<String> = self
+        let active_topics: Vec<String> = self
             .editing
             .as_ref()
-            .map_or_else(|| card.tags.clone(), |s| s.tags.clone());
+            .map_or_else(|| card.topics.clone(), |s| s.topics.clone());
         let current_text = self.edit_editor.read(cx).source();
         let metrics = measure_card_length(&current_text);
         let over_limit = metrics.exceeds_limit();
@@ -1727,22 +1728,22 @@ impl CardWallPane {
             ));
         }
 
-        let tag_row = self.render_tag_editor_row(
-            &format!("card-edit-tags-{index}"),
-            &active_tags,
-            &self.edit_tag_input,
+        let topic_row = self.render_topic_editor_row(
+            &format!("card-edit-topics-{index}"),
+            &active_topics,
+            &self.edit_topic_input,
             style,
-            |pane, tag, _, cx| {
+            |pane, topic, _, cx| {
                 if let Some(session) = pane.editing.as_mut() {
-                    session.tags.retain(|t| !t.eq_ignore_ascii_case(&tag));
+                    session.topics.retain(|t| !t.eq_ignore_ascii_case(&topic));
                 }
                 cx.notify();
             },
-            |pane, tag, window, cx| {
+            |pane, topic, window, cx| {
                 if let Some(session) = pane.editing.as_mut() {
-                    push_tags_from_input(&mut session.tags, &tag);
+                    push_topics_from_input(&mut session.topics, &topic);
                 }
-                pane.edit_tag_input
+                pane.edit_topic_input
                     .update(cx, |s, cx| s.set_value(String::new(), window, cx));
                 cx.notify();
             },
@@ -1784,7 +1785,7 @@ impl CardWallPane {
                             .with_content_background_opacity(0.0),
                     ),
             )
-            .child(tag_row)
+            .child(topic_row)
             .child(
                 div()
                     .w_full()

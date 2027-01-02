@@ -13,7 +13,7 @@
 | --- | --- |
 | **卡片身份标识** | 采用 `.card.md` 复合后缀（与 `.drawio.svg` 同构），仍归属 `FileKind::Markdown`；纯路径 O(1) 判定，天然继承编辑、反链、图谱、RAG、本地历史、回收站与标签。 |
 | **默认存储与聚合** | 快速创建默认落盘至空间内可配置的默认目录（默认 `Cards/`），自动时间戳命名（无需起标题）；卡片墙全空间扫描任意位置的 `.card.md`，允许用户自由移动整理。 |
-| **纸张配色与 Frontmatter** | 单卡支持 6 种低饱和度纸张预设（`sand` / `wheat` / `sage` / `mist` / `lavender` / `blush`，亮暗双主题适配），以 YAML `color` 字段持久化，配合 `created` 与 `tags`，保证三端视觉一致。 |
+| **纸张配色、话题与 Frontmatter** | 单卡支持 6 种低饱和度纸张预设（`sand` / `wheat` / `sage` / `mist` / `lavender` / `blush`，亮暗双主题适配），以 YAML `color`、`created` 和独立的 `topics`（**话题**，界面保持轻量 `#话题` 呈现）持久化，与全局文件 `tags` 彻底解耦、互不污染。 |
 | **全局手绘字体与画布解耦** | 在全局设置中新增「手绘字体」选项，支持用户选择系统已安装的任意字体；默认保留现有组合（拉丁 `Excalifont` + 中文 `Xiaolai`）。`folio-canvas` 改为消费该配置，解除硬编码 `Xiaolai`；便签容器共用同一项配置。 |
 | **长度约束与转换语义** | 卡片建议上限 280 可见字符（跳过 frontmatter 与 Markdown 语法符，图片/块级公式按轻量占位折算）；编辑时采用**软约束**（温和字数提示 + 一键「转为普通笔记」），仅 `.md` → `.card.md` 转换时做硬校验。`.card.md` 转为 `.md` 后路径由 `relocate_document_references` 自动更新，引用处自动退化为普通文档引用/普通 `NoteCard`。 |
 | **卡片墙编辑交互** | 遵循 [UI_UX_DESIGN.md](../guidelines/UI_UX_DESIGN.md) 原地展开原则：双击卡片或点击纯图标编辑按钮，在卡片墙原地无框编辑（失焦 / `Ctrl+Enter` 保存），右上角 `↗` 图标可打开完整 Markdown 标签页。 |

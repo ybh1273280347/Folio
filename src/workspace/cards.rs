@@ -149,13 +149,7 @@ impl Workspace {
                 }
             };
 
-            cards.push(parse_card_document(
-                file.path.clone(),
-                raw,
-                mtime,
-                Vec::new(),
-                dirty,
-            ));
+            cards.push(parse_card_document(file.path.clone(), raw, mtime, dirty));
         }
 
         self.cards
@@ -171,8 +165,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            CardWallEvent::CreateCard { body, color, tags } => {
-                if let Err(error) = self.create_card_note(body, *color, tags, cx) {
+            CardWallEvent::CreateCard {
+                body,
+                color,
+                topics,
+            } => {
+                if let Err(error) = self.create_card_note(body, *color, topics, cx) {
                     self.report(error, cx);
                 }
             }
@@ -180,22 +178,22 @@ impl Workspace {
                 rel_path,
                 body,
                 color,
-                tags,
+                topics,
             } => {
                 if let Err(error) = self.update_card_note(
                     rel_path,
                     Some(body),
                     Some(*color),
-                    Some(tags),
+                    Some(topics),
                     window,
                     cx,
                 ) {
                     self.report(error, cx);
                 }
             }
-            CardWallEvent::UpdateTags { rel_path, tags } => {
+            CardWallEvent::UpdateTopics { rel_path, topics } => {
                 if let Err(error) =
-                    self.update_card_note(rel_path, None, None, Some(tags), window, cx)
+                    self.update_card_note(rel_path, None, None, Some(topics), window, cx)
                 {
                     self.report(error, cx);
                 }
@@ -246,7 +244,7 @@ impl Workspace {
         &mut self,
         body: &str,
         color: CardColor,
-        tags: &[String],
+        topics: &[String],
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let project = self
@@ -261,7 +259,7 @@ impl Workspace {
         let base_name = generate_card_filename();
         let stem = base_name.strip_suffix(".card.md").unwrap_or("card");
         let created_iso = current_iso_timestamp();
-        let content = build_new_card_source(body, color, tags, &created_iso);
+        let content = build_new_card_source(body, color, topics, &created_iso);
         let created = files::create_card_in(&root, Some(dir_rel), stem, &content)?;
         let full = files::project_path(&root, &created.path)?;
 
@@ -270,7 +268,6 @@ impl Workspace {
         self.documents.record_local_tree_path(&full);
         self.documents.record_local_write(&full);
         self.sync_markdown_links_from_text(&created.path, &content, cx);
-        self.sync_tags_from_markdown_text(&created.path, &content, cx);
         self.mark_database_file_dirty(&created.path, cx);
         self.mark_graph_dirty(cx);
         self.schedule_rag_sync();
@@ -284,7 +281,7 @@ impl Workspace {
         rel_path: &str,
         new_body: Option<&str>,
         new_color: Option<CardColor>,
-        explicit_tags: Option<&[String]>,
+        explicit_topics: Option<&[String]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
@@ -310,23 +307,23 @@ impl Workspace {
             files::read_document(&root, rel_path)?.text
         };
 
-        let updated_tags: Option<Vec<String>> = match (explicit_tags, new_body) {
-            (Some(tags), Some(body)) => {
+        let updated_topics: Option<Vec<String>> = match (explicit_topics, new_body) {
+            (Some(topics), Some(body)) => {
                 let mut merged = Vec::new();
                 let mut seen = BTreeSet::new();
-                for tag in tags.iter().cloned().chain(extract_inline_hashtags(body)) {
-                    let cleaned = tag.trim().trim_start_matches('#').trim().to_owned();
+                for topic in topics.iter().cloned().chain(extract_inline_hashtags(body)) {
+                    let cleaned = topic.trim().trim_start_matches('#').trim().to_owned();
                     if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
                         merged.push(cleaned);
                     }
                 }
                 Some(merged)
             }
-            (Some(tags), None) => {
+            (Some(topics), None) => {
                 let mut merged = Vec::new();
                 let mut seen = BTreeSet::new();
-                for tag in tags {
-                    let cleaned = tag.trim().trim_start_matches('#').trim().to_owned();
+                for topic in topics {
+                    let cleaned = topic.trim().trim_start_matches('#').trim().to_owned();
                     if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
                         merged.push(cleaned);
                     }
@@ -334,28 +331,23 @@ impl Workspace {
                 Some(merged)
             }
             (None, Some(body)) => {
-                let parsed = parse_card_document(
-                    rel_path.to_owned(),
-                    existing_raw.clone(),
-                    0,
-                    Vec::new(),
-                    false,
-                );
+                let parsed =
+                    parse_card_document(rel_path.to_owned(), existing_raw.clone(), 0, false);
                 let mut merged = Vec::new();
                 let mut seen = BTreeSet::new();
                 let old_inline: BTreeSet<String> = extract_inline_hashtags(&parsed.body)
                     .into_iter()
                     .map(|t| t.to_ascii_lowercase())
                     .collect();
-                for tag in parsed.tags {
-                    let lower = tag.to_ascii_lowercase();
+                for topic in parsed.topics {
+                    let lower = topic.to_ascii_lowercase();
                     if !old_inline.contains(&lower) && seen.insert(lower) {
-                        merged.push(tag);
+                        merged.push(topic);
                     }
                 }
-                for tag in extract_inline_hashtags(body) {
-                    if seen.insert(tag.to_ascii_lowercase()) {
-                        merged.push(tag);
+                for topic in extract_inline_hashtags(body) {
+                    if seen.insert(topic.to_ascii_lowercase()) {
+                        merged.push(topic);
                     }
                 }
                 Some(merged)
@@ -367,7 +359,7 @@ impl Workspace {
             &existing_raw,
             new_body,
             new_color,
-            updated_tags.as_deref(),
+            updated_topics.as_deref(),
         );
 
         if is_open {
@@ -394,7 +386,6 @@ impl Workspace {
             }
             self.documents.record_local_write(&full);
             self.sync_markdown_links_from_text(rel_path, &updated_source, cx);
-            self.sync_tags_from_markdown_text(rel_path, &updated_source, cx);
             self.mark_database_file_dirty(rel_path, cx);
             self.mark_graph_dirty(cx);
             self.schedule_rag_sync();

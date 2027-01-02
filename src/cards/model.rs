@@ -479,7 +479,8 @@ pub struct CardDocument {
     #[cfg_attr(not(test), allow(dead_code))]
     pub created_at: Option<String>,
     pub sort_timestamp: i64,
-    pub tags: Vec<String>,
+    /// Card-local topics (`topics:` in YAML + inline `#topic`), decoupled from global file `tags:`.
+    pub topics: Vec<String>,
     pub metrics: CardLengthMetrics,
     pub dirty: bool,
 }
@@ -558,26 +559,25 @@ pub fn extract_inline_hashtags(body: &str) -> Vec<String> {
     tags
 }
 
-/// Remove trailing hashtag-only lines if tags were entered in body, or keep body untouched.
-/// Here we preserve the user's body as-is for Source-first fidelity, and merge tags cleanly.
+/// Parse a `.card.md` document. Reads card-local `topics:` (and inline `#topics`),
+/// keeping global workspace file `tags:` completely decoupled.
 pub fn parse_card_document(
     rel_path: String,
     raw: String,
     fallback_mtime: i64,
-    extra_tags: Vec<String>,
     dirty: bool,
 ) -> CardDocument {
     let (yaml_opt, body_slice) = split_card_frontmatter(&raw);
     let body = body_slice.trim_start_matches(['\r', '\n']).to_owned();
     let mut color = CardColor::default();
     let mut created_at: Option<String> = None;
-    let mut merged_tags: Vec<String> = Vec::new();
-    let mut seen_tags: BTreeSet<String> = BTreeSet::new();
+    let mut merged_topics: Vec<String> = Vec::new();
+    let mut seen_topics: BTreeSet<String> = BTreeSet::new();
 
-    let mut push_tag = |tag: String| {
-        let trimmed = tag.trim().trim_start_matches('#').trim();
-        if !trimmed.is_empty() && seen_tags.insert(trimmed.to_ascii_lowercase()) {
-            merged_tags.push(trimmed.to_owned());
+    let mut push_topic = |topic: String| {
+        let trimmed = topic.trim().trim_start_matches('#').trim();
+        if !trimmed.is_empty() && seen_topics.insert(trimmed.to_ascii_lowercase()) {
+            merged_topics.push(trimmed.to_owned());
         }
     };
 
@@ -600,15 +600,15 @@ pub fn parse_card_document(
                         }
                     }
                 }
-                "tags" => match entry.value {
+                "topics" | "topic" => match entry.value {
                     FrontMatterValue::List(items) => {
                         for item in items.iter() {
-                            push_tag(item.clone());
+                            push_topic(item.clone());
                         }
                     }
                     FrontMatterValue::Text(val) => {
                         for part in val.split([',', '，']) {
-                            push_tag(part.to_owned());
+                            push_topic(part.to_owned());
                         }
                     }
                     _ => {}
@@ -618,11 +618,8 @@ pub fn parse_card_document(
         }
     }
 
-    for tag in extra_tags {
-        push_tag(tag);
-    }
-    for tag in extract_inline_hashtags(&body) {
-        push_tag(tag);
+    for topic in extract_inline_hashtags(&body) {
+        push_topic(topic);
     }
 
     let sort_timestamp = created_at
@@ -637,7 +634,7 @@ pub fn parse_card_document(
         color,
         created_at,
         sort_timestamp,
-        tags: merged_tags,
+        topics: merged_topics,
         metrics,
         dirty,
     }
@@ -674,25 +671,25 @@ pub fn parse_iso_timestamp(raw: &str) -> Option<i64> {
 pub fn build_new_card_source(
     body: &str,
     color: CardColor,
-    tags: &[String],
+    topics: &[String],
     created_iso: &str,
 ) -> String {
     let mut frontmatter = format!("---\ncreated: {created_iso}\ncolor: {}\n", color.as_key());
-    let mut all_tags = Vec::new();
+    let mut all_topics = Vec::new();
     let mut seen = BTreeSet::new();
-    for tag in tags
+    for topic in topics
         .iter()
         .cloned()
         .chain(extract_inline_hashtags(body))
     {
-        let cleaned = tag.trim().trim_start_matches('#').trim().to_owned();
+        let cleaned = topic.trim().trim_start_matches('#').trim().to_owned();
         if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
-            all_tags.push(cleaned);
+            all_topics.push(cleaned);
         }
     }
-    if !all_tags.is_empty() {
-        let formatted: Vec<String> = all_tags.iter().map(|t| yaml_inline_scalar(t)).collect();
-        frontmatter.push_str(&format!("tags: [{}]\n", formatted.join(", ")));
+    if !all_topics.is_empty() {
+        let formatted: Vec<String> = all_topics.iter().map(|t| yaml_inline_scalar(t)).collect();
+        frontmatter.push_str(&format!("topics: [{}]\n", formatted.join(", ")));
     }
     frontmatter.push_str("---\n\n");
     frontmatter.push_str(body.trim_end());
@@ -711,12 +708,13 @@ fn yaml_inline_scalar(s: &str) -> String {
     }
 }
 
-/// Update an existing card's body and/or color/tags while preserving other YAML frontmatter keys.
+/// Update an existing card's body and/or color/topics while preserving other YAML frontmatter keys
+/// (including any global workspace `tags:` the user may have assigned separately).
 pub fn update_card_source(
     existing_raw: &str,
     new_body: Option<&str>,
     new_color: Option<CardColor>,
-    new_tags: Option<&[String]>,
+    new_topics: Option<&[String]>,
 ) -> String {
     let has_bom = existing_raw.starts_with('\u{feff}');
     let stripped = existing_raw.strip_prefix('\u{feff}').unwrap_or(existing_raw);
@@ -738,19 +736,19 @@ pub fn update_card_source(
         }
     }
 
-    if let Some(tags) = new_tags {
-        if tags.is_empty() {
-            if has_yaml_key(&yaml_body, "tags") {
-                yaml_body = yaml::remove_key_in_yaml(&yaml_body, "tags");
+    if let Some(topics) = new_topics {
+        if topics.is_empty() {
+            if has_yaml_key(&yaml_body, "topics") {
+                yaml_body = yaml::remove_key_in_yaml(&yaml_body, "topics");
             }
-        } else if has_yaml_key(&yaml_body, "tags") {
-            yaml_body = yaml::set_list_in_yaml(&yaml_body, "tags", tags);
+        } else if has_yaml_key(&yaml_body, "topics") {
+            yaml_body = yaml::set_list_in_yaml(&yaml_body, "topics", topics);
         } else {
-            let formatted: Vec<String> = tags.iter().map(|t| yaml_inline_scalar(t)).collect();
+            let formatted: Vec<String> = topics.iter().map(|t| yaml_inline_scalar(t)).collect();
             if !yaml_body.is_empty() && !yaml_body.ends_with('\n') {
                 yaml_body.push_str(eol);
             }
-            yaml_body.push_str(&format!("tags: [{}]{eol}", formatted.join(", ")));
+            yaml_body.push_str(&format!("topics: [{}]{eol}", formatted.join(", ")));
         }
     }
 
@@ -872,35 +870,38 @@ mod tests {
     }
 
     #[test]
-    fn build_parse_and_update_card_round_trip() {
+    fn build_parse_and_update_card_round_trip_decoupled_from_global_tags() {
         let src = build_new_card_source(
             "关于笔记的意义\n\n笔记应该是建立理解的过程。\n\n#学习方法",
             CardColor::Wheat,
             &["笔记".to_owned()],
             "2027-01-01T22:28:00",
         );
-        let doc = parse_card_document(
-            "Cards/20270101.card.md".into(),
-            src.clone(),
-            0,
-            Vec::new(),
-            false,
-        );
+        assert!(src.contains("topics:"));
+        assert!(!src.contains("tags:"));
+        let doc = parse_card_document("Cards/20270101.card.md".into(), src.clone(), 0, false);
         assert_eq!(doc.color, CardColor::Wheat);
         assert_eq!(doc.created_at.as_deref(), Some("2027-01-01T22:28:00"));
-        assert!(doc.tags.contains(&"笔记".to_owned()));
-        assert!(doc.tags.contains(&"学习方法".to_owned()));
+        assert!(doc.topics.contains(&"笔记".to_owned()));
+        assert!(doc.topics.contains(&"学习方法".to_owned()));
 
-        let updated = update_card_source(&src, Some("新内容"), Some(CardColor::Sage), None);
-        let doc2 = parse_card_document(
-            "Cards/20270101.card.md".into(),
-            updated,
-            0,
-            Vec::new(),
-            false,
+        // Existing global `tags:` in YAML must remain untouched and separate from card `topics:`.
+        let with_global_tag = src.replace("color: wheat\n", "color: wheat\ntags: [正式归档]\n");
+        let parsed_with_global =
+            parse_card_document("Cards/20270101.card.md".into(), with_global_tag.clone(), 0, false);
+        assert!(!parsed_with_global.topics.contains(&"正式归档".to_owned()));
+
+        let updated = update_card_source(
+            &with_global_tag,
+            Some("新内容"),
+            Some(CardColor::Sage),
+            Some(&["新话题".to_owned()]),
         );
+        assert!(updated.contains("tags: [正式归档]"));
+        let doc2 = parse_card_document("Cards/20270101.card.md".into(), updated, 0, false);
         assert_eq!(doc2.color, CardColor::Sage);
         assert_eq!(doc2.created_at.as_deref(), Some("2027-01-01T22:28:00"));
+        assert_eq!(doc2.topics, vec!["新话题".to_owned()]);
         assert_eq!(doc2.body.trim(), "新内容");
     }
 

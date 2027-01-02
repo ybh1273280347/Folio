@@ -108,6 +108,10 @@ icon_assets!(
         GitBranch,
         Paperclip,
         ArrowUp,
+        ArrowDown,
+        Hash,
+        StickyNote,
+        StickyNotes,
         CircleDot,
         Bookmark,
         ReplaceAll
