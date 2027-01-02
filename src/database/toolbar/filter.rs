@@ -49,7 +49,7 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
         let subtle_border = palette.subtle_border();
 
-                let filters = self.document.active_view().filters.clone();
+                let filters = self.current_view().filters.clone();
                 let all_cols = self.all_available_columns();
 
                 let mut body = div().flex().flex_col().gap(SPACING.inline);
@@ -85,7 +85,7 @@ impl DatabasePane {
                                     .child(self.anchor_marker("db-filter-logic"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let cur_and = this.document.active_view().filters.logic
+                                        let cur_and = this.current_view().filters.logic
                                             == FilterLogic::And;
                                         let items = vec![
                                             DropdownItem {
@@ -109,7 +109,7 @@ impl DatabasePane {
                                             false,
                                             items,
                                             |this, ix, _, cx| {
-                                                this.document.active_view_mut().filters.logic =
+                                                this.current_view_mut().filters.logic =
                                                     if ix == 0 {
                                                         FilterLogic::And
                                                     } else {
@@ -177,8 +177,7 @@ impl DatabasePane {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let cur = this
-                                        .document
-                                        .active_view()
+                                        .current_view()
                                         .filters
                                         .conditions
                                         .get(idx)
@@ -207,8 +206,7 @@ impl DatabasePane {
                                         items,
                                         move |this, picked, _, cx| {
                                             if let Some(c) = this
-                                                .document
-                                                .active_view_mut()
+                                                .current_view_mut()
                                                 .filters
                                                 .conditions
                                                 .get_mut(idx)
@@ -337,8 +335,7 @@ impl DatabasePane {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         let cur_selected: Vec<String> = this
-                                            .document
-                                            .active_view()
+                                            .current_view()
                                             .filters
                                             .conditions
                                             .get(idx)
@@ -380,8 +377,7 @@ impl DatabasePane {
                                                     return;
                                                 };
                                                 if let Some(c) = this
-                                                    .document
-                                                    .active_view_mut()
+                                                    .current_view_mut()
                                                     .filters
                                                     .conditions
                                                     .get_mut(idx)
@@ -500,8 +496,7 @@ impl DatabasePane {
                                                     _ => FilterValue::Text(String::new()),
                                                 };
                                                 if let Some(c) = this
-                                                    .document
-                                                    .active_view_mut()
+                                                    .current_view_mut()
                                                     .filters
                                                     .conditions
                                                     .get_mut(idx)
@@ -590,8 +585,7 @@ impl DatabasePane {
                                                 move |this, picked_ix, _, cx| {
                                                     if let Some(&op) = ops.get(picked_ix)
                                                         && let Some(c) = this
-                                                            .document
-                                                            .active_view_mut()
+                                                            .current_view_mut()
                                                             .filters
                                                             .conditions
                                                             .get_mut(idx)
@@ -630,8 +624,7 @@ impl DatabasePane {
                                     .icon(crate::ui::icon(IconName::Close).size(px(13.)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dropdown = None;
-                                        this.document
-                                            .active_view_mut()
+                                        this.current_view_mut()
                                             .filters
                                             .conditions
                                             .remove(idx);
@@ -685,8 +678,8 @@ impl DatabasePane {
                                         _ => FilterValue::Text(String::new()),
                                     };
                                     let idx =
-                                        this.document.active_view().filters.conditions.len();
-                                    this.document.active_view_mut().filters.conditions.push(
+                                        this.current_view().filters.conditions.len();
+                                    this.current_view_mut().filters.conditions.push(
                                         FilterCondition {
                                             column: ck.clone(),
                                             op: default_op,
@@ -790,13 +783,11 @@ impl DatabasePane {
                                                 _ => FilterValue::Text(String::new()),
                                             };
                                             let idx = this
-                                                .document
-                                                .active_view()
+                                                .current_view()
                                                 .filters
                                                 .conditions
                                                 .len();
-                                            this.document
-                                                .active_view_mut()
+                                            this.current_view_mut()
                                                 .filters
                                                 .conditions
                                                 .push(FilterCondition {
@@ -832,8 +823,7 @@ impl DatabasePane {
                                 .folio_tooltip("db-popover", i18n_db::BTN_CLEAR_FILTERS.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dropdown = None;
-                                    this.document
-                                        .active_view_mut()
+                                    this.current_view_mut()
                                         .filters
                                         .conditions
                                         .clear();

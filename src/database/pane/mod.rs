@@ -28,8 +28,8 @@ use gpui_kit::{
 
 use folio_properties::{CellValue, PropertySchema};
 use super::{
-    model::{BaseDocument, ColumnKey, DocumentRow, FilterValue},
-    query::{ColumnQuickFilter, MatchedRows, MultiFilterMode},
+    model::{BaseDocument, BaseView, BuiltInColumn, ColumnKey, DocumentRow, FilterValue, ViewKind},
+    query::{ColumnQuickFilter, GroupKey, MatchedRows, MultiFilterMode},
     table_view::TableViewState,
 };
 use crate::{i18n::database as i18n_db, tags::Tag};
@@ -52,6 +52,8 @@ pub struct DatabasePane {
     pub(crate) tag_manager_renaming: Option<String>,
     pub(crate) tag_manager_coloring: Option<String>,
     pub(crate) matched_rows: MatchedRows,
+    pub(crate) active_view_id: String,
+    pub(crate) view_tab_indicator: folio_ui::SharedSelectionIndicator<String>,
     pub(crate) view_state: ViewState,
     pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
     pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
@@ -71,6 +73,8 @@ pub struct DatabasePane {
     pub(crate) cell_input: Entity<InputState>,
     pub(crate) option_search_input: Entity<InputState>,
     pub(crate) rename_input: Entity<InputState>,
+    pub(crate) view_rename_input: Entity<InputState>,
+    pub(crate) board_add_option_input: Entity<InputState>,
     pub(crate) date_input: Entity<InputState>,
     pub(crate) prop_name_input: Entity<InputState>,
     pub(crate) filter_value_input: Entity<InputState>,
@@ -89,6 +93,7 @@ pub struct DatabasePane {
     pub(crate) file_picker_scroll: ScrollHandle,
     pub(crate) source_folder_scroll: ScrollHandle,
     pub(crate) dragged_paths: Vec<String>,
+    pub(crate) dragged_from_lane: Option<GroupKey>,
     pub(crate) batch_untrack_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) batch_move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) batch_trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
@@ -232,7 +237,7 @@ impl DatabasePane {
                     this.commit_cell_edit(val, true, window, cx);
                 }
                 InputEvent::Blur => {
-                    if this.table().editing_cell.is_some() {
+                    if this.table_opt().is_some_and(|t| t.editing_cell.is_some()) {
                         let val = state.read(cx).value().to_string();
                         this.commit_cell_edit(val, false, window, cx);
                     }
@@ -367,6 +372,16 @@ impl DatabasePane {
                     } => {
                         this.rename_property_label(&key, &raw, window, cx);
                     }
+                    ActiveOverlay::BoardLaneMenu {
+                        option_value: Some(old_val),
+                        renaming: true,
+                        ..
+                    } => {
+                        this.rename_board_lane_option(&old_val, &raw, window, cx);
+                    }
+                    ActiveOverlay::RenameFile { path } => {
+                        this.commit_overlay_file_rename(&path, &raw, window, cx);
+                    }
                     ActiveOverlay::TagManager => {
                         this.commit_tag_manager_rename(cx);
                     }
@@ -374,6 +389,40 @@ impl DatabasePane {
                 }
             }
         })
+        .detach();
+
+        let view_rename_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::VIEW_NAME_PLACEHOLDER.get())
+        });
+        cx.subscribe_in(&view_rename_input, window, |this, state, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && let ActiveOverlay::ViewMenu {
+                    view_id,
+                    renaming: true,
+                } = this.overlay.clone()
+            {
+                let raw = state.read(cx).value().trim().to_owned();
+                this.rename_view(&view_id, &raw, Some(window), cx);
+            }
+        })
+        .detach();
+
+        let board_add_option_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::BOARD_ADD_LANE_PLACEHOLDER.get())
+        });
+        cx.subscribe_in(
+            &board_add_option_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && matches!(this.overlay, ActiveOverlay::BoardAddLane)
+                {
+                    let raw = state.read(cx).value().trim().to_owned();
+                    this.add_board_lane_option(&raw, cx);
+                    state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                }
+            },
+        )
         .detach();
 
         let date_input = cx.new(|cx| {
@@ -423,8 +472,7 @@ impl DatabasePane {
                     if let Some(idx) = this.filter_editing_idx {
                         let raw = state.read(cx).value().to_string();
                         if let Some(cond) = this
-                            .document
-                            .active_view_mut()
+                            .current_view_mut()
                             .filters
                             .conditions
                             .get_mut(idx)
@@ -567,6 +615,9 @@ impl DatabasePane {
         })
         .detach();
 
+        let initial_view_id = document.active_view().id.clone();
+        let initial_view_state = ViewState::for_layout(&document.active_view().layout);
+
         Self {
             mode,
             document,
@@ -583,7 +634,9 @@ impl DatabasePane {
             tag_manager_renaming: None,
             tag_manager_coloring: None,
             matched_rows: MatchedRows::default(),
-            view_state: ViewState::new_table(),
+            active_view_id: initial_view_id,
+            view_tab_indicator: folio_ui::SharedSelectionIndicator::default(),
+            view_state: initial_view_state,
             quick_filters: BTreeMap::new(),
             quick_filter_multi_modes: BTreeMap::new(),
             quick_filter_search: String::new(),
@@ -602,6 +655,8 @@ impl DatabasePane {
             cell_input,
             option_search_input,
             rename_input,
+            view_rename_input,
+            board_add_option_input,
             date_input,
             prop_name_input,
             filter_value_input,
@@ -620,6 +675,7 @@ impl DatabasePane {
             file_picker_scroll: ScrollHandle::new(),
             source_folder_scroll: ScrollHandle::new(),
             dragged_paths: Vec::new(),
+            dragged_from_lane: None,
             batch_untrack_bounds: Arc::new(Mutex::new(None)),
             batch_move_bounds: Arc::new(Mutex::new(None)),
             batch_trash_bounds: Arc::new(Mutex::new(None)),
@@ -646,6 +702,166 @@ impl DatabasePane {
 
     pub(crate) fn table_mut(&mut self) -> &mut TableViewState {
         self.view_state.as_table_mut()
+    }
+
+    pub(crate) fn table_opt(&self) -> Option<&TableViewState> {
+        self.view_state.as_table_opt()
+    }
+
+    pub(crate) fn table_opt_mut(&mut self) -> Option<&mut TableViewState> {
+        self.view_state.as_table_opt_mut()
+    }
+
+    /// The view currently displayed in this pane (decoupled from `document.active_view_id`
+    /// so switching tabs for browsing does not dirty `.base` or fight sibling windows).
+    pub(crate) fn current_view(&self) -> &BaseView {
+        self.document
+            .view(&self.active_view_id)
+            .unwrap_or_else(|| self.document.active_view())
+    }
+
+    pub(crate) fn current_view_mut(&mut self) -> &mut BaseView {
+        let id = self.active_view_id.clone();
+        if self.document.view(&id).is_some() {
+            self.document.view_mut(&id).expect("checked above")
+        } else {
+            self.document.active_view_mut()
+        }
+    }
+
+    pub(crate) fn sync_view_state_for_current(&mut self) {
+        if self.document.view(&self.active_view_id).is_none() {
+            self.active_view_id = self.document.active_view().id.clone();
+        }
+        let layout = self.current_view().layout.clone();
+        if !self.view_state.matches_layout(&layout) {
+            self.view_state = ViewState::for_layout(&layout);
+        }
+    }
+
+    /// Switch the pane's displayed view without mutating or dirtying the `.base` document.
+    pub(crate) fn switch_view(&mut self, view_id: &str, cx: &mut Context<Self>) {
+        if self.active_view_id == view_id {
+            return;
+        }
+        let Some(target) = self.document.view(view_id) else {
+            return;
+        };
+        let next_layout = target.layout.clone();
+        self.active_view_id = view_id.to_owned();
+        self.close_overlay(None, cx);
+        self.new_note_active = false;
+        self.new_note_group = None;
+        self.dragged_paths.clear();
+        self.dragged_from_lane = None;
+        self.view_state.clear_selection_and_edits();
+        self.view_state = ViewState::for_layout(&next_layout);
+        self.recompute_query();
+        cx.notify();
+    }
+
+    pub(crate) fn create_view(&mut self, kind: ViewKind, cx: &mut Context<Self>) {
+        let (prefix, base_name) = match kind {
+            ViewKind::Table => ("table", i18n_db::VIEW_KIND_TABLE.get()),
+            ViewKind::Board => ("board", i18n_db::VIEW_KIND_BOARD.get()),
+        };
+        let id = self.document.next_view_id(prefix);
+        let mut name = base_name.to_owned();
+        if self.document.views.iter().any(|v| v.name == name) {
+            let mut n = 2usize;
+            while self
+                .document
+                .views
+                .iter()
+                .any(|v| v.name == format!("{base_name} {n}"))
+            {
+                n += 1;
+            }
+            name = format!("{base_name} {n}");
+        }
+
+        let view = match kind {
+            ViewKind::Table => {
+                let mut v = BaseView::new_table(id.clone(), name);
+                v.sync_table_columns(&self.document.properties);
+                v
+            }
+            ViewKind::Board => {
+                let group_by = self.document.default_board_group_column();
+                let card_fields = vec![ColumnKey::BuiltIn(BuiltInColumn::Tags)];
+                BaseView::new_board(id.clone(), name, group_by, card_fields)
+            }
+        };
+        self.document.views.push(view);
+        self.emit_document_change(cx);
+        self.switch_view(&id, cx);
+    }
+
+    pub(crate) fn duplicate_view(&mut self, view_id: &str, cx: &mut Context<Self>) {
+        let Some(orig) = self.document.view(view_id).cloned() else {
+            return;
+        };
+        let prefix = orig.kind_str();
+        let new_id = self.document.next_view_id(prefix);
+        let mut copy = orig;
+        copy.id = new_id.clone();
+        copy.name = format!("{} (2)", copy.name);
+        self.document.views.push(copy);
+        self.emit_document_change(cx);
+        self.switch_view(&new_id, cx);
+    }
+
+    pub(crate) fn rename_view(
+        &mut self,
+        view_id: &str,
+        raw: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && let Some(view) = self.document.view_mut(view_id)
+            && view.name != trimmed
+        {
+            view.name = trimmed.to_owned();
+            self.emit_document_change(cx);
+        }
+        self.close_overlay(window, cx);
+    }
+
+    pub(crate) fn set_default_view(&mut self, view_id: &str, cx: &mut Context<Self>) {
+        if self.document.view(view_id).is_some() {
+            self.document.active_view_id = Some(view_id.to_owned());
+            self.emit_document_change(cx);
+        }
+        self.close_overlay(None, cx);
+    }
+
+    pub(crate) fn delete_view(&mut self, view_id: &str, cx: &mut Context<Self>) {
+        if self.document.views.len() <= 1 {
+            return;
+        }
+        let Some(pos) = self.document.views.iter().position(|v| v.id == view_id) else {
+            return;
+        };
+        self.document.views.remove(pos);
+        if self.document.active_view_id.as_deref() == Some(view_id) {
+            self.document.active_view_id = self.document.views.first().map(|v| v.id.clone());
+        }
+        let next_id = if self.active_view_id == view_id {
+            let fallback_idx = pos.saturating_sub(1).min(self.document.views.len() - 1);
+            self.document.views[fallback_idx].id.clone()
+        } else {
+            self.active_view_id.clone()
+        };
+        self.close_overlay(None, cx);
+        self.emit_document_change(cx);
+        if self.active_view_id != next_id {
+            self.switch_view(&next_id, cx);
+        } else {
+            self.recompute_query();
+            cx.notify();
+        }
     }
 
     pub fn set_fullscreen(&mut self, fullscreen: bool, cx: &mut Context<Self>) {
@@ -682,6 +898,9 @@ impl DatabasePane {
             default_folder,
         };
         self.last_synced_json = doc.to_json().unwrap_or_default();
+        self.active_view_id = doc.active_view().id.clone();
+        self.view_state = ViewState::for_layout(&doc.active_view().layout);
+        self.view_tab_indicator.reset();
         self.document = doc;
         self.parse_error = None;
         self.overlay = ActiveOverlay::None;
@@ -755,12 +974,14 @@ impl DatabasePane {
         }
         self.last_synced_json = text.to_owned();
         self.dragged_paths.clear();
+        self.dragged_from_lane = None;
         self.view_state.clear_transient_interactions();
         match BaseDocument::from_json(text) {
             Ok(mut doc) => {
                 doc.sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
                 self.document = doc;
                 self.parse_error = None;
+                self.sync_view_state_for_current();
                 self.recompute_query();
             }
             Err(err) => {
@@ -825,6 +1046,12 @@ impl DatabasePane {
         });
         self.file_picker_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PICKER_SEARCH_PLACEHOLDER.get(), window, cx);
+        });
+        self.view_rename_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::VIEW_NAME_PLACEHOLDER.get(), window, cx);
+        });
+        self.board_add_option_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::BOARD_ADD_LANE_PLACEHOLDER.get(), window, cx);
         });
         cx.notify();
     }

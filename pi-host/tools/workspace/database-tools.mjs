@@ -135,7 +135,9 @@ export function databaseTools(request) {
             color: Type.Optional(Type.Integer({ minimum: 0, maximum: 7 })),
           }))),
         }))),
-        views: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()))),
+        views: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Any()), {
+          description: '视图配置数组；每项支持 kind: "table"（缺省）或 "board"（看板可配置 group_by、card_fields、show_unset_lane、collapsed_lanes、hidden_lanes）。',
+        })),
         overwrite: Type.Optional(Type.Boolean()),
       }),
       execute: call('create_base'),

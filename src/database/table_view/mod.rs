@@ -199,7 +199,7 @@ pub(super) fn frozen_seam_progress(hx: f32) -> f32 {
 
 /// Extract horizontal scroll delta and whether vertical scrolling must be suppressed.
 /// Holding Shift always suppresses vertical scrolling even at horizontal scroll limits.
-pub(super) fn resolve_horizontal_wheel(delta: gpui::ScrollDelta, shift: bool) -> (f32, bool) {
+pub(crate) fn resolve_horizontal_wheel(delta: gpui::ScrollDelta, shift: bool) -> (f32, bool) {
     let (dx, dy) = match delta {
         gpui::ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         gpui::ScrollDelta::Lines(l) => (l.x * 36.0, l.y * 36.0),
@@ -233,10 +233,12 @@ pub(super) enum TableEntry<'a> {
 
 impl DatabasePane {
     pub(crate) fn visible_table_columns(&self) -> Vec<ColumnConfig> {
-        let view = self.document.active_view();
+        let Some(table) = self.current_view().table_config() else {
+            return Vec::new();
+        };
         let mut primary = ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Title), 240.0);
         let mut rest = Vec::new();
-        for col in &view.columns {
+        for col in &table.columns {
             if col.key.is_primary() {
                 primary = col.clone();
                 primary.hidden = false;
@@ -251,22 +253,39 @@ impl DatabasePane {
     }
 
     pub(crate) fn visible_rows_flat(&self) -> Vec<(usize, &str)> {
-        let view = self.document.active_view();
-        let projection = &self.table().projection;
-        let show_groups = view.group_by.is_some() || projection.groups.len() > 1;
-        let mut out = Vec::new();
-        for group in &projection.groups {
-            if show_groups
-                && view
-                    .collapsed_groups
-                    .iter()
-                    .any(|collapsed| collapsed == group.key())
-            {
-                continue;
+        match &self.view_state {
+            super::pane::ViewState::Table(table) => {
+                let Some(cfg) = self.current_view().table_config() else {
+                    return Vec::new();
+                };
+                let projection = &table.projection;
+                let show_groups = cfg.group_by.is_some() || projection.groups.len() > 1;
+                let mut out = Vec::new();
+                for group in &projection.groups {
+                    if show_groups
+                        && cfg
+                            .collapsed_groups
+                            .iter()
+                            .any(|collapsed| collapsed == group.key())
+                    {
+                        continue;
+                    }
+                    out.extend(group.row_indices.iter().map(|&idx| (idx, group.key())));
+                }
+                out
             }
-            out.extend(group.row_indices.iter().map(|&idx| (idx, group.key())));
+            super::pane::ViewState::Board(board) => {
+                let mut out = Vec::new();
+                for lane in &board.projection.lanes {
+                    if lane.collapsed {
+                        continue;
+                    }
+                    out.extend(lane.row_indices.iter().map(|&idx| (idx, lane.key())));
+                }
+                out
+            }
+            super::pane::ViewState::Unknown { .. } => Vec::new(),
         }
-        out
     }
 
     pub(super) fn measured_viewport_width(&self) -> f32 {
@@ -335,11 +354,16 @@ impl DatabasePane {
     }
 
     pub(crate) fn reveal_row(&mut self, flat_row_idx: usize, db_type: DbType) {
-        let view = self.document.active_view();
-        let projection = &self.table().projection;
+        let Some(cfg) = self.current_view().table_config() else {
+            return;
+        };
+        let Some(table) = self.table_opt() else {
+            return;
+        };
+        let projection = &table.projection;
         let row_h = db_type.row_h(RowHeight::Standard);
         let group_h = db_type.group_h;
-        let show_groups = view.group_by.is_some() || projection.groups.len() > 1;
+        let show_groups = cfg.group_by.is_some() || projection.groups.len() > 1;
 
         let mut y = 0.0_f32;
         let mut seen = 0usize;
@@ -349,7 +373,7 @@ impl DatabasePane {
                 if group_idx > 0 {
                     y += GROUP_GAP_H;
                 }
-                if view
+                if cfg
                     .collapsed_groups
                     .iter()
                     .any(|collapsed| collapsed == group.key())
@@ -475,12 +499,8 @@ impl DatabasePane {
         };
         let min_w = if col_key.is_primary() { 140.0 } else { MIN_COL_W };
         let next_w = (start_w + (mouse_x - start_x)).clamp(min_w, 640.0);
-        if let Some(col) = self
-            .document
-            .active_view_mut()
-            .columns
-            .iter_mut()
-            .find(|c| c.key == col_key)
+        if let Some(table_cfg) = self.current_view_mut().table_config_mut()
+            && let Some(col) = table_cfg.columns.iter_mut().find(|c| c.key == col_key)
         {
             col.width = next_w;
         }
@@ -591,25 +611,27 @@ impl DatabasePane {
             || drag.target_slot == drag.from_visible_idx + 1;
         if !unchanged {
             let visible_cols = self.visible_table_columns();
-            let view_cols = &mut self.document.active_view_mut().columns;
-            if let Some(from_phys) = view_cols.iter().position(|c| c.key == drag.col) {
-                let moved = view_cols.remove(from_phys);
-                let target_phys = if drag.target_slot >= visible_cols.len() {
-                    view_cols.len()
-                } else {
-                    let anchor_key = &visible_cols[drag.target_slot].key;
-                    view_cols
-                        .iter()
-                        .position(|c| &c.key == anchor_key)
-                        .unwrap_or(view_cols.len())
-                };
-                view_cols.insert(target_phys, moved);
-                landed_idx = if drag.target_slot > drag.from_visible_idx {
-                    drag.target_slot.saturating_sub(1)
-                } else {
-                    drag.target_slot
-                };
-                self.emit_document_change(cx);
+            if let Some(table_cfg) = self.current_view_mut().table_config_mut() {
+                let view_cols = &mut table_cfg.columns;
+                if let Some(from_phys) = view_cols.iter().position(|c| c.key == drag.col) {
+                    let moved = view_cols.remove(from_phys);
+                    let target_phys = if drag.target_slot >= visible_cols.len() {
+                        view_cols.len()
+                    } else {
+                        let anchor_key = &visible_cols[drag.target_slot].key;
+                        view_cols
+                            .iter()
+                            .position(|c| &c.key == anchor_key)
+                            .unwrap_or(view_cols.len())
+                    };
+                    view_cols.insert(target_phys, moved);
+                    landed_idx = if drag.target_slot > drag.from_visible_idx {
+                        drag.target_slot.saturating_sub(1)
+                    } else {
+                        drag.target_slot
+                    };
+                    self.emit_document_change(cx);
+                }
             }
         }
         self.table_mut().col_drop_settle = Some(ColumnDropSettle {

@@ -71,13 +71,10 @@ impl DatabasePane {
 
                 let is_primary = col_key.is_primary();
                 let cur_ty = self.document.column_type(&col_key);
-                let col_idx = self
-                    .document
-                    .active_view()
-                    .columns
-                    .iter()
-                    .position(|c| c.key == col_key);
-                let total_cols = self.document.active_view().columns.len();
+                let table_cfg = self.current_view().table_config();
+                let col_idx = table_cfg
+                    .and_then(|t| t.columns.iter().position(|c| c.key == col_key));
+                let total_cols = table_cfg.map(|t| t.columns.len()).unwrap_or(0);
                 let can_move_left = col_idx.is_some_and(|i| i > 1);
                 let can_move_right = col_idx.is_some_and(|i| i > 0 && i + 1 < total_cols);
 
@@ -87,7 +84,7 @@ impl DatabasePane {
                 let c_left = col_key.clone();
                 let c_right = col_key.clone();
                 let c_hide = col_key.clone();
-                let is_grouped = self.document.active_view().group_by.as_ref() == Some(&col_key);
+                let is_grouped = self.current_view().group_by() == Some(&col_key);
 
                 let mut card = popover_card("db-col-menu-popover")
                     .w(px(208.))
@@ -129,12 +126,14 @@ impl DatabasePane {
                         },
                         db_type.header,
                         move |this, cx| {
-                            this.document.active_view_mut().group_by = if is_grouped {
-                                None
-                            } else {
-                                Some(c_grp.clone())
-                            };
-                            this.document.active_view_mut().collapsed_groups.clear();
+                            if let Some(table) = this.current_view_mut().table_config_mut() {
+                                table.group_by = if is_grouped {
+                                    None
+                                } else {
+                                    Some(c_grp.clone())
+                                };
+                                table.collapsed_groups.clear();
+                            }
                             this.recompute_query();
                             this.emit_document_change(cx);
                             this.close_overlay(None, cx);
@@ -283,12 +282,9 @@ impl DatabasePane {
                             i18n_db::COL_MENU_HIDE.get(),
                             db_type.header,
                             move |this, cx| {
-                                if let Some(col) = this
-                                    .document
-                                    .active_view_mut()
-                                    .columns
-                                    .iter_mut()
-                                    .find(|c| c.key == c_hide)
+                                if let Some(table) = this.current_view_mut().table_config_mut()
+                                    && let Some(col) =
+                                        table.columns.iter_mut().find(|c| c.key == c_hide)
                                 {
                                     col.hidden = true;
                                 }
@@ -301,13 +297,12 @@ impl DatabasePane {
                 }
 
                 if cur_ty == PropertyType::Date {
-                    let is_rel = self
-                        .document
-                        .active_view()
-                        .columns
-                        .iter()
-                        .find(|c| c.key == col_key)
-                        .is_some_and(|c| c.relative_time);
+                    let is_rel = self.current_view().table_config().is_some_and(|t| {
+                        t.columns
+                            .iter()
+                            .find(|c| c.key == col_key)
+                            .is_some_and(|c| c.relative_time)
+                    });
                     let fmt_col_abs = col_key.clone();
                     let fmt_col_rel = col_key.clone();
                     let fmt_btn = |label: &'static str, rel: bool, ck: ColumnKey, id: &'static str| {
@@ -330,12 +325,9 @@ impl DatabasePane {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(col) = this
-                                    .document
-                                    .active_view_mut()
-                                    .columns
-                                    .iter_mut()
-                                    .find(|c| c.key == ck)
+                                if let Some(table) = this.current_view_mut().table_config_mut()
+                                    && let Some(col) =
+                                        table.columns.iter_mut().find(|c| c.key == ck)
                                 {
                                     col.relative_time = rel;
                                     this.emit_document_change(cx);
@@ -410,11 +402,9 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
 
                 let current_stat = self
-                    .document
-                    .active_view()
-                    .columns
-                    .iter()
-                    .find(|c| c.key == col_key)
+                    .current_view()
+                    .table_config()
+                    .and_then(|t| t.columns.iter().find(|c| c.key == col_key))
                     .map(|c| c.stat)
                     .unwrap_or(ColumnStat::None);
 
@@ -443,12 +433,9 @@ impl DatabasePane {
                             .text_color(text_color)
                             .hover(move |d| d.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(col) = this
-                                    .document
-                                    .active_view_mut()
-                                    .columns
-                                    .iter_mut()
-                                    .find(|c| c.key == ck)
+                                if let Some(table) = this.current_view_mut().table_config_mut()
+                                    && let Some(col) =
+                                        table.columns.iter_mut().find(|c| c.key == ck)
                                 {
                                     col.stat = s;
                                 }

@@ -193,6 +193,49 @@ pub struct TableProjection {
 
 pub type QueryResult = TableProjection;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardLane {
+    pub group_key: GroupKey,
+    pub label: String,
+    pub color: Option<u8>,
+    pub row_indices: Vec<usize>,
+    pub collapsed: bool,
+}
+
+impl BoardLane {
+    pub fn key(&self) -> &str {
+        self.group_key.as_protocol_str()
+    }
+
+    pub fn is_unset(&self) -> bool {
+        self.group_key.is_unset()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardProjection {
+    pub group_by: Option<ColumnKey>,
+    pub lanes: Vec<BoardLane>,
+    pub hidden_lanes: Vec<BoardLane>,
+    pub total_rows: usize,
+    pub filtered_rows: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardMove {
+    pub path: String,
+    pub key: String,
+    pub value: CellValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardMoveError {
+    NotBoardView,
+    MissingGroupBy,
+    UnsupportedGroupColumn,
+    NoChange,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MultiFilterMode {
     #[default]
@@ -350,7 +393,7 @@ pub fn project_table(
     matched: &MatchedRows,
 ) -> TableProjection {
     let stats = compute_stats(rows, &matched.row_indices, doc, view);
-    let groups = match view.group_by.as_ref() {
+    let groups = match view.group_by() {
         Some(col) => group_rows_table(rows, &matched.row_indices, doc, col),
         None => vec![RowGroup {
             group_key: GroupKey::All,
@@ -365,6 +408,176 @@ pub fn project_table(
         filtered_rows: matched.filtered_rows(),
         stats,
     }
+}
+
+/// Project ordered [`MatchedRows`] into Board swimlanes, preserving empty schema lanes
+/// as drop targets and splitting hidden lanes cleanly from visible lanes.
+pub fn project_board(
+    rows: &[DocumentRow],
+    doc: &BaseDocument,
+    view: &BaseView,
+    matched: &MatchedRows,
+) -> BoardProjection {
+    let Some(cfg) = view.board_config() else {
+        return BoardProjection {
+            group_by: None,
+            lanes: Vec::new(),
+            hidden_lanes: Vec::new(),
+            total_rows: matched.total_rows,
+            filtered_rows: matched.filtered_rows(),
+        };
+    };
+    let Some(col) = cfg.group_by.as_ref() else {
+        return BoardProjection {
+            group_by: None,
+            lanes: Vec::new(),
+            hidden_lanes: Vec::new(),
+            total_rows: matched.total_rows,
+            filtered_rows: matched.filtered_rows(),
+        };
+    };
+
+    let schema = match col {
+        ColumnKey::Property(key) => doc.property_schema(key),
+        _ => None,
+    };
+    let GroupedMembers {
+        mut values,
+        unset,
+    } = collect_group_members(rows, &matched.row_indices, doc, col);
+
+    let mut all_lanes = Vec::new();
+    if let Some(schema) = schema {
+        for opt in &schema.options {
+            let (label, color, row_indices) = values
+                .remove(&opt.value)
+                .unwrap_or_else(|| (opt.value.clone(), Some(opt.color), Vec::new()));
+            let key = GroupKey::Value(opt.value.clone());
+            let collapsed = cfg
+                .collapsed_lanes
+                .iter()
+                .any(|c| c == key.as_protocol_str());
+            all_lanes.push(BoardLane {
+                group_key: key,
+                label,
+                color: color.or(Some(opt.color)),
+                row_indices,
+                collapsed,
+            });
+        }
+    }
+    for (raw, (label, color, row_indices)) in values {
+        let key = GroupKey::Value(raw);
+        let collapsed = cfg
+            .collapsed_lanes
+            .iter()
+            .any(|c| c == key.as_protocol_str());
+        all_lanes.push(BoardLane {
+            group_key: key,
+            label,
+            color,
+            row_indices,
+            collapsed,
+        });
+    }
+
+    let unset_label = unset
+        .as_ref()
+        .map(|(l, _)| l.clone())
+        .unwrap_or_else(|| match col {
+            ColumnKey::BuiltIn(BuiltInColumn::Folder) => "根目录".to_owned(),
+            _ => "未设置".to_owned(),
+        });
+    let unset_rows = unset.map(|(_, indices)| indices).unwrap_or_default();
+    let unset_lane = BoardLane {
+        group_key: GroupKey::Unset,
+        label: unset_label,
+        color: None,
+        row_indices: unset_rows,
+        collapsed: cfg
+            .collapsed_lanes
+            .iter()
+            .any(|c| c == UNSET_GROUP_KEY),
+    };
+
+    let mut lanes = Vec::new();
+    let mut hidden_lanes = Vec::new();
+    for lane in all_lanes {
+        if cfg.hidden_lanes.iter().any(|h| h == lane.key()) {
+            hidden_lanes.push(lane);
+        } else {
+            lanes.push(lane);
+        }
+    }
+    if cfg.show_unset_lane && !cfg.hidden_lanes.iter().any(|h| h == UNSET_GROUP_KEY) {
+        lanes.push(unset_lane);
+    } else {
+        hidden_lanes.push(unset_lane);
+    }
+
+    BoardProjection {
+        group_by: Some(col.clone()),
+        lanes,
+        hidden_lanes,
+        total_rows: matched.total_rows,
+        filtered_rows: matched.filtered_rows(),
+    }
+}
+
+/// Compute the deterministic property mutation for dragging a card across Board lanes.
+/// Only `Select` custom properties are writable in v1 to avoid multi-value/filesystem ambiguity.
+pub fn plan_board_move(
+    row: &DocumentRow,
+    doc: &BaseDocument,
+    view: &BaseView,
+    from: &GroupKey,
+    to: &GroupKey,
+) -> Result<BoardMove, BoardMoveError> {
+    let cfg = view.board_config().ok_or(BoardMoveError::NotBoardView)?;
+    let col = cfg.group_by.as_ref().ok_or(BoardMoveError::MissingGroupBy)?;
+    let ColumnKey::Property(prop_key) = col else {
+        return Err(BoardMoveError::UnsupportedGroupColumn);
+    };
+    if doc.column_type(col) != PropertyType::Select {
+        return Err(BoardMoveError::UnsupportedGroupColumn);
+    }
+    if from == to {
+        return Err(BoardMoveError::NoChange);
+    }
+    let next_val = match to {
+        GroupKey::Value(target) => CellValue::Text(target.clone()),
+        GroupKey::Unset => CellValue::Empty,
+        GroupKey::All => return Err(BoardMoveError::NoChange),
+    };
+    let current_val = row.cell_value(col, Some(PropertyType::Select));
+    let same_value = match (&current_val, &next_val) {
+        (CellValue::Empty, CellValue::Empty) => true,
+        (_, CellValue::Text(target)) => current_val.as_plain_text().trim() == target.trim(),
+        _ => false,
+    };
+    if same_value {
+        return Err(BoardMoveError::NoChange);
+    }
+    Ok(BoardMove {
+        path: row.path.clone(),
+        key: prop_key.clone(),
+        value: next_val,
+    })
+}
+
+/// Returns true when creating a new file in the `Unset` lane would be contradicted by an
+/// active `AND` filter requiring the grouping property to be non-empty or a specific value.
+pub fn unset_lane_conflicts_with_filter(view: &BaseView) -> bool {
+    if view.filters.logic != FilterLogic::And {
+        return false;
+    }
+    let Some(group_col) = view.group_by() else {
+        return false;
+    };
+    view.filters.conditions.iter().any(|cond| {
+        &cond.column == group_col
+            && matches!(cond.op, FilterOp::Is | FilterOp::IsNotEmpty)
+    })
 }
 
 /// Convenience helper combining [`query_rows`] and [`project_table`].
@@ -1079,7 +1292,10 @@ fn compute_stats(
     view: &BaseView,
 ) -> BTreeMap<ColumnKey, String> {
     let mut stats = BTreeMap::new();
-    for col in &view.columns {
+    let Some(table) = view.table_config() else {
+        return stats;
+    };
+    for col in &table.columns {
         if col.hidden || col.stat == ColumnStat::None {
             continue;
         }
@@ -1162,13 +1378,17 @@ pub fn default_properties_for_new_row_in_group(
     }
 
     if let (Some(GroupKey::Value(group_val)), Some(ColumnKey::Property(key))) =
-        (group_key, view.group_by.as_ref())
+        (group_key, view.group_by())
     {
         let ty = doc.column_type(&ColumnKey::Property(key.clone()));
         let cell = CellValue::parse_for_type(group_val, ty);
         if let Some(fm) = cell.to_frontmatter() {
             map.insert(key.clone(), fm);
         }
+    } else if let (Some(GroupKey::Unset), Some(ColumnKey::Property(key))) =
+        (group_key, view.group_by())
+    {
+        map.remove(key);
     }
 
     map.into_iter().collect()
@@ -1305,6 +1525,8 @@ mod tests {
             descending: true,
         }];
         if let Some(year_col) = view
+            .table_config_mut()
+            .unwrap()
             .columns
             .iter_mut()
             .find(|c| c.key == ColumnKey::Property("year".into()))
@@ -1354,7 +1576,8 @@ mod tests {
             ],
         });
         doc.sync_discovered_properties(&rows);
-        doc.active_view_mut().group_by = Some(ColumnKey::Property("status".into()));
+        doc.active_view_mut().table_config_mut().unwrap().group_by =
+            Some(ColumnKey::Property("status".into()));
         let view = doc.active_view().clone();
 
         let res = execute_query(&rows, &doc, &view, "", &BTreeMap::new());
@@ -1378,7 +1601,8 @@ mod tests {
             .insert("status".into(), CellValue::Text(UNSET_GROUP_KEY.into()));
         rows[1].properties.remove("status");
         let mut doc = BaseDocument::default_for_folder(Some("papers"));
-        doc.active_view_mut().group_by = Some(ColumnKey::Property("status".into()));
+        doc.active_view_mut().table_config_mut().unwrap().group_by =
+            Some(ColumnKey::Property("status".into()));
 
         let res = execute_query(&rows, &doc, doc.active_view(), "", &BTreeMap::new());
         assert_eq!(res.groups.len(), 2);
@@ -1397,7 +1621,8 @@ mod tests {
         rows[0].tags = vec!["已学习".into(), "待复习".into(), "已学习".into()];
         rows[1].tags = vec!["待复习".into()];
         let mut doc = BaseDocument::default_for_folder(None);
-        doc.active_view_mut().group_by = Some(ColumnKey::BuiltIn(BuiltInColumn::Tags));
+        doc.active_view_mut().table_config_mut().unwrap().group_by =
+            Some(ColumnKey::BuiltIn(BuiltInColumn::Tags));
 
         let result = execute_query(&rows, &doc, doc.active_view(), "", &BTreeMap::new());
         let groups: BTreeMap<_, _> = result
@@ -1628,5 +1853,152 @@ mod tests {
         num_view.sorts[0].descending = true;
         let res_desc = execute_query(&rows, &doc, &num_view, "", &BTreeMap::new());
         assert_eq!(res_desc.groups[0].row_indices, vec![0, 1, 3, 2]);
+    }
+
+    #[test]
+    fn project_board_preserves_empty_schema_lanes_hidden_collapsed_and_unset() {
+        let rows = sample_rows();
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.properties.push(PropertySchema {
+            key: "status".into(),
+            label: None,
+            ty: PropertyType::Select,
+            options: vec![
+                SelectOption { value: "待读".into(), color: 0 },
+                SelectOption { value: "精读中".into(), color: 1 },
+                SelectOption { value: "已读".into(), color: 2 },
+                SelectOption { value: "已归档".into(), color: 3 },
+            ],
+        });
+        let mut board = BaseView::new_board(
+            "board",
+            "看板",
+            Some(ColumnKey::Property("status".into())),
+            vec![ColumnKey::BuiltIn(BuiltInColumn::Tags)],
+        );
+        board.board_config_mut().unwrap().collapsed_lanes = vec!["已读".into()];
+        board.board_config_mut().unwrap().hidden_lanes = vec!["已归档".into()];
+
+        let matched = query_rows(&rows, &doc, &board, "", &BTreeMap::new());
+        let proj = project_board(&rows, &doc, &board, &matched);
+        let lane_keys: Vec<&str> = proj.lanes.iter().map(BoardLane::key).collect();
+        assert_eq!(lane_keys, vec!["待读", "精读中", "已读", UNSET_GROUP_KEY]);
+        assert!(proj.lanes[0].row_indices.is_empty());
+        assert_eq!(proj.lanes[1].row_indices, vec![1]);
+        assert_eq!(proj.lanes[2].row_indices, vec![0]);
+        assert!(proj.lanes[2].collapsed);
+        assert_eq!(proj.lanes[3].row_indices, vec![2]);
+        assert_eq!(proj.hidden_lanes.len(), 1);
+        assert_eq!(proj.hidden_lanes[0].key(), "已归档");
+    }
+
+    #[test]
+    fn plan_board_move_validates_select_and_handles_unset_and_noop() {
+        let rows = sample_rows();
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.properties.push(PropertySchema {
+            key: "status".into(),
+            label: None,
+            ty: PropertyType::Select,
+            options: vec![
+                SelectOption { value: "待读".into(), color: 0 },
+                SelectOption { value: "精读中".into(), color: 1 },
+                SelectOption { value: "已读".into(), color: 2 },
+            ],
+        });
+        let board = BaseView::new_board(
+            "board",
+            "看板",
+            Some(ColumnKey::Property("status".into())),
+            vec![],
+        );
+
+        let moved = plan_board_move(
+            &rows[0],
+            &doc,
+            &board,
+            &GroupKey::Value("已读".into()),
+            &GroupKey::Value("精读中".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            moved,
+            BoardMove {
+                path: "papers/attention.md".into(),
+                key: "status".into(),
+                value: CellValue::Text("精读中".into()),
+            }
+        );
+
+        let cleared = plan_board_move(
+            &rows[0],
+            &doc,
+            &board,
+            &GroupKey::Value("已读".into()),
+            &GroupKey::Unset,
+        )
+        .unwrap();
+        assert_eq!(cleared.value, CellValue::Empty);
+
+        assert_eq!(
+            plan_board_move(
+                &rows[0],
+                &doc,
+                &board,
+                &GroupKey::Value("已读".into()),
+                &GroupKey::Value("已读".into()),
+            ),
+            Err(BoardMoveError::NoChange)
+        );
+        assert_eq!(
+            plan_board_move(
+                &rows[2],
+                &doc,
+                &board,
+                &GroupKey::Value("已读".into()),
+                &GroupKey::Unset,
+            ),
+            Err(BoardMoveError::NoChange)
+        );
+
+        // Non-Select grouping column is rejected.
+        let non_select_board = BaseView::new_board(
+            "b2",
+            "看板2",
+            Some(ColumnKey::BuiltIn(BuiltInColumn::Folder)),
+            vec![],
+        );
+        assert_eq!(
+            plan_board_move(
+                &rows[0],
+                &doc,
+                &non_select_board,
+                &GroupKey::Value("papers".into()),
+                &GroupKey::Value("notes".into()),
+            ),
+            Err(BoardMoveError::UnsupportedGroupColumn)
+        );
+    }
+
+    #[test]
+    fn unset_lane_filter_conflict_is_detected() {
+        let mut board = BaseView::new_board(
+            "board",
+            "看板",
+            Some(ColumnKey::Property("status".into())),
+            vec![],
+        );
+        assert!(!unset_lane_conflicts_with_filter(&board));
+        board.filters = FilterGroup {
+            logic: FilterLogic::And,
+            conditions: vec![FilterCondition {
+                column: ColumnKey::Property("status".into()),
+                op: FilterOp::Is,
+                value: FilterValue::Text("进行中".into()),
+            }],
+        };
+        assert!(unset_lane_conflicts_with_filter(&board));
+        board.filters.logic = FilterLogic::Or;
+        assert!(!unset_lane_conflicts_with_filter(&board));
     }
 }

@@ -190,21 +190,21 @@ impl DatabasePane {
         };
 
         let table = self.table();
-        let active_view = self.document.active_view();
+        let active_view = self.current_view();
+        let table_cfg = active_view.table_config();
         let row_h = db_type.row_h(RowHeight::Standard);
         let header_h = db_type.header_h;
         let footer_h = db_type.footer_h;
         let group_h = db_type.group_h;
 
-        let show_groups = active_view.group_by.is_some() || table.projection.groups.len() > 1;
+        let collapsed_groups = table_cfg
+            .map(|c| c.collapsed_groups.as_slice())
+            .unwrap_or(&[]);
+        let show_groups = active_view.group_by().is_some() || table.projection.groups.len() > 1;
         let mut entries = Vec::new();
         for (group_idx, group) in table.projection.groups.iter().enumerate() {
             let group_key = group.key();
-            let collapsed = show_groups
-                && active_view
-                    .collapsed_groups
-                    .iter()
-                    .any(|k| k == group_key);
+            let collapsed = show_groups && collapsed_groups.iter().any(|k| k == group_key);
             if show_groups {
                 if group_idx > 0 {
                     entries.push(TableEntry::GroupSpacer);
@@ -293,8 +293,7 @@ impl DatabasePane {
             };
             let label = column_label(&col.key, schema);
             let sort_dir = self
-                .document
-                .active_view()
+                .current_view()
                 .sorts
                 .iter()
                 .find(|s| s.column == col.key)
@@ -426,10 +425,7 @@ impl DatabasePane {
                                 table.projection.groups.iter()
                                     .filter(|group| {
                                         !show_groups
-                                            || !active_view
-                                                .collapsed_groups
-                                                .iter()
-                                                .any(|k| k == group.key())
+                                            || !collapsed_groups.iter().any(|k| k == group.key())
                                     })
                                     .flat_map(|group| &group.row_indices)
                                     .fold((0, 0), |(total, selected), &idx| {
@@ -1068,7 +1064,7 @@ impl DatabasePane {
                     } => {
                         let toggle_key = key.to_owned();
                         let display_label = if is_unset {
-                            match active_view.group_by.as_ref() {
+                            match active_view.group_by() {
                                 Some(ColumnKey::BuiltIn(BuiltInColumn::Folder)) => {
                                     i18n_db::QF_ROOT_FOLDER.get()
                                 }
@@ -1091,8 +1087,11 @@ impl DatabasePane {
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(row_hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let collapsed_vec =
-                                        &mut this.document.active_view_mut().collapsed_groups;
+                                    let Some(table_cfg) = this.current_view_mut().table_config_mut()
+                                    else {
+                                        return;
+                                    };
+                                    let collapsed_vec = &mut table_cfg.collapsed_groups;
                                     let opening = if let Some(pos) =
                                         collapsed_vec.iter().position(|k| k == &toggle_key)
                                     {

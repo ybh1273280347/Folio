@@ -18,7 +18,7 @@ use gpui_kit::{
 use super::DatabasePane;
 use folio_properties::{CellValue, FrontMatterValue, PropertySchema, PropertyType};
 use crate::{
-    database::model::{ColumnKey, RowHeight},
+    database::model::{ColumnKey, RowHeight, ViewLayout},
     i18n::database as i18n_db,
     theme::palette as active_palette,
     ui::{RADIUS, SPACING},
@@ -155,10 +155,12 @@ pub(crate) enum PaneMode {
     },
 }
 
-/// Active per-view UI state owned by [`DatabasePane`]. Adding future views (e.g. Board)
-/// extends this enum cleanly without polluting shared pane state.
+/// Active per-view UI state owned by [`DatabasePane`]. Adding future views extends
+/// this enum cleanly without polluting shared pane state.
 pub(crate) enum ViewState {
     Table(crate::database::table_view::TableViewState),
+    Board(crate::database::board_view::BoardViewState),
+    Unknown { kind: String },
 }
 
 impl ViewState {
@@ -166,45 +168,110 @@ impl ViewState {
         Self::Table(crate::database::table_view::TableViewState::new())
     }
 
+    pub(crate) fn new_board() -> Self {
+        Self::Board(crate::database::board_view::BoardViewState::new())
+    }
+
+    pub(crate) fn for_layout(layout: &ViewLayout) -> Self {
+        match layout {
+            ViewLayout::Table(_) => Self::new_table(),
+            ViewLayout::Board(_) => Self::new_board(),
+            ViewLayout::Unknown { kind, .. } => Self::Unknown { kind: kind.clone() },
+        }
+    }
+
+    pub(crate) fn matches_layout(&self, layout: &ViewLayout) -> bool {
+        matches!(
+            (self, layout),
+            (Self::Table(_), ViewLayout::Table(_))
+                | (Self::Board(_), ViewLayout::Board(_))
+                | (Self::Unknown { .. }, ViewLayout::Unknown { .. })
+        )
+    }
+
     pub(crate) fn as_table(&self) -> &crate::database::table_view::TableViewState {
         match self {
             Self::Table(table) => table,
+            _ => panic!("expected Table view state"),
         }
     }
 
     pub(crate) fn as_table_mut(&mut self) -> &mut crate::database::table_view::TableViewState {
         match self {
             Self::Table(table) => table,
+            _ => panic!("expected Table view state"),
+        }
+    }
+
+    pub(crate) fn as_table_opt(&self) -> Option<&crate::database::table_view::TableViewState> {
+        match self {
+            Self::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_table_opt_mut(
+        &mut self,
+    ) -> Option<&mut crate::database::table_view::TableViewState> {
+        match self {
+            Self::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_board(&self) -> Option<&crate::database::board_view::BoardViewState> {
+        match self {
+            Self::Board(board) => Some(board),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_board_mut(
+        &mut self,
+    ) -> Option<&mut crate::database::board_view::BoardViewState> {
+        match self {
+            Self::Board(board) => Some(board),
+            _ => None,
         }
     }
 
     pub(crate) fn has_escape_target(&self) -> bool {
         match self {
             Self::Table(table) => table.has_escape_target(),
+            Self::Board(board) => board.has_escape_target(),
+            Self::Unknown { .. } => false,
         }
     }
 
     pub(crate) fn clear_transient_interactions(&mut self) {
         match self {
             Self::Table(table) => table.clear_transient_interactions(),
+            Self::Board(board) => board.clear_transient_interactions(),
+            Self::Unknown { .. } => {}
         }
     }
 
     pub(crate) fn clear_selection_and_edits(&mut self) {
         match self {
             Self::Table(table) => table.clear_selection_and_edits(),
+            Self::Board(board) => board.clear_selection_and_edits(),
+            Self::Unknown { .. } => {}
         }
     }
 
     pub(crate) fn prune_stale_targets(&mut self, live_paths: &HashSet<&str>) {
         match self {
             Self::Table(table) => table.prune_stale_targets(live_paths),
+            Self::Board(board) => board.prune_stale_targets(live_paths),
+            Self::Unknown { .. } => {}
         }
     }
 
     pub(crate) fn viewport_size(&self) -> Size<Pixels> {
         match self {
             Self::Table(table) => table.viewport_size.get(),
+            Self::Board(board) => board.viewport_size.get(),
+            Self::Unknown { .. } => Size::default(),
         }
     }
 }
@@ -215,6 +282,20 @@ pub(crate) enum ActiveOverlay {
     None,
     SourceConfig,
     AddFiles,
+    AddView,
+    ViewMenu {
+        view_id: String,
+        renaming: bool,
+    },
+    BoardLaneMenu {
+        lane_key: String,
+        option_value: Option<String>,
+        renaming: bool,
+    },
+    BoardAddLane,
+    RenameFile {
+        path: String,
+    },
     Filter,
     Sort,
     Group,

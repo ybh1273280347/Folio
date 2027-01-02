@@ -21,7 +21,7 @@ use crate::{
             FilterGroup, FilterLogic, SortRule,
             file_kind_key, format_timestamp_iso_date,
         },
-        query::execute_query,
+        query::{project_board, project_table, query_rows},
     },
     files,
 };
@@ -294,29 +294,72 @@ impl Workspace {
             view.sorts = sorts;
         }
 
-        let result = execute_query(&rows, &doc, &view, search, &std::collections::BTreeMap::new());
-        let serialized_rows: Vec<_> = result.groups.iter()
-            .flat_map(|group| group.row_indices.iter().map(move |&idx| (idx, group.key())))
-            .take(limit)
-            .map(|(idx, group)| serialize_document_row(&rows[idx], &doc, Some(group)))
-            .collect();
+        let matched = query_rows(&rows, &doc, &view, search, &std::collections::BTreeMap::new());
+        let (groups_json, serialized_rows) = if view.is_board() {
+            let board = project_board(&rows, &doc, &view, &matched);
+            let rows_out: Vec<_> = board
+                .lanes
+                .iter()
+                .flat_map(|lane| lane.row_indices.iter().map(move |&idx| (idx, lane.key())))
+                .take(limit)
+                .map(|(idx, lane_key)| serialize_document_row(&rows[idx], &doc, Some(lane_key)))
+                .collect();
+            let groups_out: Vec<_> = board
+                .lanes
+                .iter()
+                .map(|lane| {
+                    json!({
+                        "key": lane.key(),
+                        "label": lane.label,
+                        "count": lane.row_indices.len(),
+                        "collapsed": lane.collapsed,
+                    })
+                })
+                .collect();
+            (groups_out, rows_out)
+        } else if view.is_table() {
+            let result = project_table(&rows, &doc, &view, &matched);
+            let rows_out: Vec<_> = result
+                .groups
+                .iter()
+                .flat_map(|group| group.row_indices.iter().map(move |&idx| (idx, group.key())))
+                .take(limit)
+                .map(|(idx, group)| serialize_document_row(&rows[idx], &doc, Some(group)))
+                .collect();
+            let groups_out: Vec<_> = result
+                .groups
+                .iter()
+                .map(|g| {
+                    json!({
+                        "key": g.key(),
+                        "label": g.label,
+                        "count": g.row_indices.len(),
+                    })
+                })
+                .collect();
+            (groups_out, rows_out)
+        } else {
+            let rows_out: Vec<_> = matched
+                .row_indices
+                .iter()
+                .take(limit)
+                .map(|&idx| serialize_document_row(&rows[idx], &doc, None))
+                .collect();
+            (Vec::new(), rows_out)
+        };
 
         Ok(json!({
             "status": "ok",
-            "total_rows": result.total_rows,
-            "filtered_rows": result.filtered_rows,
+            "total_rows": matched.total_rows,
+            "filtered_rows": matched.filtered_rows(),
             "returned_rows": serialized_rows.len(),
             "view": {
                 "id": view.id,
                 "name": view.name,
-                "kind": "table",
+                "kind": view.kind_str(),
             },
             "properties": doc.properties,
-            "groups": result.groups.iter().map(|g| json!({
-                "key": g.key(),
-                "label": g.label,
-                "count": g.row_indices.len(),
-            })).collect::<Vec<_>>(),
+            "groups": groups_json,
             "rows": serialized_rows,
         }))
     }
@@ -458,6 +501,17 @@ impl Workspace {
             doc.properties = properties;
         }
         if !views.is_empty() {
+            for view in &views {
+                if view.is_unknown() {
+                    return Err(Failure::new(
+                        "invalid_view_kind",
+                        format!(
+                            "不支持的视图类型：{}（当前仅支持 table / board）。",
+                            view.kind_str()
+                        ),
+                    ));
+                }
+            }
             doc.views = views;
             doc.active_view_id = doc.views.first().map(|v| v.id.clone());
         }
@@ -790,6 +844,39 @@ mod tests {
                 assert_eq!(remove_files, vec!["old.md".to_owned()]);
             }
             _ => panic!("expected UpdateBaseFiles"),
+        }
+
+        let create_board_req: DatabaseToolRequest = serde_json::from_value(json!({
+            "operation": "create_base",
+            "params": {
+                "path": "kanban.base",
+                "properties": [{
+                    "key": "status",
+                    "ty": "select",
+                    "options": [{"value": "未开始", "color": 0}, {"value": "进行中", "color": 1}]
+                }],
+                "views": [{
+                    "id": "board",
+                    "name": "看板",
+                    "kind": "board",
+                    "group_by": "status",
+                    "card_fields": ["$tags"],
+                    "show_unset_lane": true
+                }]
+            }
+        }))
+        .unwrap();
+        match create_board_req {
+            DatabaseToolRequest::CreateBase { views, .. } => {
+                assert_eq!(views.len(), 1);
+                assert!(views[0].is_board());
+                assert_eq!(views[0].kind_str(), "board");
+                assert_eq!(
+                    views[0].board_config().unwrap().group_by,
+                    Some(ColumnKey::Property("status".into()))
+                );
+            }
+            _ => panic!("expected CreateBase"),
         }
     }
 }

@@ -75,6 +75,10 @@ test('databaseTools registers all 5 tools and forwards validated operations', as
       ty: 'select',
       options: [{ value: '待读', color: 0 }, { value: '已读', color: 2 }],
     }],
+    views: [
+      { id: 'table', name: '表格' },
+      { id: 'board', name: '看板', kind: 'board', group_by: 'status', card_fields: ['$tags'] },
+    ],
     overwrite: false,
   };
   assert.ok(Value.Check(createTool.parameters, createParams));

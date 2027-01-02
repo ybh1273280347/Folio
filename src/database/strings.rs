@@ -118,6 +118,56 @@ pub const OPT_DELETE: BiText = BiText::new("删除选项", "Delete option");
 pub const EMPTY_ROWS: BiText = BiText::new("暂无文档", "No documents");
 pub const PARSE_ERROR_PREFIX: BiText = BiText::new("无法解析 .base 文件：", "Failed to parse .base file: ");
 
+// Multi-view tabs & Board view
+pub const VIEW_KIND_TABLE: BiText = BiText::new("表格", "Table");
+pub const VIEW_KIND_BOARD: BiText = BiText::new("看板", "Board");
+pub const VIEW_ADD_TOOLTIP: BiText = BiText::new("新建视图", "New View");
+pub const VIEW_ADD_TABLE_DESC: BiText = BiText::new("结构化表格与列统计", "Structured table with column stats");
+pub const VIEW_ADD_BOARD_DESC: BiText = BiText::new("按单选属性分列拖拽管理", "Group and drag cards by select field");
+pub const VIEW_MENU_RENAME: BiText = BiText::new("重命名视图", "Rename View");
+pub const VIEW_MENU_DUPLICATE: BiText = BiText::new("复制视图", "Duplicate View");
+pub const VIEW_MENU_SET_DEFAULT: BiText = BiText::new("设为默认视图", "Set as Default View");
+pub const VIEW_MENU_IS_DEFAULT: BiText = BiText::new("已是默认视图", "Default View");
+pub const VIEW_MENU_DELETE: BiText = BiText::new("删除视图", "Delete View");
+pub const VIEW_NAME_PLACEHOLDER: BiText = BiText::new("输入视图名称…", "View name…");
+pub const VIEW_UNKNOWN_TITLE: BiText = BiText::new("暂不支持此视图类型", "Unsupported view type");
+pub const VIEW_UNKNOWN_HINT: BiText = BiText::new("已保留原始配置，保存文档不会丢失此视图。", "Original config is preserved when saving.");
+
+pub const BOARD_DEFAULT_TODO: BiText = BiText::new("未开始", "Not Started");
+pub const BOARD_DEFAULT_IN_PROGRESS: BiText = BiText::new("进行中", "In Progress");
+pub const BOARD_DEFAULT_DONE: BiText = BiText::new("已完成", "Done");
+pub const BOARD_SETUP_TITLE: BiText = BiText::new("为看板选择分组字段", "Choose a grouping field for Board");
+pub const BOARD_SETUP_DESC: BiText = BiText::new("看板按单选（Select）属性分列，拖拽卡片可快速切换状态。", "Board organizes cards by a Select property so you can drag cards across lanes.");
+pub const BOARD_SETUP_CREATE_DEFAULT: BiText = BiText::new("创建默认「状态」列（未开始 / 进行中 / 已完成）", "Create default Status lanes (Not Started / In Progress / Done)");
+pub const BOARD_SETUP_PICK_EXISTING: BiText = BiText::new("或选择已有单选属性：", "Or pick an existing Select property:");
+pub const BOARD_NO_SELECT_PROPS: BiText = BiText::new("当前没有单选属性", "No Select properties yet");
+pub const BOARD_CREATE_SELECT_PROP: BiText = BiText::new("新建单选属性…", "New Select property…");
+pub const BOARD_SHOW_UNSET_LANE: BiText = BiText::new("显示「未设置」列", "Show Unset lane");
+pub const BOARD_HIDDEN_LANES_TITLE: BiText = BiText::new("已隐藏的列", "Hidden lanes");
+pub const BOARD_RESTORE_ALL_LANES: BiText = BiText::new("全部显示", "Show all");
+pub const BOARD_LANE_NEW_CARD: BiText = BiText::new("新建", "New");
+pub const BOARD_LANE_NEW_CARD_PLACEHOLDER: BiText = BiText::new("输入标题，回车创建…", "Title, Enter to create…");
+pub const BOARD_LANE_NEW_CONFLICT_TOOLTIP: BiText = BiText::new("当前筛选要求该分组字段非空，无法在此列新建", "Active filter requires this field to be set");
+pub const BOARD_LANE_COLLAPSE: BiText = BiText::new("折叠此列", "Collapse lane");
+pub const BOARD_LANE_EXPAND: BiText = BiText::new("展开此列", "Expand lane");
+pub const BOARD_LANE_HIDE: BiText = BiText::new("隐藏此列", "Hide lane");
+pub const BOARD_LANE_ACTIONS: BiText = BiText::new("列操作", "Lane actions");
+pub const BOARD_LANE_ADD_CARD_TOOLTIP: BiText = BiText::new("在此列新建文档", "New document in this lane");
+pub const BOARD_ADD_LANE_BTN: BiText = BiText::new("添加分组", "Add group");
+pub const BOARD_ADD_LANE_PLACEHOLDER: BiText = BiText::new("输入新选项名，回车添加…", "Option name, Enter to add…");
+pub const BOARD_CARD_FIELDS_TITLE: BiText = BiText::new("卡片显示字段", "Card fields");
+pub const BOARD_CARD_SPLIT_TOOLTIP: BiText = BiText::new("在阅读分栏打开", "Open in Split Preview");
+pub const BOARD_GROUP_SELECT_ONLY: BiText = BiText::new("看板分组（单选属性）", "Board Group (Select)");
+pub const BOARD_RENAME_OPTION: BiText = BiText::new("重命名选项", "Rename option");
+pub const BOARD_OPTION_COLOR: BiText = BiText::new("颜色", "Color");
+
+pub fn board_hidden_lanes_badge(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已隐藏 {count} 列"),
+        Locale::En => format!("{count} hidden"),
+    }
+}
+
 pub const QF_TITLE: BiText = BiText::new("快捷筛选", "Quick Filter");
 pub const QF_CLEAR: BiText = BiText::new("清除", "Clear");
 pub const QF_CLEAR_ALL_TOOLTIP: BiText = BiText::new("清空全部快捷筛选", "Clear all quick filters");

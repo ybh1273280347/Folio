@@ -34,7 +34,7 @@ impl DatabasePane {
         let hover_bg = gpui_kit::rgb(palette.hover);
         let subtle_border = palette.subtle_border();
 
-                let sorts = self.document.active_view().sorts.clone();
+                let sorts = self.current_view().sorts.clone();
                 let all_cols = self.all_available_columns();
 
                 let mut body = div().flex().flex_col().gap(SPACING.inline);
@@ -85,9 +85,7 @@ impl DatabasePane {
                                 d.text_color(muted).hover(move |s| s.text_color(text_color))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(s) =
-                                    this.document.active_view_mut().sorts.get_mut(idx)
-                                {
+                                if let Some(s) = this.current_view_mut().sorts.get_mut(idx) {
                                     s.descending = next_desc;
                                 }
                                 this.recompute_query();
@@ -153,8 +151,7 @@ impl DatabasePane {
                                             move |this, picked_ix, _, cx| {
                                                 if let Some(new_col) = cols_pick.get(picked_ix).cloned()
                                                     && let Some(s) = this
-                                                        .document
-                                                        .active_view_mut()
+                                                        .current_view_mut()
                                                         .sorts
                                                         .get_mut(idx)
                                                 {
@@ -220,7 +217,7 @@ impl DatabasePane {
                                     .icon(crate::ui::icon(IconName::Close).size(px(13.)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dropdown = None;
-                                        this.document.active_view_mut().sorts.remove(idx);
+                                        this.current_view_mut().sorts.remove(idx);
                                         this.recompute_query();
                                         this.emit_document_change(cx);
                                         cx.notify();
@@ -285,7 +282,7 @@ impl DatabasePane {
                                             items,
                                             move |this, picked_ix, _, cx| {
                                                 if let Some(col) = cols_pick.get(picked_ix).cloned() {
-                                                    this.document.active_view_mut().sorts.push(
+                                                    this.current_view_mut().sorts.push(
                                                         SortRule {
                                                             column: col,
                                                             descending: false,
@@ -307,7 +304,7 @@ impl DatabasePane {
                                     .folio_tooltip("db-popover", i18n_db::BTN_CLEAR_SORTS.get())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dropdown = None;
-                                        this.document.active_view_mut().sorts.clear();
+                                        this.current_view_mut().sorts.clear();
                                         this.recompute_query();
                                         this.emit_document_change(cx);
                                         cx.notify();
@@ -329,6 +326,9 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.current_view().is_board() {
+            return self.render_board_group_overlay(window, cx);
+        }
         let group_scroll = window
             .use_keyed_state(("db-group-scroll", cx.entity_id()), cx, |_, _| {
                 ScrollHandle::new()
@@ -343,7 +343,7 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
         let divider = palette.divider();
 
-                let current_group = self.document.active_view().group_by.clone();
+                let current_group = self.current_view().group_by().cloned();
                 let all_cols = self.all_available_columns();
 
                 let mut inner_list = div()
@@ -369,8 +369,10 @@ impl DatabasePane {
                             .text_color(text_color)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.document.active_view_mut().group_by = None;
-                                this.document.active_view_mut().collapsed_groups.clear();
+                                if let Some(table) = this.current_view_mut().table_config_mut() {
+                                    table.group_by = None;
+                                    table.collapsed_groups.clear();
+                                }
                                 this.recompute_query();
                                 this.emit_document_change(cx);
                                 this.close_overlay(None, cx);
@@ -409,8 +411,10 @@ impl DatabasePane {
                             .text_color(text_color)
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.document.active_view_mut().group_by = Some(ck.clone());
-                                this.document.active_view_mut().collapsed_groups.clear();
+                                if let Some(table) = this.current_view_mut().table_config_mut() {
+                                    table.group_by = Some(ck.clone());
+                                    table.collapsed_groups.clear();
+                                }
                                 this.recompute_query();
                                 this.emit_document_change(cx);
                                 this.close_overlay(None, cx);
@@ -468,7 +472,10 @@ impl DatabasePane {
                                         .iter()
                                         .map(|g| g.key().to_owned())
                                         .collect();
-                                    this.document.active_view_mut().collapsed_groups = keys;
+                                    if let Some(table) = this.current_view_mut().table_config_mut()
+                                    {
+                                        table.collapsed_groups = keys;
+                                    }
                                     this.emit_document_change(cx);
                                     cx.notify();
                                 })),
@@ -482,7 +489,10 @@ impl DatabasePane {
                                 )
                                 .folio_tooltip("db-popover", i18n_db::BTN_EXPAND_ALL.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.document.active_view_mut().collapsed_groups.clear();
+                                    if let Some(table) = this.current_view_mut().table_config_mut()
+                                    {
+                                        table.collapsed_groups.clear();
+                                    }
                                     this.emit_document_change(cx);
                                     cx.notify();
                                 })),
@@ -491,5 +501,285 @@ impl DatabasePane {
                 }
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
+    }
+
+    fn render_board_group_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let group_scroll = window
+            .use_keyed_state(("db-board-group-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let palette = active_palette();
+        let db_type = DbType::from_cx(cx);
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let accent = gpui_kit::rgb(palette.accent);
+        let divider = palette.divider();
+
+        let current_group = self.current_view().group_by().cloned();
+        let select_props: Vec<ColumnKey> = self
+            .document
+            .properties
+            .iter()
+            .filter(|s| s.ty == folio_properties::PropertyType::Select)
+            .map(|s| ColumnKey::Property(s.key.clone()))
+            .collect();
+        let hidden_lanes = self
+            .board_opt()
+            .map(|b| b.projection.hidden_lanes.clone())
+            .unwrap_or_default();
+
+        let mut inner_list = div()
+            .id("db-board-group-list")
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .track_scroll(&group_scroll)
+            .pr(px(10.))
+            .flex()
+            .flex_col()
+            .gap(SPACING.none);
+
+        if select_props.is_empty() {
+            inner_list = inner_list.child(
+                div()
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.stack_tight)
+                    .text_size(px(db_type.meta))
+                    .text_color(muted)
+                    .child(i18n_db::BOARD_NO_SELECT_PROPS.get()),
+            );
+        } else {
+            for (ix, col) in select_props.iter().enumerate() {
+                let schema = match col {
+                    ColumnKey::Property(k) => self.document.property_schema(k),
+                    _ => None,
+                };
+                let label = column_label(col, schema);
+                let active = current_group.as_ref() == Some(col);
+                let ck = col.clone();
+                inner_list = inner_list.child(
+                    div()
+                        .id(SharedString::from(format!("db-bgroup-col-{ix}")))
+                        .h(px(28.))
+                        .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .text_size(px(db_type.header))
+                        .text_color(if active { accent } else { text_color })
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_board_group_by(ck.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .child(
+                                    crate::ui::icon(IconName::CircleDot)
+                                        .size(px(13.))
+                                        .text_color(if active { accent } else { muted }),
+                                )
+                                .child(label),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                crate::ui::icon(IconName::Check)
+                                    .size(px(13.))
+                                    .text_color(accent),
+                            )
+                        }),
+                );
+            }
+        }
+
+        let mut card = popover_card("db-board-group-popover")
+            .w(px(248.))
+            .p(SPACING.inset_compact)
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline_tight)
+            .child(
+                div()
+                    .px(SPACING.inset_compact)
+                    .pt(SPACING.inline_tight)
+                    .text_size(px(db_type.meta))
+                    .font_medium()
+                    .text_color(muted)
+                    .child(i18n_db::BOARD_GROUP_SELECT_ONLY.get()),
+            )
+            .child(crate::ui::scroll_with_bar(inner_list, &group_scroll, true));
+
+        if !hidden_lanes.is_empty() {
+            let mut hidden_section = div()
+                .flex()
+                .flex_col()
+                .gap(SPACING.none)
+                .child(
+                    div()
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(db_type.meta))
+                                .text_color(muted)
+                                .child(i18n_db::BOARD_HIDDEN_LANES_TITLE.get()),
+                        )
+                        .child(
+                            div()
+                                .id("db-bgroup-restore-all")
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .text_color(accent)
+                                .hover(|s| s.opacity(0.8))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restore_all_board_lanes(cx);
+                                }))
+                                .child(i18n_db::BOARD_RESTORE_ALL_LANES.get()),
+                        ),
+                );
+            for (ix, lane) in hidden_lanes.iter().enumerate() {
+                let restore_key = lane.key().to_owned();
+                let lane_label = if lane.is_unset() {
+                    i18n_db::GROUP_UNSET.get().to_owned()
+                } else {
+                    lane.label.clone()
+                };
+                hidden_section = hidden_section.child(
+                    div()
+                        .id(SharedString::from(format!("db-bgroup-unhide-{ix}")))
+                        .h(px(26.))
+                        .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .text_size(px(db_type.header))
+                        .text_color(text_color)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.restore_board_lane(&restore_key, cx);
+                        }))
+                        .child(lane_label)
+                        .child(
+                            crate::ui::icon(IconName::Eye)
+                                .size(px(12.5))
+                                .text_color(muted),
+                        ),
+                );
+            }
+            card = card.child(div().h(px(1.)).bg(divider)).child(hidden_section);
+        }
+
+        card = card.child(div().h(px(1.)).bg(divider)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .id("db-bgroup-new-select")
+                        .h(px(26.))
+                        .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline_tight)
+                        .cursor_pointer()
+                        .text_size(px(db_type.meta))
+                        .font_medium()
+                        .text_color(accent)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.prop_name_input.update(cx, |input, cx| {
+                                input.set_value(String::new(), window, cx);
+                                input.focus(window, cx);
+                            });
+                            this.open_anchored_overlay(
+                                "db-btn-group",
+                                true,
+                                false,
+                                crate::database::pane::ActiveOverlay::AddProperty {
+                                    selected_type: folio_properties::PropertyType::Select,
+                                    insert_at: None,
+                                },
+                                cx,
+                            );
+                        }))
+                        .child(
+                            crate::ui::icon(IconName::Plus)
+                                .size(px(12.))
+                                .text_color(accent),
+                        )
+                        .child(i18n_db::BOARD_CREATE_SELECT_PROP.get()),
+                )
+                .when(current_group.is_some(), |row| {
+                    row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .child(
+                                crate::ui::control_sized(
+                                    "db-bgroup-collapse-all",
+                                    IconName::ChevronUp,
+                                    24.,
+                                    13.,
+                                )
+                                .folio_tooltip("db-popover", i18n_db::BTN_COLLAPSE_ALL.get())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let keys: Vec<String> = this
+                                        .board_opt()
+                                        .map(|b| {
+                                            b.projection
+                                                .lanes
+                                                .iter()
+                                                .map(|l| l.key().to_owned())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    if let Some(cfg) = this.current_view_mut().board_config_mut() {
+                                        cfg.collapsed_lanes = keys;
+                                    }
+                                    this.recompute_query();
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                crate::ui::control_sized(
+                                    "db-bgroup-expand-all",
+                                    IconName::ChevronDown,
+                                    24.,
+                                    13.,
+                                )
+                                .folio_tooltip("db-popover", i18n_db::BTN_EXPAND_ALL.get())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(cfg) = this.current_view_mut().board_config_mut() {
+                                        cfg.collapsed_lanes.clear();
+                                    }
+                                    this.recompute_query();
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                }),
+        );
+
+        Some(self.attach_dismiss_outside(card, cx).into_any_element())
     }
 }

@@ -31,6 +31,9 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.current_view().is_board() {
+            return self.render_board_fields_overlay(window, cx);
+        }
         let cols_scroll = window
             .use_keyed_state(("db-cols-scroll", cx.entity_id()), cx, |_, _| {
                 ScrollHandle::new()
@@ -45,7 +48,11 @@ impl DatabasePane {
         let accent = gpui_kit::rgb(palette.accent);
         let divider = palette.divider();
 
-                let cols = self.document.active_view().columns.clone();
+                let cols = self
+                    .current_view()
+                    .table_config()
+                    .map(|t| t.columns.clone())
+                    .unwrap_or_default();
                 let mut inner_list = div()
                     .id("db-cols-list")
                     .max_h(px(300.))
@@ -81,12 +88,9 @@ impl DatabasePane {
                         .when(!is_primary, |d| {
                             d.cursor_pointer().hover(move |s| s.bg(hover_bg)).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(c) = this
-                                        .document
-                                        .active_view_mut()
-                                        .columns
-                                        .iter_mut()
-                                        .find(|c| c.key == key_toggle)
+                                    if let Some(table) = this.current_view_mut().table_config_mut()
+                                        && let Some(c) =
+                                            table.columns.iter_mut().find(|c| c.key == key_toggle)
                                     {
                                         c.hidden = !hidden;
                                     }
@@ -146,10 +150,11 @@ impl DatabasePane {
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.document
-                                                        .active_view_mut()
-                                                        .columns
-                                                        .swap(idx, idx - 1);
+                                                    if let Some(table) =
+                                                        this.current_view_mut().table_config_mut()
+                                                    {
+                                                        table.columns.swap(idx, idx - 1);
+                                                    }
                                                     this.emit_document_change(cx);
                                                     cx.notify();
                                                 })),
@@ -177,10 +182,11 @@ impl DatabasePane {
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.document
-                                                        .active_view_mut()
-                                                        .columns
-                                                        .swap(idx, idx + 1);
+                                                    if let Some(table) =
+                                                        this.current_view_mut().table_config_mut()
+                                                    {
+                                                        table.columns.swap(idx, idx + 1);
+                                                    }
                                                     this.emit_document_change(cx);
                                                     cx.notify();
                                                 })),
@@ -268,8 +274,12 @@ impl DatabasePane {
                                         )
                                         .folio_tooltip("db-popover", i18n_db::BTN_SHOW_ALL.get())
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            for c in &mut this.document.active_view_mut().columns {
-                                                c.hidden = false;
+                                            if let Some(table) =
+                                                this.current_view_mut().table_config_mut()
+                                            {
+                                                for c in &mut table.columns {
+                                                    c.hidden = false;
+                                                }
                                             }
                                             this.recompute_query();
                                             this.emit_document_change(cx);
@@ -285,9 +295,13 @@ impl DatabasePane {
                                         )
                                         .folio_tooltip("db-popover", i18n_db::BTN_HIDE_ALL.get())
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            for c in &mut this.document.active_view_mut().columns {
-                                                if !c.key.is_primary() {
-                                                    c.hidden = true;
+                                            if let Some(table) =
+                                                this.current_view_mut().table_config_mut()
+                                            {
+                                                for c in &mut table.columns {
+                                                    if !c.key.is_primary() {
+                                                        c.hidden = true;
+                                                    }
                                                 }
                                             }
                                             this.recompute_query();
@@ -299,6 +313,295 @@ impl DatabasePane {
                     );
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
+    }
+
+    fn render_board_fields_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cols_scroll = window
+            .use_keyed_state(("db-board-fields-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let palette = active_palette();
+        let db_type = DbType::from_cx(cx);
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let accent = gpui_kit::rgb(palette.accent);
+        let divider = palette.divider();
+
+        let board_cfg = self.current_view().board_config()?.clone();
+        let all_cols = self.all_available_columns();
+        let mut ordered: Vec<(ColumnKey, bool, Option<usize>)> = Vec::new();
+        for (shown_idx, key) in board_cfg.card_fields.iter().enumerate() {
+            if !key.is_primary() {
+                ordered.push((key.clone(), true, Some(shown_idx)));
+            }
+        }
+        for key in all_cols {
+            if key.is_primary() || board_cfg.card_fields.contains(&key) {
+                continue;
+            }
+            ordered.push((key, false, None));
+        }
+
+        let shown_len = board_cfg.card_fields.len();
+        let mut inner_list = div()
+            .id("db-board-fields-list")
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .track_scroll(&cols_scroll)
+            .pr(px(10.))
+            .flex()
+            .flex_col()
+            .gap(SPACING.none);
+
+        for (idx, (col_key, visible, shown_pos)) in ordered.into_iter().enumerate() {
+            let ty = self.document.column_type(&col_key);
+            let schema = match &col_key {
+                ColumnKey::Property(k) => self.document.property_schema(k),
+                _ => None,
+            };
+            let label = column_label(&col_key, schema);
+            let key_toggle = col_key.clone();
+            let row_grp = SharedString::from(format!("db-bf-grp-{idx}"));
+
+            inner_list = inner_list.child(
+                div()
+                    .id(SharedString::from(format!("db-bf-item-{idx}")))
+                    .group(row_grp.clone())
+                    .h(px(30.))
+                    .px(SPACING.inset_compact)
+                    .rounded(RADIUS.chip)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_board_card_field(&key_toggle, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .text_size(px(db_type.header))
+                            .text_color(if visible { text_color } else { muted })
+                            .child(
+                                crate::ui::icon(column_icon(&col_key, ty))
+                                    .size(px(13.))
+                                    .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .when_some(shown_pos.filter(|&p| p > 0), |d, p| {
+                                d.child(
+                                    div()
+                                        .opacity(0.)
+                                        .group_hover(row_grp.clone(), |s| s.opacity(1.))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            Button::new(SharedString::from(format!("db-bf-up-{p}")))
+                                                .ghost()
+                                                .compact()
+                                                .with_size(px(12.))
+                                                .icon(
+                                                    crate::ui::icon(IconName::ArrowUp)
+                                                        .size(px(12.)),
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.move_board_card_field(p, -1, cx);
+                                                })),
+                                        ),
+                                )
+                            })
+                            .when_some(
+                                shown_pos.filter(|&p| p + 1 < shown_len),
+                                |d, p| {
+                                    d.child(
+                                        div()
+                                            .opacity(0.)
+                                            .group_hover(row_grp, |s| s.opacity(1.))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "db-bf-dn-{p}"
+                                                )))
+                                                .ghost()
+                                                .compact()
+                                                .with_size(px(12.))
+                                                .icon(
+                                                    crate::ui::icon(IconName::ArrowDown)
+                                                        .size(px(12.)),
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.move_board_card_field(p, 1, cx);
+                                                })),
+                                            ),
+                                    )
+                                },
+                            )
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(px(16.))
+                                    .p(px(2.))
+                                    .rounded_full()
+                                    .bg(if visible { accent } else { divider })
+                                    .flex()
+                                    .items_center()
+                                    .when(visible, |s| s.justify_end())
+                                    .when(!visible, |s| s.justify_start())
+                                    .child(
+                                        div()
+                                            .size(px(12.))
+                                            .rounded_full()
+                                            .bg(gpui_kit::rgb(palette.on_accent)),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
+        let show_unset = board_cfg.show_unset_lane;
+        let card = popover_card("db-board-fields-popover")
+            .w(px(284.))
+            .p(SPACING.inset_compact)
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline_tight)
+            .child(
+                div()
+                    .px(SPACING.inset_compact)
+                    .pt(SPACING.inline_tight)
+                    .text_size(px(db_type.meta))
+                    .font_medium()
+                    .text_color(muted)
+                    .child(i18n_db::BOARD_CARD_FIELDS_TITLE.get()),
+            )
+            .child(crate::ui::scroll_with_bar(inner_list, &cols_scroll, true))
+            .child(div().h(px(1.)).bg(divider))
+            .child(
+                div()
+                    .id("db-board-toggle-unset")
+                    .h(px(28.))
+                    .px(SPACING.inset_compact)
+                    .rounded(RADIUS.chip)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .text_size(px(db_type.header))
+                    .text_color(text_color)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(cfg) = this.current_view_mut().board_config_mut() {
+                            cfg.show_unset_lane = !show_unset;
+                            if cfg.show_unset_lane {
+                                cfg.hidden_lanes.retain(|k| k != crate::database::query::UNSET_GROUP_KEY);
+                            }
+                        }
+                        this.recompute_query();
+                        this.emit_document_change(cx);
+                        cx.notify();
+                    }))
+                    .child(i18n_db::BOARD_SHOW_UNSET_LANE.get())
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .h(px(16.))
+                            .p(px(2.))
+                            .rounded_full()
+                            .bg(if show_unset { accent } else { divider })
+                            .flex()
+                            .items_center()
+                            .when(show_unset, |s| s.justify_end())
+                            .when(!show_unset, |s| s.justify_start())
+                            .child(
+                                div()
+                                    .size(px(12.))
+                                    .rounded_full()
+                                    .bg(gpui_kit::rgb(palette.on_accent)),
+                            ),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(divider))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("db-bf-add-prop")
+                            .h(px(26.))
+                            .px(SPACING.inset_compact)
+                            .rounded(RADIUS.chip)
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .font_medium()
+                            .text_color(accent)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_property_overlay(
+                                    "db-btn-columns",
+                                    true,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                crate::ui::icon(IconName::Plus)
+                                    .size(px(12.5))
+                                    .text_color(accent),
+                            )
+                            .child(i18n_db::BTN_ADD_PROPERTY.get()),
+                    )
+                    .child(
+                        crate::ui::control_sized("db-bf-hide-all", IconName::EyeOff, 24., 13.)
+                            .folio_tooltip("db-popover", i18n_db::BTN_HIDE_ALL.get())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(cfg) = this.current_view_mut().board_config_mut() {
+                                    cfg.card_fields.clear();
+                                }
+                                this.emit_document_change(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        Some(self.attach_dismiss_outside(card, cx).into_any_element())
     }
 
     pub(super) fn render_add_property_overlay(

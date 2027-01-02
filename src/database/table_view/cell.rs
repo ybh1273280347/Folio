@@ -375,12 +375,14 @@ impl DatabasePane {
             ColumnKey::BuiltIn(BuiltInColumn::Folder | BuiltInColumn::Modified) => {
                 let relative_time = matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Modified))
                     && self
-                        .document
-                        .active_view()
-                        .columns
-                        .iter()
-                        .find(|c| &c.key == col)
-                        .is_some_and(|c| c.relative_time);
+                        .current_view()
+                        .table_config()
+                        .is_some_and(|t| {
+                            t.columns
+                                .iter()
+                                .find(|c| &c.key == col)
+                                .is_some_and(|c| c.relative_time)
+                        });
                 let display_text = if relative_time {
                     format_relative_timestamp_ms(row.modified_ms, Local::now().timestamp_millis())
                 } else {
@@ -598,13 +600,12 @@ impl DatabasePane {
                     .child(cell_val.as_plain_text())
                     .into_any_element(),
                 PropertyType::Date => {
-                    let relative_time = self
-                        .document
-                        .active_view()
-                        .columns
-                        .iter()
-                        .find(|c| &c.key == col)
-                        .is_some_and(|c| c.relative_time);
+                    let relative_time = self.current_view().table_config().is_some_and(|t| {
+                        t.columns
+                            .iter()
+                            .find(|c| &c.key == col)
+                            .is_some_and(|c| c.relative_time)
+                    });
                     let raw = cell_val.as_plain_text();
                     let display = if relative_time {
                         format_relative_date_str(&raw, Local::now().date_naive())
