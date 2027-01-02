@@ -1,6 +1,8 @@
 //! Anchored overlays for configuring `.base` data source (Auto scope vs Manual list)
 //! and picking workspace files to track in a manual database.
 
+use std::collections::BTreeMap;
+
 use folio_ui::DropdownSearchField;
 use gpui_kit::{
     assets::IconName,
@@ -11,12 +13,12 @@ use gpui_kit::{
 
 use crate::{
     database::{
-        model::{BaseSourceMode, row_kind_display},
+        model::BaseSourceMode,
         pane::{DatabasePane, DbType},
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, popover_card},
+    ui::{FolioTooltipExt, RADIUS, SPACING, popover_card},
 };
 
 impl DatabasePane {
@@ -47,12 +49,13 @@ impl DatabasePane {
                 .id(id)
                 .flex_1()
                 .min_w_0()
-                .p(SPACING.inset_compact)
+                .px(SPACING.inset)
+                .py(px(10.))
                 .rounded(RADIUS.control)
                 .border_1()
                 .border_color(if active { accent } else { subtle_border })
                 .bg(if active {
-                    palette.accent_alpha(0.10)
+                    palette.accent_alpha(0.09)
                 } else {
                     palette.paper_surface()
                 })
@@ -60,7 +63,7 @@ impl DatabasePane {
                 .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(3.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_source_mode(target_mode, cx);
@@ -75,7 +78,7 @@ impl DatabasePane {
                         .text_color(if active { accent } else { text_color })
                         .child(
                             crate::ui::icon(icon_name)
-                                .size(px(12.5))
+                                .size(px(13.))
                                 .text_color(if active { accent } else { muted }),
                         )
                         .child(title),
@@ -89,18 +92,11 @@ impl DatabasePane {
         };
 
         let mut card = popover_card("db-source-popover")
-            .w(px(308.))
+            .w(px(328.))
             .p(SPACING.inset)
             .flex()
             .flex_col()
-            .gap(SPACING.stack_tight)
-            .child(
-                div()
-                    .text_size(px(db_type.meta))
-                    .font_semibold()
-                    .text_color(muted)
-                    .child(i18n_db::SOURCE_POP_TITLE.get()),
-            )
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
@@ -134,7 +130,7 @@ impl DatabasePane {
                     .child(
                         div()
                             .id("db-source-prune-missing")
-                            .h(px(28.))
+                            .h(px(30.))
                             .px(SPACING.inset_compact)
                             .rounded(RADIUS.chip)
                             .bg(palette.danger_surface())
@@ -161,7 +157,6 @@ impl DatabasePane {
                     );
             }
         } else {
-            // Auto scope configuration: folder list + include_subfolders toggle + convert button.
             let mut folders: Vec<String> = self.project_folders.clone();
             if let Some(cur) = &current_folder
                 && !folders.iter().any(|f| f.eq_ignore_ascii_case(cur))
@@ -173,7 +168,7 @@ impl DatabasePane {
 
             let mut folder_list = div()
                 .id("db-source-folder-list")
-                .max_h(px(164.))
+                .max_h(px(184.))
                 .overflow_y_scroll()
                 .track_scroll(&self.source_folder_scroll)
                 .flex()
@@ -184,7 +179,7 @@ impl DatabasePane {
             folder_list = folder_list.child(
                 div()
                     .id("db-source-folder-root")
-                    .h(px(26.))
+                    .h(px(30.))
                     .px(SPACING.inset_compact)
                     .rounded(RADIUS.chip)
                     .flex()
@@ -206,13 +201,13 @@ impl DatabasePane {
                             .gap(SPACING.inline)
                             .child(
                                 crate::ui::icon(IconName::Folder)
-                                    .size(px(12.5))
+                                    .size(px(13.))
                                     .text_color(if root_selected { accent } else { muted }),
                             )
                             .child(i18n_db::SOURCE_ALL_PROJECT.get()),
                     )
                     .when(root_selected, |d| {
-                        d.child(crate::ui::icon(IconName::Check).size(px(12.5)).text_color(accent))
+                        d.child(crate::ui::icon(IconName::Check).size(px(13.)).text_color(accent))
                     }),
             );
 
@@ -224,7 +219,7 @@ impl DatabasePane {
                 folder_list = folder_list.child(
                     div()
                         .id(SharedString::from(format!("db-source-folder-{ix}")))
-                        .h(px(26.))
+                        .h(px(30.))
                         .px(SPACING.inset_compact)
                         .rounded(RADIUS.chip)
                         .flex()
@@ -249,7 +244,7 @@ impl DatabasePane {
                                 .gap(SPACING.inline)
                                 .child(
                                     crate::ui::icon(IconName::Folder)
-                                        .size(px(12.5))
+                                        .size(px(13.))
                                         .flex_shrink_0()
                                         .text_color(if selected { accent } else { muted }),
                                 )
@@ -266,7 +261,7 @@ impl DatabasePane {
                         .when(selected, |d| {
                             d.child(
                                 crate::ui::icon(IconName::Check)
-                                    .size(px(12.5))
+                                    .size(px(13.))
                                     .flex_shrink_0()
                                     .text_color(accent),
                             )
@@ -284,7 +279,7 @@ impl DatabasePane {
                 .child(
                     div()
                         .id("db-source-subfolders")
-                        .h(px(26.))
+                        .h(px(28.))
                         .px(SPACING.inset_compact)
                         .rounded(RADIUS.chip)
                         .flex()
@@ -329,7 +324,7 @@ impl DatabasePane {
                     .child(
                         div()
                             .id("db-source-convert-manual")
-                            .h(px(28.))
+                            .h(px(30.))
                             .px(SPACING.inset)
                             .rounded(RADIUS.control)
                             .bg(palette.accent_alpha(0.11))
@@ -363,7 +358,6 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
         let hover_bg = gpui_kit::rgb(palette.hover);
-        let subtle_border = palette.subtle_border();
 
         let query = self
             .file_picker_search_input
@@ -372,41 +366,54 @@ impl DatabasePane {
             .trim()
             .to_lowercase();
 
-        let mut candidates: Vec<(usize, bool)> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                if query.is_empty() {
-                    return true;
-                }
-                row.title.to_lowercase().contains(&query)
-                    || row.path.to_lowercase().contains(&query)
-                    || row.folder.to_lowercase().contains(&query)
-                    || row.tags.iter().any(|t| t.to_lowercase().contains(&query))
-            })
-            .map(|(idx, row)| (idx, self.document.source.contains_file(&row.path)))
-            .collect();
+        // Group matching files by folder so long folder paths appear once per group
+        // instead of repeating on every row and squeezing out filenames.
+        let mut grouped: BTreeMap<String, Vec<(usize, bool)>> = BTreeMap::new();
+        for (idx, row) in self.rows.iter().enumerate() {
+            if !query.is_empty()
+                && !row.title.to_lowercase().contains(&query)
+                && !row.path.to_lowercase().contains(&query)
+                && !row.folder.to_lowercase().contains(&query)
+                && !row.tags.iter().any(|t| t.to_lowercase().contains(&query))
+            {
+                continue;
+            }
+            let already = self.document.source.contains_file(&row.path);
+            grouped.entry(row.folder.clone()).or_default().push((idx, already));
+        }
 
-        // Untracked candidates first, then already-tracked items, sorted by path.
-        candidates.sort_by(|(idx_a, tracked_a), (idx_b, tracked_b)| {
-            tracked_a
-                .cmp(tracked_b)
-                .then_with(|| self.rows[*idx_a].path.to_lowercase().cmp(&self.rows[*idx_b].path.to_lowercase()))
-        });
+        for items in grouped.values_mut() {
+            items.sort_by(|(idx_a, tracked_a), (idx_b, tracked_b)| {
+                tracked_a
+                    .cmp(tracked_b)
+                    .then_with(|| {
+                        self.rows[*idx_a]
+                            .title
+                            .to_lowercase()
+                            .cmp(&self.rows[*idx_b].title.to_lowercase())
+                    })
+                    .then_with(|| {
+                        self.rows[*idx_a]
+                            .path
+                            .to_lowercase()
+                            .cmp(&self.rows[*idx_b].path.to_lowercase())
+                    })
+            });
+        }
 
         let selected_count = self.file_picker_selected.len();
+        let has_subfolders = grouped.keys().any(|folder| !folder.is_empty());
 
         let mut list = div()
             .id("db-file-picker-list")
-            .max_h(px(240.))
+            .max_h(px(300.))
             .overflow_y_scroll()
             .track_scroll(&self.file_picker_scroll)
             .flex()
             .flex_col()
             .gap(px(2.));
 
-        if candidates.is_empty() {
+        if grouped.is_empty() {
             list = list.child(
                 div()
                     .py(SPACING.group)
@@ -418,68 +425,34 @@ impl DatabasePane {
                     .child(i18n_db::PICKER_EMPTY.get()),
             );
         } else {
-            for (row_idx, already_tracked) in candidates.into_iter().take(200) {
-                let row = &self.rows[row_idx];
-                let path = row.path.clone();
-                let is_picked = !already_tracked && self.file_picker_selected.contains(&path);
-                let checked = already_tracked || is_picked;
-                let dir_prefix = if row.folder.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}/", row.folder)
-                };
-                let title = row.title.clone();
-                let badge = if already_tracked {
-                    i18n_db::PICKER_ALREADY_TRACKED.get().to_owned()
-                } else {
-                    row_kind_display(row.kind, &row.path)
-                };
-
-                let mut item = div()
-                    .id(SharedString::from(format!("db-pick-row-{row_idx}")))
-                    .h(px(28.))
-                    .px(SPACING.inset_compact)
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACING.inline)
-                    .when(already_tracked, |d| d.opacity(0.55))
-                    .when(!already_tracked, |d| {
-                        d.cursor_pointer()
-                            .when(is_picked, |d| d.bg(palette.accent_alpha(0.08)))
-                            .when(!is_picked, |d| d.hover(move |s| s.bg(hover_bg)))
-                    })
-                    .child(
+            let mut rendered = 0usize;
+            let mut group_idx = 0usize;
+            for (folder, items) in grouped {
+                if rendered >= 240 {
+                    break;
+                }
+                if !folder.is_empty() || has_subfolders {
+                    let group_label = if folder.is_empty() {
+                        i18n_db::QF_ROOT_FOLDER.get().to_owned()
+                    } else {
+                        folder.replace('/', " / ")
+                    };
+                    list = list.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .when(group_idx > 0, |d| d.mt(SPACING.stack_tight))
+                            .px(SPACING.inset_compact)
+                            .pt(px(2.))
+                            .pb(px(3.))
                             .flex()
                             .items_center()
-                            .gap(SPACING.inline)
+                            .gap(SPACING.inline_tight)
+                            .text_size(px(11.))
+                            .text_color(muted.opacity(0.82))
                             .child(
-                                div()
-                                    .size(px(14.))
+                                crate::ui::icon(IconName::Folder)
+                                    .size(px(11.5))
                                     .flex_shrink_0()
-                                    .rounded(px(3.5))
-                                    .border_1()
-                                    .border_color(if checked { accent } else { subtle_border })
-                                    .when(checked, |d| d.bg(accent))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(checked, |d| {
-                                        d.child(
-                                            crate::ui::icon(IconName::Check)
-                                                .size(px(10.))
-                                                .text_color(gpui_kit::rgb(palette.on_accent)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .child(crate::ui::file_icon(&row.path, false, false)),
+                                    .text_color(muted.opacity(0.70)),
                             )
                             .child(
                                 div()
@@ -488,131 +461,174 @@ impl DatabasePane {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .flex()
-                                    .items_baseline()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(db_type.meta))
-                                            .text_color(muted)
-                                            .child(dir_prefix),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_size(px(db_type.header))
-                                            .font_medium()
-                                            .text_color(text_color)
-                                            .child(title),
-                                    ),
+                                    .child(group_label),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(SPACING.inline_tight)
-                            .py(px(1.))
-                            .rounded(RADIUS.chip)
-                            .bg(gpui_kit::rgb(palette.hover))
-                            .text_size(px(10.5))
-                            .text_color(muted)
-                            .child(badge),
                     );
-
-                if !already_tracked {
-                    item = item.on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if !this.file_picker_selected.remove(&path) {
-                            this.file_picker_selected.insert(path.clone());
-                        }
-                        cx.notify();
-                    }));
                 }
+                group_idx += 1;
 
-                list = list.child(item);
+                for (row_idx, already_tracked) in items {
+                    if rendered >= 240 {
+                        break;
+                    }
+                    rendered += 1;
+                    let row = &self.rows[row_idx];
+                    let path = row.path.clone();
+                    let tooltip_path = path.clone();
+                    let is_picked = !already_tracked && self.file_picker_selected.contains(&path);
+
+                    let mut item = div()
+                        .id(SharedString::from(format!("db-pick-row-{row_idx}")))
+                        .h(px(32.))
+                        .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(SPACING.inline)
+                        .when(already_tracked, |d| d.opacity(0.46))
+                        .when(!already_tracked, |d| {
+                            d.cursor_pointer()
+                                .when(is_picked, |d| d.bg(palette.accent_alpha(0.10)))
+                                .when(!is_picked, |d| d.hover(move |s| s.bg(hover_bg)))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(crate::ui::file_icon(&row.path, false, false)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(px(db_type.body))
+                                        .when(is_picked, |d| d.font_medium().text_color(accent))
+                                        .when(!is_picked, |d| d.text_color(text_color))
+                                        .child(row.title.clone()),
+                                ),
+                        )
+                        .when(is_picked, |d| {
+                            d.child(
+                                crate::ui::icon(IconName::Check)
+                                    .size(px(13.5))
+                                    .flex_shrink_0()
+                                    .text_color(accent),
+                            )
+                        })
+                        .when(already_tracked, |d| {
+                            d.child(
+                                crate::ui::icon(IconName::Check)
+                                    .size(px(12.5))
+                                    .flex_shrink_0()
+                                    .text_color(muted),
+                            )
+                        })
+                        .folio_tooltip("db-picker", tooltip_path);
+
+                    if !already_tracked {
+                        item = item.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.file_picker_selected.remove(&path) {
+                                this.file_picker_selected.insert(path.clone());
+                            }
+                            cx.notify();
+                        }));
+                    }
+
+                    list = list.child(item);
+                }
             }
         }
 
         let card = popover_card("db-file-picker-popover")
-            .w(px(364.))
+            .w(px(416.))
             .p(SPACING.inset)
             .flex()
             .flex_col()
             .gap(SPACING.stack_tight)
-            .child(
-                div()
-                    .text_size(px(db_type.meta))
-                    .font_semibold()
-                    .text_color(muted)
-                    .child(i18n_db::PICKER_TITLE.get()),
-            )
             .child(DropdownSearchField::new(&self.file_picker_search_input))
             .child(crate::ui::scroll_with_bar(
                 list,
                 &self.file_picker_scroll,
                 true,
             ))
-            .child(
-                div()
-                    .pt(SPACING.inline_tight)
-                    .border_t_1()
-                    .border_color(palette.subtle_divider())
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(SPACING.inline)
-                    .child(
-                        div()
-                            .id("db-picker-cancel")
-                            .h(px(26.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.control)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(db_type.meta))
-                            .text_color(muted)
-                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_overlay(Some(window), cx);
-                            }))
-                            .child(i18n_db::BTN_CANCEL.get()),
-                    )
-                    .child(
-                        div()
-                            .id("db-picker-confirm")
-                            .h(px(26.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.control)
-                            .bg(if selected_count > 0 {
-                                accent
-                            } else {
-                                palette.accent_alpha(0.35)
-                            })
-                            .flex()
-                            .items_center()
-                            .text_size(px(db_type.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.on_accent))
-                            .when(selected_count > 0, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.opacity(0.9))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        let picked: Vec<String> =
-                                            std::mem::take(&mut this.file_picker_selected)
-                                                .into_iter()
-                                                .collect();
-                                        this.add_tracked_files(picked, cx);
-                                        this.close_overlay(Some(window), cx);
-                                    }))
-                            })
-                            .child(i18n_db::picker_add_confirm(selected_count)),
-                    ),
-            );
+            .when(selected_count > 0, |card| {
+                card.child(
+                    div()
+                        .pt(SPACING.inline)
+                        .border_t_1()
+                        .border_color(palette.subtle_divider())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(SPACING.inline)
+                        .child(
+                            div()
+                                .text_size(px(db_type.meta))
+                                .text_color(muted)
+                                .child(i18n_db::selected_count(selected_count)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline_tight)
+                                .child(
+                                    div()
+                                        .id("db-picker-cancel")
+                                        .h(px(26.))
+                                        .px(SPACING.inset)
+                                        .rounded(RADIUS.control)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(db_type.meta))
+                                        .text_color(muted)
+                                        .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.close_overlay(Some(window), cx);
+                                        }))
+                                        .child(i18n_db::BTN_CANCEL.get()),
+                                )
+                                .child(
+                                    div()
+                                        .id("db-picker-confirm")
+                                        .h(px(26.))
+                                        .px(SPACING.inset)
+                                        .rounded(RADIUS.control)
+                                        .bg(accent)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(db_type.meta))
+                                        .font_medium()
+                                        .text_color(gpui_kit::rgb(palette.on_accent))
+                                        .hover(|s| s.opacity(0.9))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let picked: Vec<String> =
+                                                std::mem::take(&mut this.file_picker_selected)
+                                                    .into_iter()
+                                                    .collect();
+                                            this.add_tracked_files(picked, cx);
+                                            this.close_overlay(Some(window), cx);
+                                        }))
+                                        .child(i18n_db::picker_add_confirm(selected_count)),
+                                ),
+                        ),
+                )
+            });
 
         Some(self.attach_dismiss_outside(card, cx).into_any_element())
     }

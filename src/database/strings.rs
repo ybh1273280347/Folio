@@ -32,10 +32,8 @@ pub const SOURCE_MANUAL_SUB: BiText = BiText::new("手动增删任意文件", "P
 pub const SOURCE_AUTO_SUB: BiText = BiText::new("随目录自动同步", "Sync from folder");
 pub const SOURCE_ALL_PROJECT: BiText = BiText::new("全项目", "All Project");
 pub const SOURCE_INCLUDE_SUBFOLDERS: BiText = BiText::new("包含子文件夹", "Include subfolders");
-pub const PICKER_TITLE: BiText = BiText::new("添加文件到当前数据库", "Add Files to Database");
 pub const PICKER_SEARCH_PLACEHOLDER: BiText =
-    BiText::new("搜索文件名、目录或标签…", "Search file name, folder, or tag…");
-pub const PICKER_ALREADY_TRACKED: BiText = BiText::new("已在表内", "Tracked");
+    BiText::new("搜索要添加的文件…", "Search files to add…");
 pub const PICKER_EMPTY: BiText = BiText::new("没有可添加的文件", "No matching files");
 pub const ROW_MENU_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
 pub const ROW_UNTRACK_TOOLTIP: BiText = BiText::new("移出此表（保留原文件）", "Remove from View (keeps file)");
@@ -183,20 +181,8 @@ pub fn missing_files_prune_label(count: usize) -> String {
 
 pub fn picker_add_confirm(count: usize) -> String {
     match locale() {
-        Locale::ZhCn => {
-            if count == 0 {
-                "加入所选".to_owned()
-            } else {
-                format!("加入所选 ({count})")
-            }
-        }
-        Locale::En => {
-            if count == 0 {
-                "Add Selected".to_owned()
-            } else {
-                format!("Add ({count})")
-            }
-        }
+        Locale::ZhCn => format!("加入 ({count})"),
+        Locale::En => format!("Add ({count})"),
     }
 }
 
