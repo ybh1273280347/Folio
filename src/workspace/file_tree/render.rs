@@ -1712,7 +1712,8 @@ impl Workspace {
                 .into_any_element()
         } else {
             let cards_open = self.cards.is_open();
-            let secondary_view_active = self.graph.is_open() || self.database.is_open();
+            let secondary_view_active =
+                self.graph.is_open() || self.database.is_open() || self.scholar.is_open();
             let more_bounds = self.tree.more_menu_bounds.clone();
             let more_app = cx.entity();
             let prefs_active = self.show_preferences;
@@ -1791,9 +1792,11 @@ impl Workspace {
                             let cards_open = more_app.read(cx).cards.is_open();
                             let graph_open = more_app.read(cx).graph.is_open();
                             let database_open = more_app.read(cx).database.is_open();
+                            let scholar_open = more_app.read(cx).scholar.is_open();
                             let cards_app = more_app.clone();
                             let graph_app = more_app.clone();
                             let db_app = more_app.clone();
+                            let scholar_app = more_app.clone();
                             menu.min_w(px(184.))
                                 .item(
                                     FolioMenuItem::new(
@@ -1834,6 +1837,20 @@ impl Workspace {
                                             app.trash.dismiss();
                                             app.dismiss_sidebar_peek(cx);
                                             app.toggle_project_database(window, cx);
+                                        });
+                                    }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::scholar::MENU_SCHOLAR.get(),
+                                    )
+                                    .icon(IconName::BookOpenText)
+                                    .checked(scholar_open)
+                                    .on_click(move |_, window, cx| {
+                                        scholar_app.update(cx, |app, cx| {
+                                            app.trash.dismiss();
+                                            app.dismiss_sidebar_peek(cx);
+                                            app.toggle_scholar(window, cx);
                                         });
                                     }),
                                 )

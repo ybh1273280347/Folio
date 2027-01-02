@@ -13,6 +13,7 @@ mod layout;
 mod panels;
 mod pdf_tools;
 mod projects;
+mod scholar;
 mod tags;
 mod tools;
 mod trash;
@@ -29,6 +30,7 @@ use file_tree::FileTree;
 use graph::GraphViews;
 use panels::{RagSyncState, RightPanel, RightPanelView};
 use projects::{ProjectMenu, Projects};
+use scholar::ScholarView;
 use trash::TrashView;
 use crate::ai::{AiPane, AiPaneEvent};
 use gpui_kit::component::Sizable;
@@ -144,6 +146,7 @@ pub struct Workspace {
     cards: CardViews,
     graph: GraphViews,
     database: DatabaseViews,
+    scholar: ScholarView,
     documents: Documents,
     latex: crate::latex::LatexSession,
     window_handle: AnyWindowHandle,
@@ -315,6 +318,7 @@ impl Workspace {
         let cards = CardViews::new(math.clone(), &settings, window, cx);
         let graph = GraphViews::new(window, cx);
         let database = DatabaseViews::default();
+        let scholar = ScholarView::new(&settings.scholar, window, cx);
         let project_menu = ProjectMenu::new(window, cx);
         let right_panel = RightPanel::new(window, cx);
         let tags = tags::TagPanel::new(window, cx);
@@ -454,6 +458,7 @@ impl Workspace {
             cards,
             graph,
             database,
+            scholar,
             documents: Documents::default(),
             latex: crate::latex::LatexSession::default(),
             window_handle: window.window_handle(),

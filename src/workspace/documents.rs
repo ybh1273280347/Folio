@@ -1462,6 +1462,7 @@ impl Workspace {
         self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
+        self.scholar.dismiss();
         self.record_tab_switch(path);
         self.documents.active = path.to_owned();
         self.documents.touch_recent_tab(path);
@@ -1484,6 +1485,7 @@ impl Workspace {
             && !self.cards.is_open()
             && !self.graph.is_open()
             && !self.database.is_open()
+            && !self.scholar.is_open()
         {
             self.trash.dismiss();
             return;
@@ -1492,6 +1494,7 @@ impl Workspace {
         self.cards.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
+        self.scholar.dismiss();
         self.documents.clear_reading_focus();
         self.record_tab_switch(path);
         self.documents.active = path.to_owned();
@@ -1719,14 +1722,24 @@ impl Workspace {
             let active = self.documents.active.clone();
             self.documents.touch_recent_tab(&active);
             self.sync_graph_active_document(&active, cx);
-            if !self.cards.is_open() && !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
+            if !self.cards.is_open()
+                && !self.graph.is_open()
+                && !self.database.is_open()
+                && !self.scholar.is_open()
+                && !self.documents.active.is_empty()
+            {
                 self.focus_document_tab(&active, window, cx);
             }
         }
         if role == PaneRole::Tab && self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
         }
-        if self.cards.is_open() || self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
+        if self.cards.is_open()
+            || self.graph.is_open()
+            || self.database.is_open()
+            || self.scholar.is_open()
+            || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx)
+        {
             self.refresh_active_backlinks(cx);
         }
         if let Err(error) = self.remember_session() {

@@ -688,7 +688,8 @@ impl Workspace {
         let cards_open = self.cards.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
-        let special_open = cards_open || graph_open || database_open;
+        let scholar_open = self.scholar.is_open();
+        let special_open = cards_open || graph_open || database_open || scholar_open;
         let active_tab_bg = gpui_kit::rgb(palette.selection);
         let mut bar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -1301,6 +1302,45 @@ impl Workspace {
                         )),
                     )
                 })
+                .when(scholar_open, |strip| {
+                    let scholar_probe = crate::ui::TruncationProbe::new();
+                    strip.child(
+                        tab_shell(
+                            SharedString::from("editor-tab-scholar"),
+                            crate::i18n::scholar::TAB_TITLE.get().to_owned(),
+                            true,
+                            false,
+                            false,
+                            false,
+                            Some(scholar_probe.clone()),
+                        )
+                        .folio_tooltip_when(
+                            "tab-bar",
+                            crate::i18n::scholar::TAB_TITLE.get(),
+                            scholar_probe,
+                        )
+                        .child(with_folio_tooltip(
+                            "close-editor-tab-scholar-tip",
+                            "tab-bar",
+                            crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                            Button::new("close-editor-tab-scholar")
+                                .ghost()
+                                .compact()
+                                .with_size(px(16.))
+                                .w(px(18.))
+                                .h(px(18.))
+                                .flex_shrink_0()
+                                .icon(crate::ui::icon(IconName::Close).size(px(12.)))
+                                .accessibility_label(
+                                    crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.close_scholar(window, cx);
+                                })),
+                        )),
+                    )
+                })
                 .child({
                     let menu_app = cx.entity();
                     with_folio_tooltip(
@@ -1861,6 +1901,7 @@ impl Workspace {
         let cards_open = self.cards.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
+        let scholar_open = self.scholar.is_open();
         let tab_more_panel = if !self.zen_mode {
             self.render_editor_tab_more(window, cx)
         } else {
@@ -1870,6 +1911,7 @@ impl Workspace {
         let show_background = !cards_open
             && !graph_open
             && !database_open
+            && !scholar_open
             && self.has_visible_background()
             && (self.documents.active.is_empty() || has_open_document);
         let mut area = div()
@@ -1887,7 +1929,9 @@ impl Workspace {
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
         let mut tab_overlays = Vec::new();
-        if !self.zen_mode && (!self.documents.tabs.is_empty() || cards_open || graph_open || database_open) {
+        if !self.zen_mode
+            && (!self.documents.tabs.is_empty() || cards_open || graph_open || database_open || scholar_open)
+        {
             let (tab_bar, overlays) = self.render_editor_tab_bar(show_background, window, cx);
             area = area.child(tab_bar);
             tab_overlays = overlays;
@@ -1917,6 +1961,8 @@ impl Workspace {
             if let Some(instant) = self.database.render_instant() {
                 content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(instant));
             }
+        } else if scholar_open {
+            content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.scholar.render()));
         } else if let Some(document) = document {
             if let Some(banner) = self.render_document_status_banner(&self.documents.active, document, cx) {
                 content = content.child(banner);

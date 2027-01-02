@@ -293,6 +293,10 @@ impl Workspace {
                 self.close_right_panel_immediate(window, cx);
                 self.toggle_project_database(window, cx);
             }
+            RightPanelAction::OpenScholar => {
+                self.close_right_panel_immediate(window, cx);
+                self.open_scholar(window, cx);
+            }
             RightPanelAction::OpenTrash => {
                 self.close_right_panel_immediate(window, cx);
                 self.open_trash(window, cx);

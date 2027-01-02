@@ -611,6 +611,40 @@ fn read_pdf_metadata_properties(path: &Path) -> Option<BTreeMap<String, CellValu
     Some(map)
 }
 
+/// Load all non-trashed custom document properties keyed by project-relative path.
+pub(crate) fn load_all_custom_properties(
+    db_path: &Path,
+) -> Option<HashMap<String, BTreeMap<String, CellValue>>> {
+    with_db(db_path, false, |conn| {
+        let mut out: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT path, prop_key, value_json FROM document_custom_properties WHERE path NOT LIKE ':trash/%'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for item in rows {
+            let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
+            if let Ok(val) = serde_json::from_str::<CellValue>(&value_json)
+                && !val.is_empty()
+            {
+                out.entry(path).or_default().insert(prop_key, val);
+            }
+        }
+        Ok(out)
+    })
+    .ok()
+    .flatten()
+}
+
 /// Prepare PDF bytes outside the SQLite write lock. Publish only after all SQL succeeds,
 /// and restore the original revision if COMMIT fails.
 pub(crate) fn set_non_md_properties(

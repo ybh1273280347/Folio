@@ -80,6 +80,7 @@ impl Workspace {
         self.trash.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
+        self.scholar.dismiss();
         self.cards.open = true;
         if self.cards.dirty {
             self.refresh_cards_data(cx);

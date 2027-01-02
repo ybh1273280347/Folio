@@ -35,10 +35,12 @@ impl Render for Workspace {
         let cards_open = self.cards.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
+        let scholar_open = self.scholar.is_open();
         let modal_open = trash_open
             || cards_open
             || graph_open
             || database_open
+            || scholar_open
             || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
             || self.show_preferences
             || self.is_project_menu_open()
@@ -60,9 +62,9 @@ impl Render for Workspace {
         }
         // Native WebView2 child windows sit above GPUI and would intercept the drop.
         self.documents.sync_pane_visibility(
-            self.zen_mode, cards_open || graph_open || database_open, modal_open || show_work_area_drop, window, cx,
+            self.zen_mode, cards_open || graph_open || database_open || scholar_open, modal_open || show_work_area_drop, window, cx,
         );
-        self.build.sync_preview_visibility(!self.zen_mode && !cards_open && !graph_open && !database_open, window, cx);
+        self.build.sync_preview_visibility(!self.zen_mode && !cards_open && !graph_open && !database_open && !scholar_open, window, cx);
         let resolved_target = self.compile_target();
         let engine = self.projects.directory().map(|project| {
             resolved_target
@@ -582,6 +584,10 @@ impl Render for Workspace {
                 }
                 if app.database.is_open() {
                     app.close_database(window, cx);
+                    return;
+                }
+                if app.scholar.is_open() {
+                    app.close_scholar(window, cx);
                     return;
                 }
                 let path = app.documents.active().to_owned();

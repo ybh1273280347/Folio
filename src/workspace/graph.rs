@@ -57,6 +57,7 @@ impl Workspace {
         self.trash.dismiss();
         self.cards.dismiss();
         self.database.dismiss();
+        self.scholar.dismiss();
         self.graph.open = true;
         let active = self.documents.active().to_owned();
         self.graph.global.update(cx, |pane, cx| {

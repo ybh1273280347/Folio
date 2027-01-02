@@ -309,6 +309,11 @@ pub(crate) fn loose_metadata_path() -> io::Result<PathBuf> {
     Ok(data_directory()?.join("loose-metadata.sqlite3"))
 }
 
+/// Global SQLite cache & local index shared across projects by `folio-scholar`.
+pub(crate) fn scholar_db_path() -> io::Result<PathBuf> {
+    Ok(data_directory()?.join("scholar.sqlite3"))
+}
+
 pub(crate) fn metadata_has_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",

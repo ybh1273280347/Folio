@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod media;
 pub mod preferences;
 pub mod right_panel;
+pub mod scholar;
 pub mod tags;
 pub mod workspace;
 
