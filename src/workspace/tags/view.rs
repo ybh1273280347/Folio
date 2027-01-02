@@ -142,7 +142,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(12.))
+                        .w(px(8.))
                         .h(px(18.))
                         .flex_shrink_0()
                         .cursor_pointer()
@@ -1203,16 +1203,18 @@ fn estimate_text_width(text: &str, font_size: f32) -> f32 {
 fn chips_required_width(tag_names: &[&str], limit: usize, max_chip_width: f32, font_size: f32) -> f32 {
     let chip_font = (font_size - 2.0).max(10.0);
     let shown = tag_names.len().min(limit);
-    let mut total = 4.0; // gap between filename and tag container
+    // Row gap between filename and tag container is SPACING.inline (8px).
+    let mut total = 8.0;
     for (idx, name) in tag_names.iter().take(shown).enumerate() {
         if idx > 0 {
-            total += 4.0;
+            total += 4.0; // SPACING.inline_tight
         }
-        let chip_w = (estimate_text_width(name, chip_font) + 12.0).min(max_chip_width);
+        // Each chip has px(SPACING.inset_compact) = 8px * 2 = 16px horizontal padding.
+        let chip_w = (estimate_text_width(name, chip_font) + 16.0).min(max_chip_width);
         total += chip_w;
     }
     if tag_names.len() > limit {
-        total += 4.0 + 28.0; // gap + "+N" badge
+        total += 4.0 + 32.0; // gap + "+N" badge (16px padding + digits)
     }
     total
 }
@@ -1228,8 +1230,11 @@ fn file_tag_layout(
     if tag_names.is_empty() {
         return FileTagLayout::Hidden;
     }
-    let row_budget = (sidebar_width - depth as f32 * 15.0 - 82.0).max(0.0);
-    let name_width = estimate_text_width(name, font_size) + 6.0;
+    // Fixed horizontal chrome in a project tree row (excluding the optional tag container & its gap):
+    // outer pr(4) + card border(2) + scroll pr(16) + row mx(16) + pl(8) + pr(8)
+    // + checkbox(14) + icon(16) + split button(22) + 3 inner gaps(24) = 130px.
+    let row_budget = (sidebar_width - depth as f32 * 15.0 - 130.0).max(0.0);
+    let name_width = estimate_text_width(name, font_size) + 10.0;
     let remaining = row_budget - name_width;
 
     if tag_names.len() >= 2 && remaining >= chips_required_width(tag_names, 2, 64.0, font_size) {
@@ -1244,10 +1249,12 @@ fn file_tag_layout(
             max_chip_width: 56,
         };
     }
-    if remaining >= 24.0 {
+    // 8px row gap + 20px icon button
+    if remaining >= 28.0 {
         return FileTagLayout::Icon;
     }
-    if row_budget >= 84.0 {
+    // When the filename itself needs truncation, keep only a tiny 6px dot if enough width exists.
+    if row_budget >= 96.0 {
         FileTagLayout::Dot
     } else {
         FileTagLayout::Hidden
@@ -1260,19 +1267,36 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn prioritizes_filename_over_tag_chips_when_narrow() {
-        // Default 240px sidebar, depth 1, Chinese filename (~90px):
-        // must not force "Feat +2" chips that would truncate the filename to 1-2 chars.
-        let layout = file_tag_layout(240.0, 1, "宽表格渲染.md", 14.0, &["Feat", "UI", "P1"]);
-        assert!(
-            matches!(layout, FileTagLayout::Icon | FileTagLayout::Dot),
-            "expected compact indicator when chips would crowd filename, got {layout:?}"
+        // Regression: at default 240px sidebar, "a.md" with 2 tags ("Feat", "Pass") must not
+        // render both chips and squeeze "a.md" down to ".".
+        let a_two_tags = file_tag_layout(240.0, 0, "a.md", 14.0, &["Feat", "Pass"]);
+        assert_eq!(a_two_tags, FileTagLayout::Icon);
+
+        // Single short tag still fits cleanly alongside "a.md" at 240px.
+        let a_one_tag = file_tag_layout(240.0, 0, "a.md", 14.0, &["Feat"]);
+        assert_eq!(
+            a_one_tag,
+            FileTagLayout::Chips {
+                limit: 1,
+                max_chip_width: 56,
+            }
         );
 
-        // Same sidebar width, short filename: plenty of room for tag chips.
-        let short_layout = file_tag_layout(240.0, 1, "a.md", 14.0, &["Feat", "Fix"]);
+        // Wider sidebar (300px): "a.md" fits alongside 2 tag chips without truncation.
+        let a_wide = file_tag_layout(300.0, 0, "a.md", 14.0, &["Feat", "Pass"]);
+        assert_eq!(
+            a_wide,
+            FileTagLayout::Chips {
+                limit: 2,
+                max_chip_width: 64,
+            }
+        );
+
+        // Default 240px sidebar, Chinese filename: must not show chips that crowd filename.
+        let cn_layout = file_tag_layout(240.0, 1, "宽表格渲染.md", 14.0, &["Feat", "UI", "P1"]);
         assert!(
-            matches!(short_layout, FileTagLayout::Chips { limit: 2, .. }),
-            "expected 2 chips for short filename, got {short_layout:?}"
+            matches!(cn_layout, FileTagLayout::Dot | FileTagLayout::Hidden),
+            "expected compact indicator when chips would crowd filename, got {cn_layout:?}"
         );
 
         // Wide sidebar: long filename and tags both fit.
@@ -1284,7 +1308,7 @@ mod tests {
 
         // Extremely narrow sidebar: hide tags completely so filename gets all space.
         assert_eq!(
-            file_tag_layout(160.0, 2, "卡片样式验收.md", 14.0, &["Pass"]),
+            file_tag_layout(190.0, 2, "卡片样式验收.md", 14.0, &["Pass"]),
             FileTagLayout::Hidden
         );
     }
