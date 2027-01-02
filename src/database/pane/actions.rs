@@ -204,6 +204,9 @@ impl DatabasePane {
         self.tag_manager_renaming = None;
         self.tag_manager_coloring = None;
         self.file_picker_selected.clear();
+        self.file_picker_folder_filter = None;
+        self.file_picker_kind_filters.clear();
+        self.file_picker_tag_filters.clear();
         if let Some(window) = window {
             self.focus_handle.focus(window, cx);
         }
@@ -950,6 +953,9 @@ impl DatabasePane {
             return;
         }
         self.file_picker_selected.clear();
+        self.file_picker_folder_filter = None;
+        self.file_picker_kind_filters.clear();
+        self.file_picker_tag_filters.clear();
         self.file_picker_search_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);

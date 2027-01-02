@@ -35,6 +35,15 @@ pub const SOURCE_INCLUDE_SUBFOLDERS: BiText = BiText::new("包含子文件夹", 
 pub const PICKER_SEARCH_PLACEHOLDER: BiText =
     BiText::new("搜索要添加的文件…", "Search files to add…");
 pub const PICKER_EMPTY: BiText = BiText::new("没有可添加的文件", "No matching files");
+pub const PICKER_FILTER_FOLDER: BiText = BiText::new("目录", "Folder");
+pub const PICKER_FILTER_ALL_FOLDERS: BiText = BiText::new("全部目录", "All folders");
+pub const PICKER_FILTER_KIND: BiText = BiText::new("类型", "Type");
+pub const PICKER_FILTER_ALL_KINDS: BiText = BiText::new("全部类型", "All types");
+pub const PICKER_FILTER_TAG: BiText = BiText::new("标签", "Tags");
+pub const PICKER_FILTER_ALL_TAGS: BiText = BiText::new("全部标签", "All tags");
+pub const PICKER_SELECT_VISIBLE: BiText = BiText::new("全选当前结果", "Select all shown");
+pub const PICKER_DESELECT_VISIBLE: BiText = BiText::new("取消全选当前结果", "Deselect all shown");
+pub const PICKER_CLEAR_FILTERS: BiText = BiText::new("清除筛选", "Clear filters");
 pub const ROW_MENU_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
 pub const ROW_UNTRACK_TOOLTIP: BiText = BiText::new("移出此表（保留原文件）", "Remove from View (keeps file)");
 pub const BTN_BATCH_UNTRACK: BiText = BiText::new("移出此表", "Remove from View");
@@ -184,6 +193,22 @@ pub fn picker_add_confirm(count: usize) -> String {
     match locale() {
         Locale::ZhCn => format!("加入 ({count})"),
         Locale::En => format!("Add ({count})"),
+    }
+}
+
+pub fn picker_kind_label(kind: crate::files::FileKind) -> &'static str {
+    use crate::files::FileKind;
+    match (locale(), kind) {
+        (_, FileKind::Markdown) => "Markdown",
+        (_, FileKind::Pdf) => "PDF",
+        (_, FileKind::Canvas) => "Canvas",
+        (_, FileKind::Drawio) => "Draw.io",
+        (_, FileKind::Html) => "HTML",
+        (Locale::ZhCn, FileKind::Image) => "图片",
+        (Locale::En, FileKind::Image) => "Image",
+        (Locale::ZhCn, FileKind::Text) => "文本 / 代码",
+        (Locale::En, FileKind::Text) => "Text / Code",
+        (_, FileKind::Base) => "Base",
     }
 }
 
