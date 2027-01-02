@@ -2040,8 +2040,9 @@ impl ScholarPane {
                     .font_medium()
                     .text_color(text)
                     .child(
-                        crate::ui::icon(IconName::TextQuote)
-                            .size(px(12.5))
+                        gpui_kit::component::Icon::empty()
+                            .path("icons/folio-quote.svg")
+                            .size(px(12.))
                             .text_color(muted),
                     )
                     .child(format_citations(cites)),
@@ -2059,7 +2060,11 @@ impl ScholarPane {
                 .rounded(RADIUS.chip)
                 .bg(soft_bg)
                 .text_size(px(12.))
-                .icon(crate::ui::icon(IconName::TextQuote).size(px(12.5)))
+                .icon(
+                    gpui_kit::component::Icon::empty()
+                        .path("icons/folio-quote.svg")
+                        .size(px(12.)),
+                )
                 .label(s::BTN_CITE.get())
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.open_cite_modal(&paper_for_cite, cx);
@@ -2359,11 +2364,13 @@ impl ScholarPane {
             .id("scholar-cite-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(hsla(0., 0., 0., if palette.is_dark() { 0.55 } else { 0.32 }))
             .flex()
             .items_center()
             .justify_center()
             .p(SPACING.group)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|pane, _, _, cx| {
                 pane.close_cite_modal(cx);
             }))
@@ -2382,6 +2389,7 @@ impl ScholarPane {
                     .flex_col()
                     .gap(SPACING.stack)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
