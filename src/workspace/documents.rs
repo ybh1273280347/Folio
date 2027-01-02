@@ -842,7 +842,7 @@ impl Documents {
         }
     }
 
-    fn tracked_paths(&self) -> impl Iterator<Item = &String> {
+    pub(super) fn tracked_paths(&self) -> impl Iterator<Item = &String> {
         self.tabs.iter().chain(&self.reading_panes).chain(self.open.keys())
     }
 

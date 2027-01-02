@@ -1,7 +1,7 @@
 //! Core data model for Folio document databases (`.base` views and document properties).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 
@@ -121,9 +121,30 @@ impl<'de> Deserialize<'de> for ColumnKey {
     }
 }
 
+/// Whether a `.base` pulls files dynamically via rules or tracks an explicit file list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseSourceMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+impl BaseSourceMode {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub fn is_manual(&self) -> bool {
+        matches!(self, Self::Manual)
+    }
+}
+
 /// Scope defining which workspace files belong to a `.base` or instant database view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaseSource {
+    #[serde(default, skip_serializing_if = "BaseSourceMode::is_auto")]
+    pub mode: BaseSourceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     #[serde(default = "default_true")]
@@ -132,16 +153,175 @@ pub struct BaseSource {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_kinds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 impl Default for BaseSource {
     fn default() -> Self {
         Self {
+            mode: BaseSourceMode::Auto,
             folder: None,
             include_subfolders: true,
             tags: Vec::new(),
             file_kinds: Vec::new(),
+            files: Vec::new(),
         }
+    }
+}
+
+impl BaseSource {
+    pub fn normalize_tracked_path(raw: &str) -> Option<String> {
+        let mut s = raw.trim().replace('\\', "/");
+        while let Some(rest) = s.strip_prefix("./") {
+            s = rest.to_owned();
+        }
+        let s = s.trim_matches('/').to_owned();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.mode.is_manual()
+    }
+
+    pub fn contains_file(&self, path: &str) -> bool {
+        let Some(norm) = Self::normalize_tracked_path(path) else {
+            return false;
+        };
+        self.files.iter().any(|p| path_segment_eq(p, &norm))
+    }
+
+    pub fn add_files<I, S>(&mut self, paths: I) -> usize
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut added = 0;
+        for raw in paths {
+            let Some(norm) = Self::normalize_tracked_path(raw.as_ref()) else {
+                continue;
+            };
+            if crate::files::is_base(&norm) {
+                continue;
+            }
+            if !self.files.iter().any(|p| path_segment_eq(p, &norm)) {
+                self.files.push(norm);
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub fn remove_files<I, S>(&mut self, paths: I) -> usize
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let targets: Vec<String> = paths
+            .into_iter()
+            .filter_map(|p| Self::normalize_tracked_path(p.as_ref()))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let before = self.files.len();
+        self.files
+            .retain(|p| !targets.iter().any(|t| path_segment_eq(p, t)));
+        before.saturating_sub(self.files.len())
+    }
+
+    pub fn set_files<I, S>(&mut self, paths: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.files.clear();
+        self.add_files(paths);
+    }
+
+    pub fn normalize_files(&mut self) {
+        let prev = std::mem::take(&mut self.files);
+        self.add_files(prev);
+    }
+
+    pub fn missing_files(&self, rows: &[DocumentRow]) -> Vec<String> {
+        if !self.is_manual() {
+            return Vec::new();
+        }
+        let existing: HashSet<String> = rows
+            .iter()
+            .filter_map(|r| Self::normalize_tracked_path(&r.path))
+            .map(|p| normalize_match_key(&p))
+            .collect();
+        self.files
+            .iter()
+            .filter(|p| !existing.contains(&normalize_match_key(p)))
+            .cloned()
+            .collect()
+    }
+
+    pub fn prune_missing_files(&mut self, rows: &[DocumentRow]) -> usize {
+        if !self.is_manual() {
+            return 0;
+        }
+        let existing: HashSet<String> = rows
+            .iter()
+            .filter_map(|r| Self::normalize_tracked_path(&r.path))
+            .map(|p| normalize_match_key(&p))
+            .collect();
+        let before = self.files.len();
+        self.files
+            .retain(|p| existing.contains(&normalize_match_key(p)));
+        before.saturating_sub(self.files.len())
+    }
+
+    pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
+        if moves.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        if is_folder && let Some(folder) = self.folder.clone() {
+            let norm = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
+            if let Some(next) = crate::files::remap_project_path_by(
+                &norm,
+                moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
+                true,
+                path_segment_eq,
+            ) && next != norm
+            {
+                let next_clean = next.trim_matches('/').to_owned();
+                self.folder = (!next_clean.is_empty()).then_some(next_clean);
+                changed = true;
+            }
+        }
+        if !self.files.is_empty() {
+            let mut next_files = Vec::with_capacity(self.files.len());
+            for path in &self.files {
+                let relocated = crate::files::remap_project_path_by(
+                    path,
+                    moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
+                    is_folder,
+                    path_segment_eq,
+                )
+                .and_then(|p| Self::normalize_tracked_path(&p));
+                let candidate = match relocated {
+                    Some(next) if next != *path => {
+                        changed = true;
+                        next
+                    }
+                    _ => path.clone(),
+                };
+                if !next_files.iter().any(|existing: &String| path_segment_eq(existing, &candidate)) {
+                    next_files.push(candidate);
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.files = next_files;
+            }
+        }
+        changed
     }
 }
 
@@ -446,10 +626,12 @@ impl BaseDocument {
         Self {
             version: BASE_FORMAT_VERSION,
             source: BaseSource {
+                mode: BaseSourceMode::Auto,
                 folder: normalized_folder,
                 include_subfolders: true,
                 tags: Vec::new(),
                 file_kinds: Vec::new(),
+                files: Vec::new(),
             },
             properties: Vec::new(),
             views: vec![BaseView::new_table("table", "默认视图")],
@@ -457,8 +639,32 @@ impl BaseDocument {
         }
     }
 
+    pub fn default_manual<I, S>(files: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut source = BaseSource {
+            mode: BaseSourceMode::Manual,
+            ..Default::default()
+        };
+        source.add_files(files);
+        Self {
+            version: BASE_FORMAT_VERSION,
+            source,
+            properties: Vec::new(),
+            views: vec![BaseView::new_table("table", "默认视图")],
+            active_view_id: Some("table".to_owned()),
+        }
+    }
+
+    pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
+        self.source.relocate_paths(moves, is_folder)
+    }
+
     pub fn from_json(raw: &str) -> Result<Self, String> {
         let mut doc: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        doc.source.normalize_files();
         if doc.views.is_empty() {
             doc.views.push(BaseView::new_table("table", "表格"));
         }
@@ -719,10 +925,12 @@ impl DocumentRow {
 
 /// Pre-normalized [`BaseSource`] predicate hoisted out of row loops.
 pub(crate) struct PreparedSource {
+    mode: BaseSourceMode,
     folder: Option<String>,
     include_subfolders: bool,
     file_kinds: Vec<String>,
     tags_lower: Vec<String>,
+    file_keys: HashSet<String>,
 }
 
 impl PreparedSource {
@@ -742,15 +950,34 @@ impl PreparedSource {
             .iter()
             .map(|t| t.trim().to_lowercase())
             .collect();
+        let file_keys = if source.mode.is_manual() {
+            source
+                .files
+                .iter()
+                .filter_map(|p| BaseSource::normalize_tracked_path(p))
+                .map(|p| normalize_match_key(&p))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         Self {
+            mode: source.mode,
             folder,
             include_subfolders: source.include_subfolders,
             file_kinds,
             tags_lower,
+            file_keys,
         }
     }
 
     pub(crate) fn matches(&self, row: &DocumentRow) -> bool {
+        if self.mode.is_manual() {
+            let Some(norm) = BaseSource::normalize_tracked_path(&row.path) else {
+                return false;
+            };
+            return self.file_keys.contains(&normalize_match_key(&norm));
+        }
+
         if let Some(folder) = self.folder.as_deref() {
             if self.include_subfolders {
                 let matches_exact = path_segment_eq(&row.folder, folder);
@@ -803,6 +1030,14 @@ fn path_segment_eq(a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     } else {
         a == b
+    }
+}
+
+fn normalize_match_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
     }
 }
 
@@ -953,4 +1188,98 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
         return PropertyType::Select;
     }
     PropertyType::Text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(path: &str, kind: FileKind) -> DocumentRow {
+        DocumentRow {
+            path: path.to_owned(),
+            title: title_from_rel_path(path),
+            kind,
+            folder: folder_from_rel_path(path),
+            modified_ms: 0,
+            tags: Vec::new(),
+            backlinks: 0,
+            properties: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_base_json_defaults_to_auto_and_omits_mode_when_serialized() {
+        let legacy = r#"{"version":1,"source":{"folder":"papers","include_subfolders":true},"views":[{"id":"table","name":"默认视图"}]}"#;
+        let doc = BaseDocument::from_json(legacy).unwrap();
+        assert_eq!(doc.source.mode, BaseSourceMode::Auto);
+        assert!(doc.source.files.is_empty());
+        let json = doc.to_json().unwrap();
+        assert!(!json.contains("\"mode\""));
+        assert!(!json.contains("\"files\""));
+    }
+
+    #[test]
+    fn manual_source_matches_only_tracked_files_dedupes_and_skips_bases() {
+        let mut doc = BaseDocument::default_manual([
+            "./papers\\a.pdf",
+            "papers/a.pdf",
+            "drafts/main.tex",
+            "tracking.base",
+        ]);
+        assert_eq!(doc.source.mode, BaseSourceMode::Manual);
+        assert_eq!(doc.source.files, vec!["papers/a.pdf", "drafts/main.tex"]);
+
+        let rows = vec![
+            row("papers/a.pdf", FileKind::Pdf),
+            row("papers/b.pdf", FileKind::Pdf),
+            row("drafts/main.tex", FileKind::Text),
+        ];
+        assert!(row_matches_source(&rows[0], &doc.source));
+        assert!(!row_matches_source(&rows[1], &doc.source));
+        assert!(row_matches_source(&rows[2], &doc.source));
+
+        assert_eq!(doc.source.add_files(["papers/b.pdf", "papers/a.pdf"]), 1);
+        assert!(row_matches_source(&rows[1], &doc.source));
+        assert_eq!(doc.source.remove_files(["drafts\\main.tex"]), 1);
+        assert!(!row_matches_source(&rows[2], &doc.source));
+
+        let roundtrip = BaseDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(roundtrip.source.mode, BaseSourceMode::Manual);
+        assert_eq!(roundtrip.source.files, vec!["papers/a.pdf", "papers/b.pdf"]);
+    }
+
+    #[test]
+    fn relocate_paths_updates_manual_files_and_auto_folder() {
+        let mut manual = BaseDocument::default_manual([
+            "papers/sub/a.pdf",
+            "drafts/main.tex",
+        ]);
+        assert!(manual.relocate_paths(&[("papers".into(), "archive/2026".into())], true));
+        assert_eq!(
+            manual.source.files,
+            vec!["archive/2026/sub/a.pdf", "drafts/main.tex"]
+        );
+        assert!(manual.relocate_paths(
+            &[("drafts/main.tex".into(), "drafts/final.tex".into())],
+            false
+        ));
+        assert_eq!(
+            manual.source.files,
+            vec!["archive/2026/sub/a.pdf", "drafts/final.tex"]
+        );
+        assert!(!manual.relocate_paths(&[("other.md".into(), "x.md".into())], false));
+
+        let mut auto = BaseDocument::default_for_folder(Some("papers/sub"));
+        assert!(auto.relocate_paths(&[("papers".into(), "lit".into())], true));
+        assert_eq!(auto.source.folder.as_deref(), Some("lit/sub"));
+    }
+
+    #[test]
+    fn missing_files_reports_and_prunes_deleted_entries() {
+        let mut doc = BaseDocument::default_manual(["a.md", "gone.pdf", "b.tex"]);
+        let rows = vec![row("a.md", FileKind::Markdown), row("b.tex", FileKind::Text)];
+        assert_eq!(doc.source.missing_files(&rows), vec!["gone.pdf".to_owned()]);
+        assert_eq!(doc.source.prune_missing_files(&rows), 1);
+        assert_eq!(doc.source.files, vec!["a.md", "b.tex"]);
+    }
 }

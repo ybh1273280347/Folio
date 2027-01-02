@@ -17,7 +17,7 @@ use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     database::{
         model::{
-            BaseDocument, BaseSource, BaseView, ColumnKey, FilterCondition,
+            BaseDocument, BaseSource, BaseSourceMode, BaseView, ColumnKey, FilterCondition,
             FilterGroup, FilterLogic, SortRule,
             file_kind_key, format_timestamp_iso_date,
         },
@@ -102,6 +102,17 @@ enum DatabaseToolRequest {
         views: Vec<BaseView>,
         #[serde(default)]
         overwrite: bool,
+    },
+    UpdateBaseFiles {
+        path: String,
+        #[serde(default)]
+        mode: Option<BaseSourceMode>,
+        #[serde(default)]
+        add_files: Vec<String>,
+        #[serde(default)]
+        remove_files: Vec<String>,
+        #[serde(default)]
+        set_files: Option<Vec<String>>,
     },
 }
 
@@ -201,6 +212,21 @@ impl Workspace {
                 properties,
                 views,
                 overwrite,
+                cx,
+            ),
+            DatabaseToolRequest::UpdateBaseFiles {
+                path,
+                mode,
+                add_files,
+                remove_files,
+                set_files,
+            } => self.tool_database_update_base_files(
+                &root,
+                &path,
+                mode,
+                &add_files,
+                &remove_files,
+                set_files.as_deref(),
                 cx,
             ),
         }
@@ -417,7 +443,15 @@ impl Workspace {
         }
 
         let mut doc = BaseDocument::default_for_folder(source.as_ref().and_then(|s| s.folder.as_deref()));
-        if let Some(src) = source {
+        if let Some(mut src) = source {
+            let mut validated_files = Vec::with_capacity(src.files.len());
+            for raw in &src.files {
+                let rel_file = normalize_project_rel_path(raw)?;
+                if !files::is_base(&rel_file) {
+                    validated_files.push(rel_file);
+                }
+            }
+            src.set_files(validated_files);
             doc.source = src;
         }
         if !properties.is_empty() {
@@ -460,6 +494,72 @@ impl Workspace {
             "status": "ok",
             "path": rel,
             "view_count": doc.views.len(),
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tool_database_update_base_files(
+        &mut self,
+        root: &Path,
+        raw_path: &str,
+        mode: Option<BaseSourceMode>,
+        add_files: &[String],
+        remove_files: &[String],
+        set_files: Option<&[String]>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, Failure> {
+        let rel = normalize_base_rel_path(raw_path)?;
+        let full = files::project_path(root, &rel)
+            .map_err(|e| Failure::new("not_found", e.to_string()))?;
+        let text = self
+            .read_base_source(&full)
+            .map_err(|error| base_source_failure(error, "read_failed"))?;
+        let mut doc = BaseDocument::from_json(&text)
+            .map_err(|e| Failure::new("parse_error", format!(".base 解析失败：{e}")))?;
+
+        let validate_list = |items: &[String]| -> Result<Vec<String>, Failure> {
+            let mut out = Vec::with_capacity(items.len());
+            for raw in items {
+                out.push(normalize_project_rel_path(raw)?);
+            }
+            Ok(out)
+        };
+
+        let validated_set = set_files.map(validate_list).transpose()?;
+        let validated_add = validate_list(add_files)?;
+        let validated_remove = validate_list(remove_files)?;
+
+        if let Some(next_mode) = mode {
+            doc.source.mode = next_mode;
+        } else if validated_set.is_some() || !validated_add.is_empty() {
+            doc.source.mode = BaseSourceMode::Manual;
+        }
+        let (added, removed) = if let Some(list) = validated_set {
+            doc.source.set_files(list);
+            (doc.source.files.len(), 0)
+        } else {
+            (
+                doc.source.add_files(validated_add),
+                doc.source.remove_files(validated_remove),
+            )
+        };
+
+        let next_json = doc
+            .to_json()
+            .map_err(|e| Failure::new("serialize_error", e))?;
+        self.overwrite_base_source(&full, &next_json, cx)
+            .map_err(|error| base_source_failure(error, "write_failed"))?;
+        self.mark_database_dirty(cx);
+        cx.notify();
+
+        Ok(json!({
+            "status": "ok",
+            "path": rel,
+            "mode": doc.source.mode,
+            "added": added,
+            "removed": removed,
+            "tracked_count": doc.source.files.len(),
+            "files": doc.source.files,
         }))
     }
 }
@@ -666,6 +766,26 @@ mod tests {
                 assert_eq!(updates[0].tags, Some(vec!["LLM".to_owned()]));
             }
             _ => panic!("expected SetProperties"),
+        }
+
+        let update_req: DatabaseToolRequest = serde_json::from_value(json!({
+            "operation": "update_base_files",
+            "params": {
+                "path": "reading.base",
+                "mode": "manual",
+                "add_files": ["papers/a.pdf", "drafts/main.tex"],
+                "remove_files": ["old.md"]
+            }
+        }))
+        .unwrap();
+        match update_req {
+            DatabaseToolRequest::UpdateBaseFiles { path, mode, add_files, remove_files, .. } => {
+                assert_eq!(path, "reading.base");
+                assert_eq!(mode, Some(BaseSourceMode::Manual));
+                assert_eq!(add_files.len(), 2);
+                assert_eq!(remove_files, vec!["old.md".to_owned()]);
+            }
+            _ => panic!("expected UpdateBaseFiles"),
         }
     }
 }

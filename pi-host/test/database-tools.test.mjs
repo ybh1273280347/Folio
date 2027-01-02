@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Value } from '@sinclair/typebox/value';
 import { databaseTools } from '../tools/workspace/database-tools.mjs';
 
-test('databaseTools registers all 4 tools and forwards validated operations', async () => {
+test('databaseTools registers all 5 tools and forwards validated operations', async () => {
   const calls = [];
   const request = async (operation, params) => {
     calls.push({ operation, params });
@@ -24,6 +24,7 @@ test('databaseTools registers all 4 tools and forwards validated operations', as
       'folio_database_get_properties',
       'folio_database_set_properties',
       'folio_database_create_base',
+      'folio_database_update_base_files',
     ],
   );
 
@@ -65,7 +66,10 @@ test('databaseTools registers all 4 tools and forwards validated operations', as
   const createTool = tools.find(t => t.name === 'folio_database_create_base');
   const createParams = {
     path: 'papers/reading.base',
-    source: { folder: 'papers', include_subfolders: true },
+    source: {
+      mode: 'manual',
+      files: ['papers/attention.md', 'drafts/main.tex'],
+    },
     properties: [{
       key: 'status',
       ty: 'select',
@@ -77,6 +81,17 @@ test('databaseTools registers all 4 tools and forwards validated operations', as
   const createRes = await createTool.execute('c1', createParams);
   assert.equal(createRes.isError, false);
   assert.equal(calls[3].operation, 'create_base');
+
+  const updateFilesTool = tools.find(t => t.name === 'folio_database_update_base_files');
+  const updateFilesParams = {
+    path: 'papers/reading.base',
+    add_files: ['papers/deepseek.pdf'],
+    remove_files: ['drafts/main.tex'],
+  };
+  assert.ok(Value.Check(updateFilesTool.parameters, updateFilesParams));
+  const updateFilesRes = await updateFilesTool.execute('u1', updateFilesParams);
+  assert.equal(updateFilesRes.isError, false);
+  assert.equal(calls[4].operation, 'update_base_files');
 
   const errRes = await queryTool.execute('q-err', { simulateError: true });
   assert.equal(errRes.isError, true);

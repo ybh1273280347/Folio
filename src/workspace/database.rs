@@ -1049,7 +1049,160 @@ impl Workspace {
         if let Err(error) = db.and_then(|db| store::relocate_paths(&db, moves, is_folder)) {
             self.report(error, cx);
         }
+        self.relocate_base_files(moves, is_folder, cx);
         self.mark_database_dirty(cx);
+    }
+
+    fn relocate_base_files(
+        &mut self,
+        moves: &[(String, String)],
+        is_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if moves.is_empty() {
+            return;
+        }
+        let open_bases: BTreeSet<String> = self
+            .documents
+            .tracked_paths()
+            .filter(|path| files::is_base(path))
+            .cloned()
+            .collect();
+        for path in &open_bases {
+            let Some(buffer) = self.documents.open_buffer(path) else {
+                continue;
+            };
+            if buffer.is_deleted() {
+                continue;
+            }
+            let Ok(mut doc) = BaseDocument::from_json(buffer.text()) else {
+                continue;
+            };
+            if doc.relocate_paths(moves, is_folder)
+                && let Ok(next_json) = doc.to_json()
+            {
+                self.edit_base_document(path, next_json, cx);
+            }
+        }
+
+        let Some(project) = self.projects.directory() else {
+            return;
+        };
+        let root = project.root_path();
+        let closed_bases: Vec<String> = self
+            .tree
+            .files()
+            .iter()
+            .filter(|f| f.kind == FileKind::Base && !open_bases.contains(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        for rel_path in closed_bases {
+            if let Ok(disk) = files::read_document(&root, &rel_path)
+                && let Ok(mut doc) = BaseDocument::from_json(&disk.text)
+                && doc.relocate_paths(moves, is_folder)
+                && let Ok(next_json) = doc.to_json()
+            {
+                match files::save_document(&root, &rel_path, &next_json, &disk.revision) {
+                    Ok(Ok(_)) => {
+                        self.documents.record_local_write(&root.join(&rel_path));
+                    }
+                    Ok(Err(_)) => self.report(
+                        format!("数据库文件已被外部修改，未更新路径引用：{rel_path}"),
+                        cx,
+                    ),
+                    Err(error) => self.report(error, cx),
+                }
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn mutate_base_file_source(
+        &mut self,
+        base_rel: &str,
+        mutate: impl FnOnce(&mut BaseDocument) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let rel = base_rel.replace('\\', "/");
+        if let Some(buffer) = self.documents.open_buffer(&rel) {
+            if buffer.is_deleted() || buffer.conflict().is_some() {
+                return Err("请先处理已打开 .base 文件的草稿或冲突。".to_owned());
+            }
+            let mut doc = BaseDocument::from_json(buffer.text())
+                .map_err(|e| format!(".base 解析失败：{e}"))?;
+            if !mutate(&mut doc) {
+                return Ok(false);
+            }
+            let next_json = doc.to_json()?;
+            self.edit_base_document(&rel, next_json, cx);
+            return Ok(true);
+        }
+        let Some(project) = self.projects.directory() else {
+            return Err(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get().to_owned());
+        };
+        let root = project.root_path();
+        let disk = files::read_document(&root, &rel).map_err(|e| e.to_string())?;
+        let mut doc =
+            BaseDocument::from_json(&disk.text).map_err(|e| format!(".base 解析失败：{e}"))?;
+        if !mutate(&mut doc) {
+            return Ok(false);
+        }
+        let next_json = doc.to_json()?;
+        match files::save_document(&root, &rel, &next_json, &disk.revision) {
+            Ok(Ok(_)) => {
+                self.documents.record_local_write(&root.join(&rel));
+                Ok(true)
+            }
+            Ok(Err(_)) => Err("磁盘文件已变化，请重新读取后再试。".to_owned()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub(in crate::workspace) fn add_files_to_base_file(
+        &mut self,
+        base_rel: &str,
+        file_paths: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let mut added = 0usize;
+        self.mutate_base_file_source(
+            base_rel,
+            |doc| {
+                let mut changed = false;
+                if !doc.source.is_manual() {
+                    doc.source.mode = crate::database::model::BaseSourceMode::Manual;
+                    changed = true;
+                }
+                added = doc.source.add_files(file_paths);
+                changed || added > 0
+            },
+            cx,
+        )?;
+        Ok(added)
+    }
+
+    pub(in crate::workspace) fn create_manual_base_with_files(
+        &mut self,
+        folder: Option<&str>,
+        suggested_name: &str,
+        file_paths: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let Some(project) = self.projects.directory() else {
+            return Err(io::Error::other(
+                crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
+            ));
+        };
+        let doc = BaseDocument::default_manual(file_paths);
+        let json = doc.to_json().map_err(io::Error::other)?;
+        let root = project.root_path();
+        let file = files::create_unique_base_in(&root, folder, suggested_name, &json)?;
+        self.tree.insert_file(file.clone());
+        self.documents.record_local_tree_path(&root.join(&file.path));
+        self.expand_ancestors(&file.path);
+        self.mark_database_dirty(cx);
+        self.schedule_rag_sync();
+        self.open_file(&file, window, cx)
     }
 
 }
