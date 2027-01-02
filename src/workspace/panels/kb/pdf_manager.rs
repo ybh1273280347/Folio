@@ -722,13 +722,15 @@ impl Workspace {
                     };
 
                     if !use_book_tiles {
+                        let narrow_bg = if checked {
+                            mix_color(palette.surface, palette.accent, 0.08)
+                        } else {
+                            gpui_kit::rgba(0x00000000)
+                        };
                         div()
                             .id(SharedString::from(format!("pdf-mgr-row-{idx}")))
-                            .rounded(RADIUS.card)
-                            .border_1()
-                            .border_color(row_border)
-                            .bg(row_bg)
-                            .shadow(card_shadow.clone())
+                            .when(idx > 0, |el| el.border_t_1().border_color(palette.subtle_divider()))
+                            .bg(narrow_bg)
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -909,8 +911,6 @@ impl Workspace {
                                             .py(SPACING.inline_tight)
                                             .rounded(RADIUS.chip)
                                             .bg(fg_alpha(palette.surface, 0.90))
-                                            .border_1()
-                                            .border_color(fg_alpha(palette.border, 0.8))
                                             .text_size(px(t.micro))
                                             .font_medium()
                                             .text_color(tier_color)
@@ -927,8 +927,6 @@ impl Workspace {
                                                 .right(SPACING.inline)
                                                 .rounded(RADIUS.chip)
                                                 .bg(fg_alpha(palette.surface, 0.92))
-                                                .border_1()
-                                                .border_color(fg_alpha(palette.border, 0.8))
                                                 .flex()
                                                 .children(ignore_btn)
                                                 .children(action_btn),
@@ -1000,7 +998,6 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(SPACING.inline)
                     .children(cards)
                     .into_any_element()
             } else {
@@ -1023,10 +1020,17 @@ impl Workspace {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&pdf_scroll)
-                        .bg(canvas_bg)
-                        .p(SPACING.inset)
-                        .pr(px(16.))
-                        .pb(SPACING.inset_surface)
+                        .bg(if use_book_tiles {
+                            canvas_bg
+                        } else {
+                            gpui_kit::rgb(palette.surface).into()
+                        })
+                        .when(use_book_tiles, |el| {
+                            el.p(SPACING.inset).pr(px(16.)).pb(SPACING.inset_surface)
+                        })
+                        .when(!use_book_tiles, |el| {
+                            el.py(SPACING.inline_tight).pr(px(12.)).pb(SPACING.inset_surface)
+                        })
                         .child(layout_el),
                 )
                 .child(
@@ -1050,6 +1054,7 @@ impl Workspace {
         let accurate_disabled = selected_count == 0 || ocr_active;
         let export_disabled = selected_exportable_count == 0;
         let fill_is_primary = only_ocr_count > 0 && !ocr_active;
+        let refine_is_primary = !fill_is_primary && selected_count > 0 && !ocr_active;
 
         let footer_left: AnyElement = if ocr_active {
             div()
@@ -1126,23 +1131,13 @@ impl Workspace {
                                 .font_medium()
                                 .bg(if fill_disabled {
                                     fg_alpha(palette.text, 0.06)
-                                } else if fill_is_primary {
+                                } else {
                                     gpui_kit::rgb(palette.accent).into()
-                                } else {
-                                    gpui_kit::rgb(palette.surface).into()
-                                })
-                                .border_1()
-                                .border_color(if fill_is_primary {
-                                    gpui_kit::rgb(palette.accent)
-                                } else {
-                                    gpui_kit::rgb(palette.border)
                                 })
                                 .text_color(if fill_disabled {
                                     fg_alpha(palette.muted, 0.6)
-                                } else if fill_is_primary {
-                                    gpui_kit::rgb(palette.on_accent).into()
                                 } else {
-                                    gpui_kit::rgb(palette.text).into()
+                                    gpui_kit::rgb(palette.on_accent).into()
                                 })
                                 .when(!fill_disabled, |el| {
                                     el.cursor_pointer()
@@ -1162,9 +1157,9 @@ impl Workspace {
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
                                 .rounded(RADIUS.chip)
-                                .border_1()
-                                .border_color(gpui_kit::rgb(palette.border))
-                                .bg(gpui_kit::rgb(palette.surface))
+                                .when(refine_is_primary, |el| {
+                                    el.px(SPACING.inset).bg(gpui_kit::rgb(palette.accent))
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline_tight)
@@ -1172,12 +1167,20 @@ impl Workspace {
                                 .font_medium()
                                 .text_color(if accurate_disabled {
                                     fg_alpha(palette.muted, 0.6)
+                                } else if refine_is_primary {
+                                    gpui_kit::rgb(palette.on_accent).into()
                                 } else {
-                                    gpui_kit::rgb(palette.text).into()
+                                    gpui_kit::rgb(palette.muted).into()
                                 })
                                 .when(!accurate_disabled, |el| {
                                     el.cursor_pointer()
-                                        .hover(move |s| s.bg(hover_bg))
+                                        .hover(move |s| {
+                                            if refine_is_primary {
+                                                s.opacity(0.9)
+                                            } else {
+                                                s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text))
+                                            }
+                                        })
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             app.run_pdf_ocr_batch(
                                                 selected_paths_for_run.clone(),
@@ -1197,25 +1200,24 @@ impl Workspace {
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
                                 .rounded(RADIUS.chip)
-                                .border_1()
-                                .border_color(gpui_kit::rgb(palette.border))
-                                .bg(gpui_kit::rgb(palette.surface))
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline_tight)
                                 .text_size(px(t.body))
                                 .font_medium()
                                 .text_color(if export_disabled {
-                                    fg_alpha(palette.muted, 0.55)
+                                    fg_alpha(palette.muted, 0.48)
                                 } else {
-                                    gpui_kit::rgb(palette.text).into()
+                                    gpui_kit::rgb(palette.muted).into()
                                 })
                                 .when(export_disabled, |el| {
                                     el.folio_tooltip("kb-pdf-list", rp::KB_EXPORT_UNAVAILABLE_TIP.get())
                                 })
                                 .when(!export_disabled, |el| {
                                     el.cursor_pointer()
-                                        .hover(move |s| s.bg(hover_bg))
+                                        .hover(move |s| {
+                                            s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text))
+                                        })
                                         .on_click(cx.listener(|app, _, _, cx| {
                                             app.export_selected_pdf_markdowns(cx);
                                         }))
@@ -1231,9 +1233,7 @@ impl Workspace {
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
                                 .rounded(RADIUS.chip)
-                                .border_1()
-                                .border_color(mix_color(palette.border, palette.danger, 0.35))
-                                .bg(mix_color(palette.surface, palette.danger, 0.08))
+                                .bg(mix_color(palette.surface, palette.danger, 0.10))
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline_tight)
@@ -1241,7 +1241,7 @@ impl Workspace {
                                 .font_medium()
                                 .text_color(gpui_kit::rgb(palette.danger))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(mix_color(palette.surface, palette.danger, 0.16)))
+                                .hover(move |s| s.bg(mix_color(palette.surface, palette.danger, 0.18)))
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.cancel_all_pdf_ocr(cx);
                                 }))
