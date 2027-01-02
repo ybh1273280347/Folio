@@ -127,6 +127,36 @@ pub fn create_drawio_in(root: &Path, folder: Option<&str>) -> io::Result<Project
     create_untitled_in(root, folder, crate::i18n::workspace::untitled_drawio)
 }
 
+/// Create a new `.card.md` file inside `folder` (creating missing parent folders inside `root`),
+/// deduplicating same-second collisions automatically via `create_initialized_in`.
+pub(crate) fn create_card_in(
+    root: &Path,
+    folder: Option<&str>,
+    stem: &str,
+    content: &str,
+) -> io::Result<ProjectFile> {
+    let normalized_folder = folder
+        .map(|f| f.trim().replace('\\', "/").trim_matches('/').to_owned())
+        .filter(|f| !f.is_empty());
+    if let Some(dir) = normalized_folder.as_deref() {
+        match create_folder(root, dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let stem = stem.to_owned();
+    create_initialized_in(
+        root,
+        normalized_folder.as_deref(),
+        move |number| match number {
+            None => format!("{stem}.card.md"),
+            Some(index) => format!("{stem}-{index}.card.md"),
+        },
+        content,
+    )
+}
+
 pub(crate) fn create_initialized_in(
     root: &Path,
     folder: Option<&str>,
@@ -796,5 +826,18 @@ mod tests {
         assert_eq!(into_self.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let into_child = copy_project_folder(temp.path(), "src_dir", "src_dir/sub", false, "Copy");
         assert_eq!(into_child.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn create_card_in_creates_missing_folder_and_deduplicates_name() {
+        let temp = tempdir().unwrap();
+        let first = create_card_in(temp.path(), Some("Cards/Sub"), "20270102-144000", "hello\n").unwrap();
+        assert_eq!(first.kind, FileKind::Markdown);
+        assert_eq!(first.path, "Cards/Sub/20270102-144000.card.md");
+        assert_eq!(fs::read_to_string(temp.path().join(&first.path)).unwrap(), "hello\n");
+
+        let second = create_card_in(temp.path(), Some("Cards/Sub"), "20270102-144000", "world\n").unwrap();
+        assert_eq!(second.path, "Cards/Sub/20270102-144000-2.card.md");
+        assert_eq!(fs::read_to_string(temp.path().join(&second.path)).unwrap(), "world\n");
     }
 }

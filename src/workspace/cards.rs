@@ -240,36 +240,24 @@ impl Workspace {
             .directory()
             .ok_or_else(|| io::Error::other(crate::i18n::cards::err_no_workspace_for_cards()))?;
         let root = project.root_path();
-        let dir_rel = self.settings.cards_directory.trim().trim_matches('/');
+        let dir_rel = self.settings.cards_directory.trim().replace('\\', "/");
+        let dir_rel = dir_rel.trim_matches('/');
         let dir_rel = if dir_rel.is_empty() { "Cards" } else { dir_rel };
-        let dir_abs = files::project_path(&root, dir_rel)?;
-        fs::create_dir_all(&dir_abs)?;
 
         let base_name = generate_card_filename();
-        let stem = base_name
-            .strip_suffix(".card.md")
-            .unwrap_or("card");
-        let mut candidate_rel = format!("{dir_rel}/{base_name}");
-        let mut suffix = 1usize;
-        while root.join(&candidate_rel).exists() {
-            candidate_rel = format!("{dir_rel}/{stem}-{suffix}.card.md");
-            suffix += 1;
-        }
-
+        let stem = base_name.strip_suffix(".card.md").unwrap_or("card");
         let created_iso = current_iso_timestamp();
         let content = build_new_card_source(body, color, &[], &created_iso);
-        let full = files::project_path(&root, &candidate_rel)?;
-        fs::write(&full, content.as_bytes())?;
+        let created = files::create_card_in(&root, Some(dir_rel), stem, &content)?;
+        let full = files::project_path(&root, &created.path)?;
 
-        self.tree.insert_file(ProjectFile {
-            path: candidate_rel.clone(),
-            kind: FileKind::Markdown,
-        });
+        self.tree.insert_folder(dir_rel);
+        self.tree.insert_file(created.clone());
         self.documents.record_local_tree_path(&full);
         self.documents.record_local_write(&full);
-        self.sync_markdown_links_from_text(&candidate_rel, &content, cx);
-        self.sync_tags_from_markdown_text(&candidate_rel, &content, cx);
-        self.mark_database_file_dirty(&candidate_rel, cx);
+        self.sync_markdown_links_from_text(&created.path, &content, cx);
+        self.sync_tags_from_markdown_text(&created.path, &content, cx);
+        self.mark_database_file_dirty(&created.path, cx);
         self.mark_graph_dirty(cx);
         self.schedule_rag_sync();
         self.refresh_cards_data(cx);
