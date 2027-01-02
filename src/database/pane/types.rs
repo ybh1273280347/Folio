@@ -139,6 +139,7 @@ pub enum DatabaseEvent {
         folder: String,
         source_project: String,
     },
+    PruneMissingFiles(Vec<String>),
     RequestRefresh,
     ToggleFullscreen,
     Focus,
@@ -226,8 +227,7 @@ pub(crate) struct ColumnDropSettle {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DatabaseRowDrag {
-    pub(crate) anchor_path: String,
-    pub(crate) use_selection: bool,
+    pub(crate) owner: gpui::EntityId,
     pub(crate) count: usize,
 }
 

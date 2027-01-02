@@ -250,7 +250,7 @@ impl Workspace {
                     return div()
                         .id(SharedString::from(format!("default-file-{key}")))
                         .group(row_group.clone())
-                        .on_drag(crate::terminal::DraggedPaths(vec![full], None), move |paths, offset, _, cx| {
+                        .on_drag(crate::files::DraggedPaths(vec![full], None), move |paths, offset, _, cx| {
                             dragging.store(true, Ordering::Relaxed);
                             dragging_files.store(true, Ordering::Relaxed);
                             can_split.store(
@@ -390,7 +390,7 @@ impl Workspace {
                         .join(path);
                     let deleted = path.clone();
                     let app = cx.entity();
-                    let folder_drag = crate::terminal::DraggedFolder(
+                    let folder_drag = crate::files::DraggedFolder(
                         path.clone(),
                         self.projects.directory().expect("folder has project").id.clone(),
                         full.clone(),
@@ -709,7 +709,7 @@ impl Workspace {
                     // presses bubble up to file-tree-scroll for marquee selection.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .group(row_group.clone())
-                    .on_drag(crate::terminal::DraggedPaths(dragged_paths, Some(drag_project)), move |paths, offset, _, cx| {
+                    .on_drag(crate::files::DraggedPaths(dragged_paths, Some(drag_project)), move |paths, offset, _, cx| {
                         dragging.store(true, Ordering::Relaxed);
                         dragging_files.store(true, Ordering::Relaxed);
                         can_split.store(
@@ -912,7 +912,9 @@ impl Workspace {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            let manual_bases = app_ref.manual_base_files_in_project();
+                            let manual_bases = app_ref.projects.directory().map(|project| {
+                                (project.id.clone(), app_ref.manual_base_files_in_project())
+                            });
                             (
                                 is_sel && count > 1,
                                 count,
@@ -1010,11 +1012,12 @@ impl Workspace {
                                             });
                                         }),
                                 )
-                                .when(!selected_non_base.is_empty(), |menu| {
+                                .when_some(manual_bases.clone().filter(|_| !selected_non_base.is_empty()), |menu, (project_id, bases)| {
                                     menu.item(Workspace::add_to_database_submenu(
                                         app.clone(),
+                                        project_id,
                                         selected_non_base.clone(),
-                                        manual_bases.clone(),
+                                        bases,
                                     ))
                                 })
                                 .when(has_selected_tex, |menu| {
@@ -1193,11 +1196,12 @@ impl Workspace {
                                         }),
                                 )
                             })
-                            .when(!files::is_base(&rename), |menu| {
+                            .when_some(manual_bases.filter(|_| !files::is_base(&rename)), |menu, (project_id, bases)| {
                                 menu.item(Workspace::add_to_database_submenu(
                                     app.clone(),
+                                    project_id,
                                     vec![rename.clone()],
-                                    manual_bases.clone(),
+                                    bases,
                                 ))
                             })
                             .item(
@@ -1676,7 +1680,7 @@ impl Workspace {
         let trash_bounds = self.tree.trash_bounds.clone();
         let attach_trash_drop = |el: Stateful<Div>| {
             el.on_drop(cx.listener(
-                |app, dragged: &crate::terminal::DraggedPaths, window, cx| {
+                |app, dragged: &crate::files::DraggedPaths, window, cx| {
                     if dragged.1.is_none() {
                         app.report(crate::i18n::workspace::ERR_LOOSE_FILE_NO_DELETE.get(), cx);
                         return;
@@ -1707,7 +1711,7 @@ impl Workspace {
                 },
             ))
             .on_drop(cx.listener(
-                |app, dragged: &crate::terminal::DraggedFolder, window, cx| {
+                |app, dragged: &crate::files::DraggedFolder, window, cx| {
                     if app
                         .projects
                         .directory()
@@ -1751,10 +1755,10 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .gap(SPACING.inline)
-                            .drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+                            .drag_over::<crate::files::DraggedPaths>(move |style, _, _, _| {
                                 style.bg(drag_over_tint)
                             })
-                            .drag_over::<crate::terminal::DraggedFolder>(move |style, _, _, _| {
+                            .drag_over::<crate::files::DraggedFolder>(move |style, _, _, _| {
                                 style.bg(drag_over_tint)
                             })
                             .child(crate::ui::icon(IconName::Trash).size(px(14.)))

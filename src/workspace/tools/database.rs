@@ -466,7 +466,9 @@ impl Workspace {
             .map_err(|e| Failure::new("serialize_error", e))?;
         let write_error = |error: io::Error| Failure::new("write_failed", error.to_string());
         if overwrite && full.exists() {
-            self.overwrite_base_source(&full, &json, cx)
+            let snapshot = self.writable_base_snapshot(&full)
+                .map_err(|error| base_source_failure(error, "read_failed"))?;
+            self.overwrite_base_source(&full, &json, &snapshot.revision, cx)
                 .map_err(|error| base_source_failure(error, "write_failed"))?;
         } else {
             fs::create_dir_all(full.parent().expect(".base file has a parent")).map_err(write_error)?;
@@ -511,16 +513,21 @@ impl Workspace {
         let rel = normalize_base_rel_path(raw_path)?;
         let full = files::project_path(root, &rel)
             .map_err(|e| Failure::new("not_found", e.to_string()))?;
-        let text = self
-            .read_base_source(&full)
+        let snapshot = self
+            .writable_base_snapshot(&full)
             .map_err(|error| base_source_failure(error, "read_failed"))?;
-        let mut doc = BaseDocument::from_json(&text)
+        let mut doc = BaseDocument::from_json(&snapshot.text)
             .map_err(|e| Failure::new("parse_error", format!(".base 解析失败：{e}")))?;
+        let previous = doc.source.clone();
 
         let validate_list = |items: &[String]| -> Result<Vec<String>, Failure> {
             let mut out = Vec::with_capacity(items.len());
             for raw in items {
-                out.push(normalize_project_rel_path(raw)?);
+                let path = normalize_project_rel_path(raw)?;
+                if files::is_base(&path) || BaseSource::normalize_tracked_path(&path).is_none() {
+                    return Err(Failure::new("invalid_path", format!("不能跟踪此路径：{raw}")));
+                }
+                out.push(path);
             }
             Ok(out)
         };
@@ -534,23 +541,20 @@ impl Workspace {
         } else if validated_set.is_some() || !validated_add.is_empty() {
             doc.source.mode = BaseSourceMode::Manual;
         }
-        let (added, removed) = if let Some(list) = validated_set {
+        if let Some(list) = validated_set {
             doc.source.set_files(list);
-            (doc.source.files.len(), 0)
         } else {
-            (
-                doc.source.add_files(validated_add),
-                doc.source.remove_files(validated_remove),
-            )
-        };
-
-        let next_json = doc
-            .to_json()
-            .map_err(|e| Failure::new("serialize_error", e))?;
-        self.overwrite_base_source(&full, &next_json, cx)
-            .map_err(|error| base_source_failure(error, "write_failed"))?;
-        self.mark_database_dirty(cx);
-        cx.notify();
+            doc.source.add_files(validated_add);
+            doc.source.remove_files(validated_remove);
+        }
+        let (added, removed) = doc.source.membership_delta(&previous);
+        if doc.source != previous {
+            let next_json = doc.source.patch_json(&snapshot.text, &previous)
+                .map_err(|e| Failure::new("serialize_error", e))?;
+            self.overwrite_base_source(&full, &next_json, &snapshot.revision, cx)
+                .map_err(|error| base_source_failure(error, "write_failed"))?;
+            cx.notify();
+        }
 
         Ok(json!({
             "status": "ok",

@@ -4,6 +4,7 @@ mod columns_note;
 mod filter;
 mod quick_filter;
 mod sort_group;
+mod file_picker;
 mod source;
 
 use gpui_kit::{component::input::Input, *};

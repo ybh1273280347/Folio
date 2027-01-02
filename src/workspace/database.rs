@@ -1,9 +1,12 @@
 //! Workspace coordination for `.base` tabs, instant folder/project database views,
 //! property write-back, and path relocation.
 
+mod tracking;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -395,6 +398,7 @@ impl Workspace {
         pane.update(cx, |pane, cx| {
             pane.set_snapshot(
                 self.database.rows.clone(),
+                self.database.rows_current,
                 self.tags.snapshot().tags.clone(),
                 self.database.schemas.clone(),
                 self.tree.folders().to_vec(),
@@ -809,6 +813,26 @@ impl Workspace {
                     self.drop_folder_into_database_pane(pane, folder, source_project, cx);
                 }
             }
+            DatabaseEvent::PruneMissingFiles(paths) => {
+                if let Some(pane) = source_pane
+                    && let Some(project) = self.projects.directory()
+                    && self.database.rows_current
+                {
+                    let root = project.root_path();
+                    let mut missing = Vec::new();
+                    for path in paths {
+                        match root.join(path).try_exists() {
+                            Ok(false) => missing.push(path.clone()),
+                            Ok(true) => {}
+                            Err(error) => {
+                                self.report(error, cx);
+                                return;
+                            }
+                        }
+                    }
+                    pane.update(cx, |pane, cx| pane.remove_tracked_files(&missing, cx));
+                }
+            }
             DatabaseEvent::RequestRefresh => {
                 self.database.invalidate_rows();
                 self.refresh_database_data(cx);
@@ -1025,15 +1049,19 @@ impl Workspace {
             Some(num) => format!("{stem} {num}.{clean_ext}"),
         };
         let file = match clean_ext.as_str() {
+            "md" => {
+                let (file, mut handle) = files::create_untitled_open(&root, folder, make_name)?;
+                let title = title_from_rel_path(&file.path);
+                let content = build_new_markdown_with_frontmatter(&title, properties);
+                if let Err(error) = handle.write_all(content.as_bytes()) {
+                    self.report(format!("已创建 {}，正文写入失败：{error}", file.path), cx);
+                }
+                file
+            }
             "canvas" => super::documents::create_canvas_in(&root, folder, make_name)?,
             "base" => super::documents::create_base_in(&root, folder, make_name)?,
             _ => files::create_untitled_in(&root, folder, make_name)?,
         };
-        if clean_ext == "md" {
-            let display_title = title_from_rel_path(&file.path);
-            let content = build_new_markdown_with_frontmatter(&display_title, properties);
-            fs::write(files::project_path(&root, &file.path)?, content)?;
-        }
         let full = root.join(&file.path);
         self.tree.insert_file(file.clone());
         if let Some(dir) = normalized_folder.as_deref() {
@@ -1052,8 +1080,11 @@ impl Workspace {
             let changes: Vec<_> = properties.iter()
                 .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value)))
                 .collect();
-            store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &full, &changes)
-                .map_err(io::Error::other)?;
+            if let Err(error) = store::set_non_md_properties(
+                &storage::project_metadata_path(&root), &file.path, &full, &changes,
+            ) {
+                self.report(format!("已创建 {}，属性写入失败：{error}", file.path), cx);
+            }
         }
         if open_in_reading_pane {
             self.open_reading_pane(&file, window, cx);
@@ -1077,348 +1108,4 @@ impl Workspace {
         self.relocate_base_files(moves, is_folder, cx);
         self.mark_database_dirty(cx);
     }
-
-    fn relocate_base_files(
-        &mut self,
-        moves: &[(String, String)],
-        is_folder: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if moves.is_empty() {
-            return;
-        }
-        let open_bases: BTreeSet<String> = self
-            .documents
-            .tracked_paths()
-            .filter(|path| files::is_base(path))
-            .cloned()
-            .collect();
-        for path in &open_bases {
-            let Some(buffer) = self.documents.open_buffer(path) else {
-                continue;
-            };
-            if buffer.is_deleted() {
-                continue;
-            }
-            let Ok(mut doc) = BaseDocument::from_json(buffer.text()) else {
-                continue;
-            };
-            if doc.relocate_paths(moves, is_folder)
-                && let Ok(next_json) = doc.to_json()
-            {
-                self.edit_base_document(path, next_json, cx);
-            }
-        }
-
-        let Some(project) = self.projects.directory() else {
-            return;
-        };
-        let root = project.root_path();
-        let closed_bases: Vec<String> = self
-            .tree
-            .files()
-            .iter()
-            .filter(|f| f.kind == FileKind::Base && !open_bases.contains(&f.path))
-            .map(|f| f.path.clone())
-            .collect();
-        for rel_path in closed_bases {
-            if let Ok(disk) = files::read_document(&root, &rel_path)
-                && let Ok(mut doc) = BaseDocument::from_json(&disk.text)
-                && doc.relocate_paths(moves, is_folder)
-                && let Ok(next_json) = doc.to_json()
-            {
-                match files::save_document(&root, &rel_path, &next_json, &disk.revision) {
-                    Ok(Ok(_)) => {
-                        self.documents.record_local_write(&root.join(&rel_path));
-                    }
-                    Ok(Err(_)) => self.report(
-                        format!("数据库文件已被外部修改，未更新路径引用：{rel_path}"),
-                        cx,
-                    ),
-                    Err(error) => self.report(error, cx),
-                }
-            }
-        }
-    }
-
-    pub(in crate::workspace) fn mutate_base_file_source(
-        &mut self,
-        base_rel: &str,
-        mutate: impl FnOnce(&mut BaseDocument) -> bool,
-        cx: &mut Context<Self>,
-    ) -> Result<bool, String> {
-        let rel = base_rel.replace('\\', "/");
-        if let Some(buffer) = self.documents.open_buffer(&rel) {
-            if buffer.is_deleted() || buffer.conflict().is_some() {
-                return Err("请先处理已打开 .base 文件的草稿或冲突。".to_owned());
-            }
-            let mut doc = BaseDocument::from_json(buffer.text())
-                .map_err(|e| format!(".base 解析失败：{e}"))?;
-            if !mutate(&mut doc) {
-                return Ok(false);
-            }
-            let next_json = doc.to_json()?;
-            self.edit_base_document(&rel, next_json, cx);
-            return Ok(true);
-        }
-        let Some(project) = self.projects.directory() else {
-            return Err(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get().to_owned());
-        };
-        let root = project.root_path();
-        let disk = files::read_document(&root, &rel).map_err(|e| e.to_string())?;
-        let mut doc =
-            BaseDocument::from_json(&disk.text).map_err(|e| format!(".base 解析失败：{e}"))?;
-        if !mutate(&mut doc) {
-            return Ok(false);
-        }
-        let next_json = doc.to_json()?;
-        match files::save_document(&root, &rel, &next_json, &disk.revision) {
-            Ok(Ok(_)) => {
-                self.documents.record_local_write(&root.join(&rel));
-                Ok(true)
-            }
-            Ok(Err(_)) => Err("磁盘文件已变化，请重新读取后再试。".to_owned()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    pub(in crate::workspace) fn add_files_to_base_file(
-        &mut self,
-        base_rel: &str,
-        file_paths: &[String],
-        cx: &mut Context<Self>,
-    ) -> Result<usize, String> {
-        let mut added = 0usize;
-        self.mutate_base_file_source(
-            base_rel,
-            |doc| {
-                let mut changed = false;
-                if !doc.source.is_manual() {
-                    doc.source.mode = crate::database::model::BaseSourceMode::Manual;
-                    changed = true;
-                }
-                added = doc.source.add_files(file_paths);
-                changed || added > 0
-            },
-            cx,
-        )?;
-        Ok(added)
-    }
-
-    pub(in crate::workspace) fn create_manual_base_with_files(
-        &mut self,
-        folder: Option<&str>,
-        suggested_name: &str,
-        file_paths: &[String],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> io::Result<()> {
-        let Some(project) = self.projects.directory() else {
-            return Err(io::Error::other(
-                crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
-            ));
-        };
-        let doc = BaseDocument::default_manual(file_paths);
-        let json = doc.to_json().map_err(io::Error::other)?;
-        let root = project.root_path();
-        let file = files::create_unique_base_in(&root, folder, suggested_name, &json)?;
-        self.tree.insert_file(file.clone());
-        self.documents.record_local_tree_path(&root.join(&file.path));
-        self.expand_ancestors(&file.path);
-        self.mark_database_dirty(cx);
-        self.schedule_rag_sync();
-        self.open_file(&file, window, cx)
-    }
-
-    pub(super) fn has_visible_manual_base_pane(&self, cx: &App) -> bool {
-        if let Some(pane) = self.documents.active_base_pane()
-            && pane.read(cx).document().source.is_manual()
-        {
-            return true;
-        }
-        self.documents.reading_panes().iter().any(|path| {
-            self.documents
-                .reading_base_pane(path)
-                .is_some_and(|pane| pane.read(cx).document().source.is_manual())
-        })
-    }
-
-    fn drop_paths_into_database_pane(
-        &mut self,
-        pane: &Entity<DatabasePane>,
-        paths: &[PathBuf],
-        source_project: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        if !pane.read(cx).document().source.is_manual() {
-            return;
-        }
-        let Some(project) = self.projects.directory() else {
-            self.report(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(), cx);
-            return;
-        };
-        if let Some(src) = source_project
-            && project.id != src
-        {
-            self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
-            return;
-        }
-        let root = project.root_path();
-        let mut rel_paths = Vec::new();
-        for path in paths {
-            let Ok(relative) = path.strip_prefix(&root) else {
-                self.report(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get(), cx);
-                continue;
-            };
-            if !path.is_file() {
-                continue;
-            }
-            let rel = relative.to_string_lossy().replace('\\', "/");
-            if !files::is_base(&rel) {
-                rel_paths.push(rel);
-            }
-        }
-        if !rel_paths.is_empty() {
-            pane.update(cx, |pane, cx| {
-                pane.add_tracked_files(rel_paths, cx);
-            });
-        }
-    }
-
-    fn drop_folder_into_database_pane(
-        &mut self,
-        pane: &Entity<DatabasePane>,
-        folder: &str,
-        source_project: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.projects.directory() else {
-            self.report(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(), cx);
-            return;
-        };
-        if project.id != source_project {
-            self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
-            return;
-        }
-        let norm_folder = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
-        if pane.read(cx).document().source.is_manual() {
-            let prefix = format!("{norm_folder}/");
-            let matching: Vec<String> = self
-                .tree
-                .files()
-                .iter()
-                .filter(|f| f.kind != FileKind::Base)
-                .map(|f| f.path.replace('\\', "/"))
-                .filter(|rel| {
-                    if norm_folder.is_empty() {
-                        true
-                    } else if cfg!(windows) {
-                        rel.len() > prefix.len()
-                            && rel
-                                .get(..prefix.len())
-                                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
-                    } else {
-                        rel.starts_with(&prefix)
-                    }
-                })
-                .collect();
-            if !matching.is_empty() {
-                pane.update(cx, |pane, cx| {
-                    pane.add_tracked_files(matching, cx);
-                });
-            }
-        } else {
-            pane.update(cx, |pane, cx| {
-                pane.set_source_folder((!norm_folder.is_empty()).then_some(norm_folder), cx);
-            });
-        }
-    }
-
-    pub(in crate::workspace) fn manual_base_files_in_project(&self) -> Vec<(String, String)> {
-        let Some(project) = self.projects.directory() else {
-            return Vec::new();
-        };
-        let root = project.root_path();
-        let mut out = Vec::new();
-        for file in self.tree.files().iter().filter(|f| f.kind == FileKind::Base) {
-            let text = self
-                .documents
-                .open_buffer(&file.path)
-                .filter(|buf| !buf.is_deleted())
-                .map(|buf| buf.text().to_owned())
-                .or_else(|| fs::read_to_string(root.join(&file.path)).ok());
-            let Some(json) = text else {
-                continue;
-            };
-            let Ok(doc) = BaseDocument::from_json(&json) else {
-                continue;
-            };
-            if doc.source.is_manual() {
-                let label = title_from_rel_path(&file.path);
-                out.push((file.path.clone(), label));
-            }
-        }
-        out
-    }
-
-    pub(in crate::workspace) fn add_to_database_submenu(
-        app: Entity<Self>,
-        target_paths: Vec<String>,
-        manual_bases: Vec<(String, String)>,
-    ) -> crate::ui::FolioMenuItem {
-        use crate::i18n::database as i18n_db;
-        use crate::ui::FolioMenuItem;
-        use gpui_kit::assets::IconName;
-
-        FolioMenuItem::submenu(i18n_db::MENU_ADD_TO_DATABASE.get(), move |mut sub| {
-            sub = sub.min_w(px(212.));
-            let has_existing = !manual_bases.is_empty();
-            for (base_rel, base_title) in &manual_bases {
-                let add_app = app.clone();
-                let base_rel = base_rel.clone();
-                let paths = target_paths.clone();
-                sub = sub.item(
-                    FolioMenuItem::new(base_title.clone())
-                        .icon(IconName::Table2)
-                        .on_click(move |_, _, cx| {
-                            add_app.update(cx, |app, cx| {
-                                if let Err(error) = app.add_files_to_base_file(&base_rel, &paths, cx)
-                                {
-                                    app.report(error, cx);
-                                }
-                            });
-                        }),
-                );
-            }
-            if has_existing {
-                sub = sub.separator();
-            }
-            let create_app = app.clone();
-            let create_paths = target_paths.clone();
-            sub.item(
-                FolioMenuItem::new(i18n_db::MENU_NEW_MANUAL_BASE.get())
-                    .icon(IconName::Plus)
-                    .on_click(move |_, window, cx| {
-                        create_app.update(cx, |app, cx| {
-                            let folder = create_paths
-                                .first()
-                                .and_then(|p| Path::new(p).parent())
-                                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                                .filter(|s| !s.is_empty());
-                            if let Err(error) = app.create_manual_base_with_files(
-                                folder.as_deref(),
-                                i18n_db::DEFAULT_MANUAL_BASE_NAME.get(),
-                                &create_paths,
-                                window,
-                                cx,
-                            ) {
-                                app.report(error, cx);
-                            }
-                        });
-                    }),
-            )
-        })
-        .icon(IconName::Table2)
-    }
-
 }

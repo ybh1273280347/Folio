@@ -143,7 +143,7 @@ export function databaseTools(request) {
     {
       name: 'folio_database_update_base_files',
       label: '更新 .base 自选跟踪文件列表',
-      description: '向已有 .base 文件增删或重置自选跟踪的文件路径，并可切换数据源模式（auto / manual）。不删除或移动磁盘上的原文件。',
+      description: '更新已有 .base 的跟踪清单。set_files 替换清单并优先于增删，否则先添加再移出。添加或重置默认切到 manual，可显式指定 mode。added 和 removed 为实际净增减数。原文件保持不变。',
       parameters: parameters({
         path: basePath,
         mode: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('manual')])),

@@ -100,13 +100,7 @@ fn send_command_to_view(
     }
 }
 
-#[derive(Clone)]
-// None identifies standalone files, which can supply paths but cannot be moved or trashed.
-pub struct DraggedPaths(pub Vec<PathBuf>, pub Option<String>);
-
-#[derive(Clone)]
-// Tree moves use the relative path and project ID. Terminal drops use the source's full path.
-pub struct DraggedFolder(pub String, pub String, pub PathBuf);
+use crate::files::{DraggedFolder, DraggedPaths};
 
 #[derive(Clone, Default)]
 pub struct WorkAreaDropBounds {

@@ -543,7 +543,7 @@ impl Workspace {
 
     pub(super) fn resolve_dropped_files(
         &mut self,
-        dragged: &crate::terminal::DraggedPaths,
+        dragged: &crate::files::DraggedPaths,
         split_only: bool,
         cx: &mut Context<Self>,
     ) -> Vec<ProjectFile> {
@@ -591,7 +591,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn drop_files_to_main_tab(
         &mut self,
-        dragged: &crate::terminal::DraggedPaths,
+        dragged: &crate::files::DraggedPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -605,7 +605,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn drop_files_to_split_pane(
         &mut self,
-        dragged: &crate::terminal::DraggedPaths,
+        dragged: &crate::files::DraggedPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

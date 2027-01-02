@@ -865,8 +865,7 @@ impl DatabasePane {
                 let is_row_selected = self.selected_rows.contains(&row.path);
                 let row_selected_bg = palette.accent_alpha(0.06);
                 let drag_payload = pane::DatabaseRowDrag {
-                    anchor_path: row.path.clone(),
-                    use_selection: is_row_selected,
+                    owner: cx.entity_id(),
                     count: if is_row_selected {
                         self.selected_rows.len()
                     } else {
@@ -888,14 +887,13 @@ impl DatabasePane {
                         drag_payload,
                         move |dragged, offset, _, cx| {
                             let _ = pane_handle.update(cx, |this, cx| {
-                                this.dragging_rows
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
                                 if !this.selected_rows.contains(&drag_path) {
                                     this.selected_rows.clear();
                                     this.selected_rows.insert(drag_path.clone());
                                     this.selection_anchor =
                                         Some((drag_path.clone(), drag_group.clone()));
                                 }
+                                this.dragged_paths = this.selected_paths_in_order();
                                 cx.notify();
                             });
                             cx.new(|_| pane::DatabaseRowDragPreview {

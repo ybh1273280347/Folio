@@ -86,6 +86,15 @@ impl DatabasePane {
         }
     }
 
+    pub(super) fn take_dragged_paths(
+        &mut self,
+        drag: &super::DatabaseRowDrag,
+        cx: &Context<Self>,
+    ) -> Option<Vec<String>> {
+        (drag.owner == cx.entity_id() && !self.dragged_paths.is_empty())
+            .then(|| std::mem::take(&mut self.dragged_paths))
+    }
+
     pub(crate) fn selected_paths_in_order(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.selected_rows.len());
         let mut seen = std::collections::HashSet::with_capacity(self.selected_rows.len());
@@ -260,6 +269,11 @@ impl DatabasePane {
     }
 
     pub(crate) fn recompute_query(&mut self) {
+        self.missing_files = if self.rows_current {
+            self.document.source.missing_files(&self.rows)
+        } else {
+            Vec::new()
+        };
         self.query_result = execute_query(
             &self.rows,
             &self.document,
@@ -1064,14 +1078,6 @@ impl DatabasePane {
         self.recompute_query();
         self.emit_document_change(cx);
         cx.notify();
-    }
-
-    pub(crate) fn prune_missing_tracked_files(&mut self, cx: &mut Context<Self>) {
-        if self.document.source.prune_missing_files(&self.rows) > 0 {
-            self.recompute_query();
-            self.emit_document_change(cx);
-            cx.notify();
-        }
     }
 
     pub(crate) fn open_new_note_overlay(

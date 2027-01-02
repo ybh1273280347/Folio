@@ -1,7 +1,5 @@
 //! Top-level Render implementation for DatabasePane.
 
-use std::sync::atomic::Ordering;
-
 use gpui::{MouseButton, Render, Window};
 use gpui_kit::{
     assets::IconName,
@@ -39,9 +37,9 @@ impl Render for DatabasePane {
             }
         }
         if !cx.has_active_drag() {
-            self.dragging_rows.store(false, Ordering::Relaxed);
+            self.dragged_paths.clear();
         }
-        let is_dragging_rows = cx.has_active_drag() && self.dragging_rows.load(Ordering::Relaxed);
+        let is_dragging_rows = !self.dragged_paths.is_empty();
         let palette = active_palette();
         let db_type = DbType::from_cx(cx);
         let ui_font = ComponentTheme::global(cx).font_family.clone();
@@ -97,7 +95,7 @@ impl Render for DatabasePane {
         // 1. Folio Page Header
         let is_instant = matches!(self.mode, PaneMode::Instant { .. });
         let is_manual = self.document.source.is_manual();
-        let has_missing_files = is_manual && !self.document.source.missing_files(&self.rows).is_empty();
+        let has_missing_files = is_manual && !self.missing_files.is_empty();
         let header_title = self.document_title();
         let count_text = i18n_db::doc_count_label(
             self.query_result.filtered_rows,
@@ -744,14 +742,7 @@ impl Render for DatabasePane {
                                     }))
                                     .on_drop(cx.listener(
                                         |this, dragged: &DatabaseRowDrag, _, cx| {
-                                            this.dragging_rows.store(false, Ordering::Relaxed);
-                                            let paths = if dragged.use_selection
-                                                && !this.selected_rows.is_empty()
-                                            {
-                                                this.selected_paths_in_order()
-                                            } else {
-                                                vec![dragged.anchor_path.clone()]
-                                            };
+                                            let Some(paths) = this.take_dragged_paths(dragged, cx) else { return; };
                                             this.remove_tracked_files(&paths, cx);
                                             this.clear_row_selection(cx);
                                         },
@@ -835,14 +826,7 @@ impl Render for DatabasePane {
                                 }))
                                 .on_drop(cx.listener(
                                     move |this, dragged: &DatabaseRowDrag, window, cx| {
-                                        this.dragging_rows.store(false, Ordering::Relaxed);
-                                        let paths = if dragged.use_selection
-                                            && !this.selected_rows.is_empty()
-                                        {
-                                            this.selected_paths_in_order()
-                                        } else {
-                                            vec![dragged.anchor_path.clone()]
-                                        };
+                                        let Some(paths) = this.take_dragged_paths(dragged, cx) else { return; };
                                         this.open_folder_editor(
                                             paths,
                                             "db-batch-move",
@@ -936,14 +920,7 @@ impl Render for DatabasePane {
                                 }))
                                 .on_drop(cx.listener(
                                     move |this, dragged: &DatabaseRowDrag, _, cx| {
-                                        this.dragging_rows.store(false, Ordering::Relaxed);
-                                        let paths = if dragged.use_selection
-                                            && !this.selected_rows.is_empty()
-                                        {
-                                            this.selected_paths_in_order()
-                                        } else {
-                                            vec![dragged.anchor_path.clone()]
-                                        };
+                                        let Some(paths) = this.take_dragged_paths(dragged, cx) else { return; };
                                         cx.emit(DatabaseEvent::DeleteFiles { paths });
                                     },
                                 ))
@@ -1065,14 +1042,14 @@ impl Render for DatabasePane {
                     .flex_col()
                     .overflow_hidden()
                     .when(!is_instant && is_manual, |area| {
-                        area.drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+                        area.drag_over::<crate::files::DraggedPaths>(move |style, _, _, _| {
                             style
                                 .border_2()
                                 .border_color(accent)
                                 .bg(palette.accent_alpha(0.06))
                         })
                         .on_drop(cx.listener(
-                            |_, dragged: &crate::terminal::DraggedPaths, _, cx| {
+                            |_, dragged: &crate::files::DraggedPaths, _, cx| {
                                 cx.stop_propagation();
                                 cx.emit(DatabaseEvent::DropProjectPaths {
                                     paths: dragged.0.clone(),
@@ -1082,14 +1059,14 @@ impl Render for DatabasePane {
                         ))
                     })
                     .when(!is_instant, |area| {
-                        area.drag_over::<crate::terminal::DraggedFolder>(move |style, _, _, _| {
+                        area.drag_over::<crate::files::DraggedFolder>(move |style, _, _, _| {
                             style
                                 .border_2()
                                 .border_color(accent)
                                 .bg(palette.accent_alpha(0.06))
                         })
                         .on_drop(cx.listener(
-                            |_, dragged: &crate::terminal::DraggedFolder, _, cx| {
+                            |_, dragged: &crate::files::DraggedFolder, _, cx| {
                                 cx.stop_propagation();
                                 cx.emit(DatabaseEvent::DropProjectFolder {
                                     folder: dragged.0.clone(),

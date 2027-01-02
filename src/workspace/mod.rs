@@ -973,7 +973,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .h_full()
-            .drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+            .drag_over::<crate::files::DraggedPaths>(move |style, _, _, _| {
                 let style = style
                     .bg(accent.opacity(if dark { 0.18 } else { 0.13 }))
                     .border_color(accent.opacity(if dark { 0.55 } else { 0.45 }));
@@ -983,7 +983,7 @@ impl Workspace {
                     style.border_2()
                 }
             })
-            .on_drop(cx.listener(|app, dragged: &crate::terminal::DraggedPaths, window, cx| {
+            .on_drop(cx.listener(|app, dragged: &crate::files::DraggedPaths, window, cx| {
                 app.drop_files_to_main_tab(dragged, window, cx);
             }))
             .child(
@@ -1003,13 +1003,13 @@ impl Workspace {
                 .relative()
                 .flex_1()
                 .h_full()
-                .drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+                .drag_over::<crate::files::DraggedPaths>(move |style, _, _, _| {
                     style
                         .bg(accent.opacity(if dark { 0.22 } else { 0.16 }))
                         .border_l_2()
                         .border_color(accent.opacity(if dark { 0.65 } else { 0.55 }))
                 })
-                .on_drop(cx.listener(|app, dragged: &crate::terminal::DraggedPaths, window, cx| {
+                .on_drop(cx.listener(|app, dragged: &crate::files::DraggedPaths, window, cx| {
                     app.drop_files_to_split_pane(dragged, window, cx);
                 }))
                 .child(

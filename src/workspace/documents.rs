@@ -126,17 +126,18 @@ pub(super) enum BaseSourceError {
 fn overwrite_base_at(
     path: &Path,
     text: &str,
+    expected_revision: &str,
     buffer: Option<&mut DocumentBuffer>,
 ) -> Result<(), BaseSourceError> {
-    let revision = if let Some(buffer) = &buffer {
+    if let Some(buffer) = &buffer {
         if buffer.is_dirty() {
             return Err(BaseSourceError::OpenDraft);
         }
-        buffer.replacement_revision(None).ok_or(BaseSourceError::OpenDraft)?.to_owned()
-    } else {
-        files::read_document_at(path).map_err(BaseSourceError::Io)?.revision
-    };
-    let saved = files::save_document_at(path, text, &revision)
+        if buffer.replacement_revision(None).ok_or(BaseSourceError::OpenDraft)? != expected_revision {
+            return Err(BaseSourceError::DiskChanged);
+        }
+    }
+    let saved = files::save_document_at(path, text, expected_revision)
         .map_err(BaseSourceError::Io)?
         .map_err(|_| BaseSourceError::DiskChanged)?;
     if let Some(buffer) = buffer {
@@ -850,7 +851,7 @@ impl Documents {
         }
     }
 
-    pub(super) fn tracked_paths(&self) -> impl Iterator<Item = &String> {
+    fn tracked_paths(&self) -> impl Iterator<Item = &String> {
         self.tabs.iter().chain(&self.reading_panes).chain(self.open.keys())
     }
 
@@ -1042,15 +1043,29 @@ impl Workspace {
         files::read_document_at(path).map(|disk| disk.text).map_err(BaseSourceError::Io)
     }
 
+    pub(super) fn writable_base_snapshot(&self, path: &Path) -> Result<files::DiskDocument, BaseSourceError> {
+        if let Some((_, buffer)) = self.documents.open_buffer_at(path) {
+            if buffer.is_deleted() {
+                return Err(BaseSourceError::Deleted);
+            }
+            if buffer.is_dirty() || buffer.conflict().is_some() {
+                return Err(BaseSourceError::OpenDraft);
+            }
+            return Ok(buffer.saved().clone());
+        }
+        files::read_document_at(path).map_err(BaseSourceError::Io)
+    }
+
     pub(super) fn overwrite_base_source(
         &mut self,
         path: &Path,
         text: &str,
+        expected_revision: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), BaseSourceError> {
         let key = self.documents.open_buffer_at(path).map(|(key, _)| key.to_owned());
         let buffer = key.as_ref().map(|key| &mut self.documents.open.get_mut(key).expect("opened .base document").buffer);
-        overwrite_base_at(path, text, buffer)?;
+        overwrite_base_at(path, text, expected_revision, buffer)?;
         self.documents.record_local_write(path);
         if let Some(key) = key {
             self.documents.source_changed(&key);
