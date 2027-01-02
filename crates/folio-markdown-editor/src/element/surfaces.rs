@@ -295,6 +295,7 @@ pub(super) fn block_needs_live_surface(
         BlockKindData::CodeBlock { .. }
         | BlockKindData::FrontMatter { .. }
         | BlockKindData::Fold { .. } => true,
+        BlockKindData::Paragraph if state.is_standalone_image_embed(id) => true,
         BlockKindData::Alert { .. } if !force_preview => true,
         BlockKindData::Table { .. } if !force_preview && state.content_folding => {
             doc.children(id).len() > 1

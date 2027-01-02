@@ -26,6 +26,7 @@ pub const SLASH_COLUMNS_2: BiText = BiText::new("两栏布局", "2 Columns");
 pub const SLASH_COLUMNS_3: BiText = BiText::new("三栏布局", "3 Columns");
 pub const SLASH_LINK: BiText = BiText::new("链接", "Link");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
+pub const SLASH_CARD: BiText = BiText::new("嵌入卡片笔记", "Embed Card Note");
 pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
 pub const SLASH_TWEET: BiText = BiText::new("X 推文", "X Post");
 pub const SLASH_EMOJI: BiText = BiText::new("表情符号", "Emoji");

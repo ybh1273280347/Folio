@@ -147,6 +147,16 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::Image,
     },
     SlashCommand {
+        id: "card",
+        title: "嵌入卡片笔记",
+        hint: "![[",
+        keywords: &[
+            "card", "sticky", "note", "kp", "kapian", "bq", "bianqian", "sx", "suixiang",
+            "卡片", "便签", "随想", "灵感",
+        ],
+        icon: IconName::StickyNote,
+    },
+    SlashCommand {
         id: "bookmark",
         title: "网页书签",
         hint: "URL",
@@ -211,6 +221,7 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "columns3" => crate::i18n::markdown::SLASH_COLUMNS_3.get().to_owned(),
         "link" => crate::i18n::markdown::SLASH_LINK.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
+        "card" => crate::i18n::markdown::SLASH_CARD.get().to_owned(),
         "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
         "tweet" => crate::i18n::markdown::SLASH_TWEET.get().to_owned(),
         "emoji" => crate::i18n::markdown::SLASH_EMOJI.get().to_owned(),
@@ -222,7 +233,7 @@ const MAX_SLASH_RECENT: usize = 4;
 static SLASH_RECENT: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
 
 fn is_media_slash_command(id: &str) -> bool {
-    matches!(id, "image" | "bookmark" | "tweet")
+    matches!(id, "image" | "card" | "bookmark" | "tweet")
 }
 
 fn slash_recent_path() -> Option<PathBuf> {
@@ -785,6 +796,8 @@ impl MarkdownPane {
     ) {
         let replacement = if cmd_id == "emoji" {
             Some(":")
+        } else if cmd_id == "card" {
+            Some("![[")
         } else {
             emoji::ITEMS.iter().find(|item| item.id == cmd_id).map(|item| item.hint)
         };
