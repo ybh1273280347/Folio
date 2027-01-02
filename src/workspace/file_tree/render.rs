@@ -271,7 +271,12 @@ impl Workspace {
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                         .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
                         .folio_tooltip_when("file-tree", name.clone(), name_truncated.clone())
-                        .child(crate::ui::file_icon(&key, false, false))
+                        .child(file_icon_with_tag_badge(
+                            SharedString::from(format!("default-file-icon-{key}")),
+                            crate::ui::file_icon(&key, false, false),
+                            self.file_tag_icon_badge(&key, &name, depth),
+                            drag_palette.surface,
+                        ))
                         .child(
                             div()
                                 .relative()
@@ -281,9 +286,12 @@ impl Workspace {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .child(name.clone())
-                                .child(crate::ui::measure_text_truncation(name, name_truncated)),
+                                .child(crate::ui::measure_text_truncation(
+                                    name.clone(),
+                                    name_truncated,
+                                )),
                         )
-                        .children(self.render_file_tags(&key, depth, cx))
+                        .children(self.render_file_tags(&key, &name, depth, cx))
                         .when(is_listed, |row| row.child(
                             crate::ui::control(close_id, IconName::Close)
                                 .size(px(22.))
@@ -785,12 +793,17 @@ impl Workspace {
                                     cx.notify();
                                 })),
                         )
-                        .child(crate::ui::file_icon(
-                            &file.path,
-                            !file.kind.is_text(),
-                            self.projects
-                                .directory()
-                                .is_some_and(|project| project.main_file == file.path),
+                        .child(file_icon_with_tag_badge(
+                            SharedString::from(format!("project-file-icon-{path}")),
+                            crate::ui::file_icon(
+                                &file.path,
+                                !file.kind.is_text(),
+                                self.projects
+                                    .directory()
+                                    .is_some_and(|project| project.main_file == file.path),
+                            ),
+                            self.file_tag_icon_badge(path, &name, depth),
+                            drag_palette.surface,
                         ))
                         .child(
                             div()
@@ -816,7 +829,7 @@ impl Workspace {
                                 )),
                         )
                     })
-                    .children(self.render_file_tags(path, depth, cx))
+                    .children(self.render_file_tags(path, &name, depth, cx))
                     .when(
                         files::is_relevant(Path::new(&file.path)),
                         |row| {
@@ -2284,4 +2297,36 @@ impl Workspace {
             .child(sidebar_footer)
             .into_any_element()
     }
+}
+
+fn file_icon_with_tag_badge(
+    id: SharedString,
+    icon: impl IntoElement,
+    badge: Option<(u32, SharedString)>,
+    surface_bg: u32,
+) -> AnyElement {
+    let Some((color, tooltip)) = badge else {
+        return icon.into_any_element();
+    };
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .folio_tooltip("tags-bar", tooltip)
+        .child(icon)
+        .child(
+            div()
+                .absolute()
+                .right(px(-2.))
+                .bottom(px(-2.))
+                .size(px(7.))
+                .rounded_full()
+                .bg(gpui_kit::rgb(color))
+                .border_1()
+                .border_color(gpui_kit::rgb(surface_bg)),
+        )
+        .into_any_element()
 }

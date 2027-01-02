@@ -846,6 +846,7 @@ impl Render for MarkdownPane {
                     .children(tweet_create_popover)
                     .children(footnote_edit_popover)
                     .children(translate_popover)
+                    .children(self.ocr.clone())
                     .child(
                         div()
                             .absolute()
@@ -1123,6 +1124,7 @@ impl Render for MarkdownPane {
                         || pane.active_highlight_span.is_some()
                         || pane.search.is_open()
                         || pane.translate.is_open()
+                        || pane.ocr.is_some()
                     {
                         let was_search = pane.search.is_open();
                         let was_link_edit = pane.link_edit.is_some()
@@ -1138,6 +1140,7 @@ impl Render for MarkdownPane {
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
                         pane.translate.dismiss();
+                        pane.ocr = None;
                         if was_search {
                             pane.close_search(window, cx);
                         } else if was_link_edit {
@@ -1157,7 +1160,10 @@ impl Render for MarkdownPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|pane, _, _, cx| {
-                    if pane.is_link_popover_hovered() || pane.translate.is_hovered() {
+                    if pane.is_link_popover_hovered()
+                        || pane.translate.is_hovered()
+                        || pane.ocr.as_ref().is_some_and(|ocr| ocr.read(cx).is_hovered())
+                    {
                         return;
                     }
                     pane.close_color_picker();
@@ -1170,6 +1176,9 @@ impl Render for MarkdownPane {
                     pane.dismiss_block_menu_submenu(cx);
                     if pane.translate.is_open() {
                         pane.translate.dismiss();
+                        cx.notify();
+                    }
+                    if pane.ocr.take().is_some() {
                         cx.notify();
                     }
                     cx.emit(MarkdownEvent::Focus);
@@ -1257,12 +1266,35 @@ impl Render for MarkdownPane {
             .on_action(cx.listener(|pane, _: &InsertTable, _, cx| {
                 pane.run_command(EditorCommand::InsertTable { rows: 3, cols: 3 }, cx)
             }))
-            .folio_context_menu(move |menu, window, cx| {
+            .folio_context_menu({
+                let ocr_pane = cx.entity().downgrade();
+                move |menu, window, cx| {
                 let menu = if let Some(dir) = &image_dir
                     && let Some(uri) = visual_editor.read(cx).image_url_at(window.mouse_position())
                 {
                     let image = crate::image::clipboard::CopyImage::Markdown(dir.clone(), uri);
-                    menu.item(image.menu_item()).separator()
+                    let ocr_pane = ocr_pane.clone();
+                    menu.item(image.clone().menu_item())
+                        .item(image.ocr_menu_item(move |anchor, task, _, cx| {
+                            let _ = ocr_pane.update(cx, |pane, cx| {
+                                pane.translate.dismiss();
+                                let popover =
+                                    cx.new(|cx| crate::ocr::OcrPopover::new_plain(anchor, task, cx));
+                                cx.subscribe(
+                                    &popover,
+                                    |this, _, event: &crate::ocr::OcrEvent, cx| {
+                                        if matches!(event, crate::ocr::OcrEvent::Dismiss) {
+                                            this.ocr = None;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                                .detach();
+                                pane.ocr = Some(popover);
+                                cx.notify();
+                            });
+                        }))
+                        .separator()
                 } else {
                     menu
                 };
@@ -1338,6 +1370,7 @@ impl Render for MarkdownPane {
                                 });
                             }),
                     )
+                }
             })
             .when_some(
                 self.formula_editor
