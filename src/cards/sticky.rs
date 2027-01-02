@@ -495,7 +495,7 @@ pub fn render_sticky_inline_editor(
         .rounded(RADIUS.card)
         .bg(style.bg())
         .border_1()
-        .border_color(accent)
+        .border_color(accent.opacity(0.45))
         .shadow(style.shadow(true))
         .px(px(14.))
         .py(px(11.))

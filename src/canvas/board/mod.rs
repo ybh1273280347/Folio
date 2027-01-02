@@ -568,23 +568,10 @@ impl CanvasPane {
         let mut style = ElementStyle::default();
         style.background = None;
         let is_card = crate::files::is_card_markdown_path(anchor.target_path());
-        let card_doc = is_card
-            .then(|| self.resolve_card_doc(anchor.target_path(), cx))
-            .flatten();
         let mut el = Element::new_note_card(origin, anchor, Some(note), style);
         if is_card {
             el.bounds.w = 264.0;
-            let chars = card_doc.as_ref().map_or(40, |c| c.metrics.effective_chars);
-            let lines = card_doc
-                .as_ref()
-                .map_or(3, |c| c.body.lines().count().max(1));
-            let est_lines = ((chars as f64 / 18.0).ceil()).max(lines as f64);
-            let topics_h = if card_doc.as_ref().is_some_and(|c| !c.topics.is_empty()) {
-                26.0
-            } else {
-                0.0
-            };
-            el.bounds.h = (64.0 + est_lines * 23.0 + topics_h).clamp(144.0, 300.0);
+            el.bounds.h = 176.0;
         }
         let id = self.scene.add(el);
         self.selection = vec![id];
@@ -594,23 +581,44 @@ impl CanvasPane {
         Ok(id.to_string())
     }
 
-    /// Add a freshly created `.card.md` sticky node at `world_pos` and immediately
-    /// enter in-place editing so the user can type right on the canvas.
-    pub fn add_and_edit_card_node(
+    /// Add a `.card.md` sticky node using a pre-resolved `CardDocument` (avoiding re-entrant
+    /// `Workspace` reads during `Workspace::update`) and optionally enter in-place editing.
+    pub fn add_card_node(
         &mut self,
-        rel_path: String,
+        card: crate::cards::CardDocument,
         world_pos: (f32, f32),
+        edit_immediately: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        let anchor = KnowledgeAnchor::MarkdownFile {
-            path: rel_path.clone(),
-        };
-        let id_str = self.add_anchor_node(String::new(), anchor, Some(world_pos), cx)?;
-        if let Some(el_id) = self.scene.find_by_id_str(&id_str) {
-            self.begin_sticky_card_edit(el_id, rel_path, window, cx);
+        if let Some(error) = &self.parse_error {
+            return Err(error.clone());
         }
-        Ok(id_str)
+        self.history.record(&self.scene);
+        let origin = WPoint::new(f64::from(world_pos.0), f64::from(world_pos.1));
+        let mut style = ElementStyle::default();
+        style.background = None;
+        let anchor = KnowledgeAnchor::MarkdownFile {
+            path: card.rel_path.clone(),
+        };
+        let mut el = Element::new_note_card(origin, anchor, None, style);
+        el.bounds.w = 264.0;
+        let chars = card.metrics.effective_chars;
+        let lines = card.body.lines().count().max(1);
+        let est_lines = ((chars as f64 / 18.0).ceil()).max(lines as f64);
+        let topics_h = if card.topics.is_empty() { 0.0 } else { 26.0 };
+        el.bounds.h = (64.0 + est_lines * 23.0 + topics_h).clamp(144.0, 300.0);
+        let id = self.scene.add(el);
+        self.selection = vec![id];
+        self.pending_focus_id = Some(id);
+        self.emit_change(cx);
+        if edit_immediately {
+            let rel_path = card.rel_path.clone();
+            self.begin_sticky_card_edit(id, rel_path, Some(card), window, cx);
+        } else {
+            cx.notify();
+        }
+        Ok(id.to_string())
     }
 
     pub fn focus_node(&mut self, node_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1132,7 +1140,7 @@ impl CanvasPane {
             }
             _ => None,
         }) {
-            self.begin_sticky_card_edit(id, rel_path, window, cx);
+            self.begin_sticky_card_edit(id, rel_path, None, window, cx);
             return;
         }
         let initial = match self.scene.get(id).map(|e| &e.kind) {
@@ -1196,11 +1204,12 @@ impl CanvasPane {
         &mut self,
         element_id: ElementId,
         rel_path: String,
+        initial_card: Option<crate::cards::CardDocument>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.dismiss_excerpt_preview(cx);
-        let card_doc = self.resolve_card_doc(&rel_path, cx);
+        let card_doc = initial_card.or_else(|| self.resolve_card_doc(&rel_path, cx));
         let color = card_doc
             .as_ref()
             .map_or(crate::cards::CardColor::Wheat, |c| c.color);

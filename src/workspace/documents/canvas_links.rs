@@ -964,11 +964,11 @@ impl Workspace {
         let query_sub = cx.subscribe_in(
             &query_input,
             window,
-            |app, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+            |app, _, event: &gpui_kit::component::input::InputEvent, window, cx| {
                 if matches!(event, gpui_kit::component::input::InputEvent::Change) {
                     cx.notify();
                 } else if matches!(event, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
-                    app.insert_first_matching_canvas_note(cx);
+                    app.insert_first_matching_canvas_note(window, cx);
                 }
             },
         );
@@ -1025,8 +1025,12 @@ impl Workspace {
         attach_to_element: Option<folio_canvas::ElementId>,
         note_path: String,
         kind: FileKind,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let card_doc = (attach_to_element.is_none() && files::is_card_markdown_path(&note_path))
+            .then(|| self.resolve_card_document(&note_path))
+            .flatten();
         let anchor = match kind {
             FileKind::Pdf => KnowledgeAnchor::PdfPage {
                 path: note_path.clone(),
@@ -1045,6 +1049,10 @@ impl Workspace {
                         Some(folio_canvas::ElementLink::document(anchor)),
                         cx,
                     );
+                } else if let Some(card) = card_doc {
+                    if let Err(error) = pane.add_card_node(card, world_pos, false, window, cx) {
+                        cx.emit(crate::canvas::CanvasEvent::Notice(error));
+                    }
                 } else {
                     if let Err(error) = pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx) {
                         cx.emit(crate::canvas::CanvasEvent::Notice(error));
@@ -1056,7 +1064,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn insert_first_matching_canvas_note(&mut self, cx: &mut Context<Self>) {
+    fn insert_first_matching_canvas_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.documents.pending_canvas_note_pick.as_ref() else {
             return;
         };
@@ -1065,7 +1073,7 @@ impl Workspace {
         let world_pos = pending.world_pos;
         let attach_to = pending.attach_to_element;
         if let Some((path, kind, _)) = self.filtered_canvas_note_candidates(&query).into_iter().next() {
-            self.insert_picked_note_into_canvas(&canvas_path, world_pos, attach_to, path, kind, cx);
+            self.insert_picked_note_into_canvas(&canvas_path, world_pos, attach_to, path, kind, window, cx);
         }
     }
 
@@ -1160,13 +1168,14 @@ impl Workspace {
                         .gap(SPACING.inline)
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(palette.hover)))
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(cx.listener(move |app, _, window, cx| {
                             app.insert_picked_note_into_canvas(
                                 &target_canvas,
                                 world_pos,
                                 attach_to,
                                 picked_path.clone(),
                                 kind,
+                                window,
                                 cx,
                             );
                         }))

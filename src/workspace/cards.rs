@@ -398,8 +398,11 @@ impl Workspace {
     ) {
         match self.create_card_note(initial_text, CardColor::Wheat, &[], cx) {
             Ok(rel_path) => {
+                let card = self
+                    .resolve_card_document(&rel_path)
+                    .unwrap_or_else(|| parse_card_document(rel_path, initial_text.to_owned(), 0, false));
                 pane.update(cx, |pane, cx| {
-                    pane.insert_and_edit_card_embed(&rel_path, window, cx);
+                    pane.insert_and_edit_card_embed(card, window, cx);
                 });
             }
             Err(error) => self.report(error, cx),
@@ -415,9 +418,12 @@ impl Workspace {
     ) {
         match self.create_card_note("", CardColor::Wheat, &[], cx) {
             Ok(rel_path) => {
+                let card = self
+                    .resolve_card_document(&rel_path)
+                    .unwrap_or_else(|| parse_card_document(rel_path, String::new(), 0, false));
                 if let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() {
                     pane.update(cx, |pane, cx| {
-                        if let Err(error) = pane.add_and_edit_card_node(rel_path, world_pos, window, cx) {
+                        if let Err(error) = pane.add_card_node(card, world_pos, true, window, cx) {
                             cx.emit(crate::canvas::CanvasEvent::Notice(error));
                         }
                     });

@@ -1978,6 +1978,7 @@ impl MarkdownPane {
             _sub: sub,
         });
         self.visual_editor.update(cx, |ed, cx| {
+            let _ = ed.set_selection(BlockSelection::caret(BlockPosition::new(block_id, 0)), cx);
             ed.clear_projection_cache();
             cx.notify();
         });
@@ -2038,9 +2039,12 @@ impl MarkdownPane {
     }
 
     /// Insert a freshly created `.card.md` embed at the caret and immediately enter in-place editing.
+    ///
+    /// Receives the pre-resolved `CardDocument` from `Workspace` so we never re-entrantly
+    /// read `Workspace` while it is already being updated.
     pub fn insert_and_edit_card_embed(
         &mut self,
-        rel_path: &str,
+        card: crate::cards::CardDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2049,12 +2053,11 @@ impl MarkdownPane {
         }
         self.card_embed_only = false;
         let current_rel = self.current_rel_path().unwrap_or_default();
-        let url = crate::markdown::links::format_relative_link_url(&current_rel, rel_path, None);
-        let card_doc = self.resolve_card_doc(rel_path, cx);
-        let alt = card_doc
-            .as_ref()
-            .map(|d| crate::cards::card_preview_title(&d.body, crate::i18n::cards::EMBED_BADGE.get()))
-            .unwrap_or_else(|| crate::i18n::cards::EMBED_BADGE.get().to_owned());
+        let url = crate::markdown::links::format_relative_link_url(&current_rel, &card.rel_path, None);
+        let alt = crate::cards::card_preview_title(
+            &card.body,
+            crate::i18n::cards::EMBED_BADGE.get(),
+        );
         let markdown = format!("![{alt}]({url})");
 
         let mut inserted_block: Option<BlockId> = None;
@@ -2082,8 +2085,9 @@ impl MarkdownPane {
                 .map(|b| b.id());
         });
 
-        if let (Some(block_id), Some(doc)) = (inserted_block, card_doc) {
-            self.begin_card_embed_edit(block_id, rel_path.to_owned(), doc, window, cx);
+        if let Some(block_id) = inserted_block {
+            let rel_path = card.rel_path.clone();
+            self.begin_card_embed_edit(block_id, rel_path, card, window, cx);
         } else {
             self.visual_editor.update(cx, |ed, cx| ed.focus(window, cx));
         }

@@ -363,7 +363,10 @@ impl CanvasPane {
         // Selection box + resize handles + line/arrow vertex & midpoint handles.
         let mut selection_outline = None;
         let mut handle_quads = Vec::new();
-        if !self.selection.is_empty() && self.editing.is_none() {
+        if !self.selection.is_empty()
+            && self.editing.is_none()
+            && self.sticky_card_editor.is_none()
+        {
             if let Some(wb) = self.selection_world_bounds() {
                 let mut screen = self.world_bounds_to_screen(wb);
                 let pad_world = self
