@@ -242,7 +242,7 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
         return div()
             .flex_shrink_0()
             .text_color(rgb(0xd48b28))
-            .child(icon(IconName::Bookmark))
+            .child(icon(IconName::StickyNote))
             .into_any_element();
     }
     if kind == Some(FileKind::Pdf) {

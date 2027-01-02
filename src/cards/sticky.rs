@@ -4,12 +4,14 @@
 //! in one place so a card maintains a consistent visual identity everywhere it appears.
 
 use super::model::{CardColor, CardPaperPalette};
+use crate::math::{MathDisplaySize, MathRenderer};
 use crate::theme::Palette;
 use crate::ui::RADIUS;
 use gpui_kit::{
     base::text::{MarkdownExtensions, TextView, TextViewStyle},
     *,
 };
+use markdown_editor::{BlockEditorState, BlockEditorStyle, InputRule, SubmitPolicy};
 
 /// Rendering context hint for subtle spacing adjustments while keeping one visual identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +185,101 @@ pub fn render_sticky_body(
         .into_any_element()
 }
 
+/// Curated "tweet-grade" WYSIWYG Markdown input rules for card notes.
+///
+/// Intentionally keeps lightweight inline formatting, links, math, short headings,
+/// lists, task checkboxes, and blockquotes while excluding heavy document constructs
+/// (tables, fenced code blocks, footnotes, horizontal rules, folding containers)
+/// so sticky note editing stays nimble and free of complex layout edge cases.
+pub fn card_tweet_input_rules() -> Vec<InputRule> {
+    vec![
+        InputRule::inline_marks(),
+        InputRule::math(),
+        InputRule::link(),
+        InputRule::bullet_list(),
+        InputRule::ordered_list(),
+        InputRule::task_item(),
+        InputRule::blockquote(),
+        InputRule::heading(),
+    ]
+}
+
+/// Lightweight Markdown extensions for cards: math typesetting only (no callout/fold chrome).
+pub fn card_math_extensions(math: &Entity<MathRenderer>, cx: &App) -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .plugin(math.read(cx).plugin(false, math.clone(), MathDisplaySize::Markdown))
+        .plugin(math.read(cx).plugin(true, math.clone(), MathDisplaySize::Markdown))
+}
+
+/// Build a lightweight tweet-grade WYSIWYG `BlockEditorState` tuned for a sticky note surface.
+pub fn new_tweet_card_editor(
+    math: &Entity<MathRenderer>,
+    style: &StickyCardStyle,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<BlockEditorState> {
+    let extensions = card_math_extensions(math, cx);
+    let state = cx.new(|cx| {
+        let mut editor = BlockEditorState::new(window, cx)
+            .with_submit_policy(SubmitPolicy::ModifiedEnter)
+            .with_input_rules(card_tweet_input_rules());
+        let _ = editor.set_markdown_extensions(extensions, cx);
+        editor
+    });
+    sync_tweet_card_editor_style(&state, style, palette, cx);
+    state
+}
+
+/// Sync paper foreground, muted ink, caret, code chip fill, and card typography onto a card editor.
+pub fn sync_tweet_card_editor_style(
+    editor: &Entity<BlockEditorState>,
+    style: &StickyCardStyle,
+    palette: Palette,
+    cx: &mut App,
+) {
+    let text_color = style.text();
+    let muted_color = style.muted();
+    let caret_color: Hsla = gpui_kit::rgb(palette.accent).into();
+    let code_bg = style.code_bg();
+    let body_size = style.body_size;
+    let font_family = style.font_family.clone();
+
+    editor.update(cx, |state, cx| {
+        state.set_editor_style(
+            BlockEditorStyle::default()
+                .with_foreground(text_color)
+                .with_muted_foreground(muted_color)
+                .with_caret(caret_color),
+            cx,
+        );
+        let inline_code = StyleRefinement::default()
+            .text_size(px((body_size - 1.5).max(11.0)))
+            .bg(code_bg);
+        let block_code = StyleRefinement::default()
+            .text_size(px((body_size - 1.5).max(11.0)))
+            .rounded(RADIUS.control)
+            .bg(code_bg);
+        state.set_code_styles(inline_code, block_code, cx);
+        state.set_typography_styles(
+            rems(0.5),
+            move |level| {
+                let scale = match level {
+                    1 => 1.18,
+                    2 => 1.10,
+                    _ => 1.04,
+                };
+                StyleRefinement::default()
+                    .font_family(font_family.clone())
+                    .text_size(px(body_size * scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_color)
+            },
+            cx,
+        );
+    });
+}
+
 /// Shared compact 14px circular paper-color swatch used in quick composer, inline editor,
 /// hover action bar, and color filter chips.
 pub fn paper_color_dot(
@@ -210,4 +307,23 @@ pub fn paper_color_dot(
         .bg(gpui_kit::rgb(paper.dot))
         .border_1()
         .border_color(ring)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::card_tweet_input_rules;
+    use markdown_editor::InputRule;
+
+    #[test]
+    fn tweet_input_rules_exclude_heavy_document_blocks() {
+        let rules = card_tweet_input_rules();
+        assert!(rules.contains(&InputRule::inline_marks()));
+        assert!(rules.contains(&InputRule::math()));
+        assert!(rules.contains(&InputRule::task_item()));
+        assert!(rules.contains(&InputRule::link()));
+        assert!(!rules.contains(&InputRule::table()));
+        assert!(!rules.contains(&InputRule::code_fence()));
+        assert!(!rules.contains(&InputRule::footnote()));
+        assert!(!rules.contains(&InputRule::horizontal_rule()));
+    }
 }

@@ -171,8 +171,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            CardWallEvent::CreateCard { body, color } => {
-                if let Err(error) = self.create_card_note(body, *color, cx) {
+            CardWallEvent::CreateCard { body, color, tags } => {
+                if let Err(error) = self.create_card_note(body, *color, tags, cx) {
                     self.report(error, cx);
                 }
             }
@@ -180,16 +180,29 @@ impl Workspace {
                 rel_path,
                 body,
                 color,
+                tags,
             } => {
+                if let Err(error) = self.update_card_note(
+                    rel_path,
+                    Some(body),
+                    Some(*color),
+                    Some(tags),
+                    window,
+                    cx,
+                ) {
+                    self.report(error, cx);
+                }
+            }
+            CardWallEvent::UpdateTags { rel_path, tags } => {
                 if let Err(error) =
-                    self.update_card_note(rel_path, Some(body), Some(*color), window, cx)
+                    self.update_card_note(rel_path, None, None, Some(tags), window, cx)
                 {
                     self.report(error, cx);
                 }
             }
             CardWallEvent::ChangeColor { rel_path, color } => {
                 if let Err(error) =
-                    self.update_card_note(rel_path, None, Some(*color), window, cx)
+                    self.update_card_note(rel_path, None, Some(*color), None, window, cx)
                 {
                     self.report(error, cx);
                 }
@@ -233,6 +246,7 @@ impl Workspace {
         &mut self,
         body: &str,
         color: CardColor,
+        tags: &[String],
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let project = self
@@ -247,7 +261,7 @@ impl Workspace {
         let base_name = generate_card_filename();
         let stem = base_name.strip_suffix(".card.md").unwrap_or("card");
         let created_iso = current_iso_timestamp();
-        let content = build_new_card_source(body, color, &[], &created_iso);
+        let content = build_new_card_source(body, color, tags, &created_iso);
         let created = files::create_card_in(&root, Some(dir_rel), stem, &content)?;
         let full = files::project_path(&root, &created.path)?;
 
@@ -270,6 +284,7 @@ impl Workspace {
         rel_path: &str,
         new_body: Option<&str>,
         new_color: Option<CardColor>,
+        explicit_tags: Option<&[String]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
@@ -295,36 +310,58 @@ impl Workspace {
             files::read_document(&root, rel_path)?.text
         };
 
-        // Merge any new inline `#tags` from edited body with existing frontmatter tags.
-        let updated_tags: Option<Vec<String>> = new_body.map(|body| {
-            let parsed = parse_card_document(
-                rel_path.to_owned(),
-                existing_raw.clone(),
-                0,
-                Vec::new(),
-                false,
-            );
-            let mut merged = Vec::new();
-            let mut seen = BTreeSet::new();
-            // Keep existing frontmatter tags (excluding old inline-only ones that user deleted)
-            // plus all current inline hashtags.
-            let old_inline: BTreeSet<String> = extract_inline_hashtags(&parsed.body)
-                .into_iter()
-                .map(|t| t.to_ascii_lowercase())
-                .collect();
-            for tag in parsed.tags {
-                let lower = tag.to_ascii_lowercase();
-                if !old_inline.contains(&lower) && seen.insert(lower) {
-                    merged.push(tag);
+        let updated_tags: Option<Vec<String>> = match (explicit_tags, new_body) {
+            (Some(tags), Some(body)) => {
+                let mut merged = Vec::new();
+                let mut seen = BTreeSet::new();
+                for tag in tags.iter().cloned().chain(extract_inline_hashtags(body)) {
+                    let cleaned = tag.trim().trim_start_matches('#').trim().to_owned();
+                    if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
+                        merged.push(cleaned);
+                    }
                 }
+                Some(merged)
             }
-            for tag in extract_inline_hashtags(body) {
-                if seen.insert(tag.to_ascii_lowercase()) {
-                    merged.push(tag);
+            (Some(tags), None) => {
+                let mut merged = Vec::new();
+                let mut seen = BTreeSet::new();
+                for tag in tags {
+                    let cleaned = tag.trim().trim_start_matches('#').trim().to_owned();
+                    if !cleaned.is_empty() && seen.insert(cleaned.to_ascii_lowercase()) {
+                        merged.push(cleaned);
+                    }
                 }
+                Some(merged)
             }
-            merged
-        });
+            (None, Some(body)) => {
+                let parsed = parse_card_document(
+                    rel_path.to_owned(),
+                    existing_raw.clone(),
+                    0,
+                    Vec::new(),
+                    false,
+                );
+                let mut merged = Vec::new();
+                let mut seen = BTreeSet::new();
+                let old_inline: BTreeSet<String> = extract_inline_hashtags(&parsed.body)
+                    .into_iter()
+                    .map(|t| t.to_ascii_lowercase())
+                    .collect();
+                for tag in parsed.tags {
+                    let lower = tag.to_ascii_lowercase();
+                    if !old_inline.contains(&lower) && seen.insert(lower) {
+                        merged.push(tag);
+                    }
+                }
+                for tag in extract_inline_hashtags(body) {
+                    if seen.insert(tag.to_ascii_lowercase()) {
+                        merged.push(tag);
+                    }
+                }
+                Some(merged)
+            }
+            (None, None) => None,
+        };
 
         let updated_source = update_card_source(
             &existing_raw,

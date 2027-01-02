@@ -15,8 +15,8 @@ pub const SORT_OLDEST_TOOLTIP: BiText = BiText::new("排序：最早优先（点
 pub const NEW_CARD_TOOLTIP: BiText = BiText::new("记下一个新想法", "New card note");
 pub const NEW_CARD_TILE: BiText = BiText::new("记下一个新想法", "Capture a new thought");
 pub const COMPOSER_PLACEHOLDER: BiText = BiText::new(
-    "随手记下一个想法… 支持 Markdown、公式、#标签（Ctrl+Enter 保存）",
-    "Capture a thought… Supports Markdown, math, #tags (Ctrl+Enter to save)",
+    "随手记下一个想法… 支持加粗、列表、待办、公式（Ctrl+Enter 保存）",
+    "Capture a thought… Bold, lists, tasks, math (Ctrl+Enter to save)",
 );
 
 pub const CLEAR_FILTERS: BiText = BiText::new("清除筛选", "Clear");
@@ -29,6 +29,9 @@ pub const EMPTY_HINT: BiText = BiText::new(
 pub const EMPTY_FILTER_TITLE: BiText = BiText::new("没有匹配的卡片", "No matching cards");
 
 pub const ACTION_EDIT: BiText = BiText::new("原地编辑", "Edit in place");
+pub const ACTION_EDIT_TAGS: BiText = BiText::new("编辑标签", "Edit tags");
+pub const TAG_INPUT_PLACEHOLDER: BiText = BiText::new("+ 标签…", "+ Tag…");
+pub const ACTION_DONE: BiText = BiText::new("完成", "Done");
 pub const ACTION_OPEN_SOURCE: BiText = BiText::new("打开源文件", "Open source file");
 pub const ACTION_CONVERT_TO_MD: BiText = BiText::new("转为普通 Markdown 笔记", "Convert to Markdown note");
 pub const ACTION_CONVERT_TO_CARD: BiText = BiText::new("转为卡片笔记", "Convert to Card Note");

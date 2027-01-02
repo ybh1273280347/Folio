@@ -1117,7 +1117,7 @@ impl Workspace {
                                 let convert_path = card_convert_path.clone();
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::cards::ACTION_CONVERT_TO_CARD.get())
-                                        .icon(IconName::Bookmark)
+                                        .icon(IconName::StickyNote)
                                         .on_click(move |_, window, cx| {
                                             convert_app.update(cx, |app, cx| {
                                                 if let Err(error) = app.convert_markdown_to_card(&convert_path, window, cx) {
@@ -1799,7 +1799,7 @@ impl Workspace {
                                     FolioMenuItem::new(
                                         crate::i18n::cards::NAV_TOOLTIP.get(),
                                     )
-                                    .icon(IconName::Bookmark)
+                                    .icon(IconName::StickyNotes)
                                     .checked(cards_open)
                                     .on_click(move |_, window, cx| {
                                         cards_app.update(cx, |app, cx| {
@@ -1861,7 +1861,7 @@ impl Workspace {
                     .size(px(26.))
                     .rounded(RADIUS.chip)
                     .when(cards_open, |btn| btn.bg(active_bg))
-                    .icon(crate::ui::icon(IconName::Bookmark).size(px(15.)))
+                    .icon(crate::ui::icon(IconName::StickyNotes).size(px(15.)))
                     .accessibility_label(crate::i18n::cards::NAV_TOOLTIP.get())
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.trash.dismiss();
