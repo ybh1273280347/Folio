@@ -1,4 +1,4 @@
-//! Pure in-memory query engine for filtering, sorting, grouping, and summarizing document rows.
+//! Pure in-memory query and view projection engine for Folio document databases.
 
 use std::{
     cmp::Ordering,
@@ -6,26 +6,57 @@ use std::{
 };
 
 use chrono::{Duration, Local, NaiveDate};
-
-use super::model::{
-    BaseDocument, BaseView, BuiltInColumn, ColumnKey, ColumnStat, DocumentRow, FilterCondition,
-    FilterLogic, FilterOp, LocalDateCache, PreparedSource, SortRule, file_kind_key,
-};
 use folio_properties::{CellValue, FrontMatterValue, PropertyType, format_number};
 
-use crate::files::FileKind;
+use crate::model::{
+    BaseDocument, BaseView, BuiltInColumn, ColumnKey, ColumnStat, DocumentKind, DocumentRow,
+    FilterCondition, FilterGroup, FilterLogic, FilterOp, LocalDateCache, PreparedSource, SortRule,
+    file_ext_badge, file_kind_key,
+};
 
 pub const UNSET_GROUP_KEY: &str = "__unset__";
 
-pub(crate) struct QuickFilterChoices {
-    pub(crate) values: Vec<(String, String, Option<u8>)>,
-    pub(crate) has_empty: bool,
-    pub(crate) other_extensions: Vec<String>,
+/// Typed group identity separating ungrouped/unset states from literal user values.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GroupKey {
+    All,
+    Unset,
+    Value(String),
+}
+
+impl GroupKey {
+    pub fn as_protocol_str(&self) -> &str {
+        match self {
+            Self::All => "",
+            Self::Unset => UNSET_GROUP_KEY,
+            Self::Value(v) => v.as_str(),
+        }
+    }
+
+    pub fn from_protocol_str(raw: &str) -> Self {
+        if raw.is_empty() {
+            Self::All
+        } else if raw == UNSET_GROUP_KEY {
+            Self::Unset
+        } else {
+            Self::Value(raw.to_owned())
+        }
+    }
+
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Self::Unset)
+    }
+}
+
+pub struct QuickFilterChoices {
+    pub values: Vec<(String, String, Option<u8>)>,
+    pub has_empty: bool,
+    pub other_extensions: Vec<String>,
 }
 
 /// Project the choices in the view's source scope, not just the currently
 /// visible rows: an active filter must not hide the alternatives to itself.
-pub(crate) fn quick_filter_choices(
+pub fn quick_filter_choices(
     rows: &[DocumentRow],
     doc: &BaseDocument,
     column: &ColumnKey,
@@ -59,9 +90,9 @@ pub(crate) fn quick_filter_choices(
                     insert(tag.clone(), tag.clone(), Some(tag_color(tag)));
                 }
             }
-            ColumnKey::BuiltIn(BuiltInColumn::Kind) if row.kind == FileKind::Text => {
+            ColumnKey::BuiltIn(BuiltInColumn::Kind) if row.kind == DocumentKind::Text => {
                 insert("others".into(), "OTHERS".into(), None);
-                if let Some(extension) = super::model::file_ext_badge(&row.path) {
+                if let Some(extension) = file_ext_badge(&row.path) {
                     extensions.insert(extension);
                 }
             }
@@ -110,26 +141,57 @@ pub(crate) fn quick_filter_choices(
     }
     if *column == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
         values = sort_folders_by_lca(values.into_iter().map(|(raw, _, _)| raw))
-            .into_iter().map(|path| (path.clone(), path, None)).collect();
+            .into_iter()
+            .map(|path| (path.clone(), path, None))
+            .collect();
     }
-    QuickFilterChoices { values, has_empty, other_extensions: extensions.into_iter().collect() }
+    QuickFilterChoices {
+        values,
+        has_empty,
+        other_extensions: extensions.into_iter().collect(),
+    }
+}
+
+/// Ordered view-agnostic query output before any view-specific grouping or stats projection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MatchedRows {
+    pub total_rows: usize,
+    pub row_indices: Vec<usize>,
+}
+
+impl MatchedRows {
+    pub fn filtered_rows(&self) -> usize {
+        self.row_indices.len()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowGroup {
-    pub key: String,
+    pub group_key: GroupKey,
     pub label: String,
     pub color: Option<u8>,
     pub row_indices: Vec<usize>,
 }
 
+impl RowGroup {
+    pub fn key(&self) -> &str {
+        self.group_key.as_protocol_str()
+    }
+
+    pub fn is_unset(&self) -> bool {
+        self.group_key.is_unset()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QueryResult {
+pub struct TableProjection {
     pub groups: Vec<RowGroup>,
     pub total_rows: usize,
     pub filtered_rows: usize,
     pub stats: BTreeMap<ColumnKey, String>,
 }
+
+pub type QueryResult = TableProjection;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MultiFilterMode {
@@ -198,13 +260,26 @@ impl ColumnQuickFilter {
     }
 }
 
-pub fn execute_query(
+/// Filter and sort rows according to `doc.source`, `view.filters`, `view.sorts`,
+/// `search`, and `quick_filters`, without performing table-specific grouping or stats.
+pub fn query_rows(
     rows: &[DocumentRow],
     doc: &BaseDocument,
     view: &BaseView,
     search: &str,
     quick_filters: &BTreeMap<ColumnKey, ColumnQuickFilter>,
-) -> QueryResult {
+) -> MatchedRows {
+    query_rows_on_date(rows, doc, view, search, quick_filters, Local::now().date_naive())
+}
+
+pub fn query_rows_on_date(
+    rows: &[DocumentRow],
+    doc: &BaseDocument,
+    view: &BaseView,
+    search: &str,
+    quick_filters: &BTreeMap<ColumnKey, ColumnQuickFilter>,
+    today: NaiveDate,
+) -> MatchedRows {
     let prepared_source = PreparedSource::new(&doc.source);
     let source_indices: Vec<usize> = rows
         .iter()
@@ -214,7 +289,6 @@ pub fn execute_query(
         .collect();
     let total_rows = source_indices.len();
 
-    let today = Local::now().date_naive();
     let mut date_cache = LocalDateCache::default();
     let search_lower = search.trim().to_lowercase();
     let mut filtered_indices: Vec<usize> = source_indices
@@ -232,7 +306,6 @@ pub fn execute_query(
             })
         })
         .collect();
-    let filtered_rows = filtered_indices.len();
 
     if !view.sorts.is_empty() && filtered_indices.len() > 1 {
         let folder_ranks: BTreeMap<String, usize> = if view
@@ -263,24 +336,47 @@ pub fn execute_query(
         );
     }
 
-    let stats = compute_stats(rows, &filtered_indices, doc, view);
+    MatchedRows {
+        total_rows,
+        row_indices: filtered_indices,
+    }
+}
 
+/// Project ordered [`MatchedRows`] into table groups and column summaries.
+pub fn project_table(
+    rows: &[DocumentRow],
+    doc: &BaseDocument,
+    view: &BaseView,
+    matched: &MatchedRows,
+) -> TableProjection {
+    let stats = compute_stats(rows, &matched.row_indices, doc, view);
     let groups = match view.group_by.as_ref() {
-        Some(col) => group_rows_table(rows, &filtered_indices, doc, col),
+        Some(col) => group_rows_table(rows, &matched.row_indices, doc, col),
         None => vec![RowGroup {
-            key: String::new(),
+            group_key: GroupKey::All,
             label: String::new(),
             color: None,
-            row_indices: filtered_indices,
+            row_indices: matched.row_indices.clone(),
         }],
     };
-
-    QueryResult {
+    TableProjection {
         groups,
-        total_rows,
-        filtered_rows,
+        total_rows: matched.total_rows,
+        filtered_rows: matched.filtered_rows(),
         stats,
     }
+}
+
+/// Convenience helper combining [`query_rows`] and [`project_table`].
+pub fn execute_query(
+    rows: &[DocumentRow],
+    doc: &BaseDocument,
+    view: &BaseView,
+    search: &str,
+    quick_filters: &BTreeMap<ColumnKey, ColumnQuickFilter>,
+) -> TableProjection {
+    let matched = query_rows(rows, doc, view, search, quick_filters);
+    project_table(rows, doc, view, &matched)
 }
 
 fn row_matches_search(row: &DocumentRow, needle: &str) -> bool {
@@ -296,11 +392,7 @@ fn row_matches_search(row: &DocumentRow, needle: &str) -> bool {
         .any(|val| val.as_plain_text().to_lowercase().contains(needle))
 }
 
-fn row_matches_filters(
-    row: &DocumentRow,
-    doc: &BaseDocument,
-    filters: &super::model::FilterGroup,
-) -> bool {
+fn row_matches_filters(row: &DocumentRow, doc: &BaseDocument, filters: &FilterGroup) -> bool {
     if filters.conditions.is_empty() {
         return true;
     }
@@ -393,10 +485,10 @@ fn eval_quick_filter_with_today(
             } else if matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Kind)) {
                 values.iter().any(|v| {
                     if v.eq_ignore_ascii_case("others") {
-                        row.kind == crate::files::FileKind::Text
+                        row.kind == DocumentKind::Text
                     } else if v.starts_with('.') {
-                        row.kind == crate::files::FileKind::Text
-                            && super::model::file_ext_badge(&row.path)
+                        row.kind == DocumentKind::Text
+                            && file_ext_badge(&row.path)
                                 .is_some_and(|ext| ext.eq_ignore_ascii_case(v))
                     } else {
                         v.eq_ignore_ascii_case(&actual)
@@ -566,7 +658,7 @@ fn eval_condition_is(row: &DocumentRow, doc: &BaseDocument, cond: &FilterConditi
     eval_condition(row, doc, &clone)
 }
 
-pub(crate) fn format_relative_timestamp_ms(ts_ms: i64, now_ms: i64) -> String {
+pub fn format_relative_timestamp_ms(ts_ms: i64, now_ms: i64) -> String {
     if ts_ms <= 0 {
         return String::new();
     }
@@ -590,7 +682,7 @@ pub(crate) fn format_relative_timestamp_ms(ts_ms: i64, now_ms: i64) -> String {
     }
 }
 
-pub(crate) fn format_relative_date_str(date_str: &str, today: NaiveDate) -> String {
+pub fn format_relative_date_str(date_str: &str, today: NaiveDate) -> String {
     let trimmed = date_str.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -626,7 +718,7 @@ struct FolderTreeNode {
 /// Sort directory paths by lowest common ancestor (tree pre-order):
 /// within each group by character length ascending; across sibling subtrees by
 /// the shortest path length inside each subtree.
-pub(crate) fn sort_folders_by_lca<I>(paths: I) -> Vec<String>
+pub fn sort_folders_by_lca<I>(paths: I) -> Vec<String>
 where
     I: IntoIterator<Item = String>,
 {
@@ -705,10 +797,12 @@ impl SortKeyPart {
         date_cache: &mut LocalDateCache,
     ) -> Self {
         match col {
-            ColumnKey::BuiltIn(BuiltInColumn::Modified) => match date_cache.local_day_index(row.modified_ms) {
-                Some(day) => Self::Day(day),
-                None => Self::Empty,
-            },
+            ColumnKey::BuiltIn(BuiltInColumn::Modified) => {
+                match date_cache.local_day_index(row.modified_ms) {
+                    Some(day) => Self::Day(day),
+                    None => Self::Empty,
+                }
+            }
             ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
                 if row.folder.is_empty() {
                     Self::Empty
@@ -840,59 +934,72 @@ fn sort_indices_schwartzian(
     filtered_indices.copy_from_slice(&sorted);
 }
 
-fn group_key_and_label(cell: &CellValue, col: &ColumnKey) -> (String, String) {
+fn group_key_and_label(cell: &CellValue, col: &ColumnKey) -> (GroupKey, String) {
     if cell.is_empty() {
         let label = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Folder) => "根目录",
             _ => "未设置",
         };
-        return (UNSET_GROUP_KEY.to_owned(), label.to_owned());
+        return (GroupKey::Unset, label.to_owned());
     }
     match cell {
-        CellValue::Bool(true) => ("true".to_owned(), "是 (true)".to_owned()),
-        CellValue::Bool(false) => ("false".to_owned(), "否 (false)".to_owned()),
+        CellValue::Bool(true) => (GroupKey::Value("true".to_owned()), "是 (true)".to_owned()),
+        CellValue::Bool(false) => (GroupKey::Value("false".to_owned()), "否 (false)".to_owned()),
         other => {
             let s = other.as_plain_text();
-            (s.clone(), s)
+            (GroupKey::Value(s.clone()), s)
         }
     }
 }
 
-fn group_rows_table(
+/// Shared membership grouping collected by typed [`GroupKey`] so views (Table, Board, etc.)
+/// can apply their own ordering, empty-group, and unset-lane policies.
+pub struct GroupedMembers {
+    pub values: BTreeMap<String, (String, Option<u8>, Vec<usize>)>,
+    pub unset: Option<(String, Vec<usize>)>,
+}
+
+pub fn collect_group_members(
     rows: &[DocumentRow],
     indices: &[usize],
     doc: &BaseDocument,
     col: &ColumnKey,
-) -> Vec<RowGroup> {
+) -> GroupedMembers {
     let ty = doc.column_type(col);
     let schema = match col {
         ColumnKey::Property(key) => doc.property_schema(key),
         _ => None,
     };
 
-    let mut groups_map: BTreeMap<String, (String, Option<u8>, Vec<usize>)> = BTreeMap::new();
-    let mut add_member = |key: String, label: String, idx| {
-        let (_, _, members) = groups_map
-            .entry(key)
-            .or_insert_with_key(|key| {
-                let color = if key == UNSET_GROUP_KEY {
-                    None
-                } else {
-                    schema.and_then(|s| s.option_color(key))
-                };
+    let mut values: BTreeMap<String, (String, Option<u8>, Vec<usize>)> = BTreeMap::new();
+    let mut unset: Option<(String, Vec<usize>)> = None;
+
+    let mut add_member = |key: GroupKey, label: String, idx: usize| match key {
+        GroupKey::Unset => {
+            let (_, members) = unset.get_or_insert_with(|| (label, Vec::new()));
+            if members.last() != Some(&idx) {
+                members.push(idx);
+            }
+        }
+        GroupKey::Value(raw) => {
+            let (_, _, members) = values.entry(raw).or_insert_with_key(|k| {
+                let color = schema.and_then(|s| s.option_color(k));
                 (label, color, Vec::new())
             });
-        // All memberships of a file are processed together, so repeated options count once.
-        if members.last() != Some(&idx) {
-            members.push(idx);
+            // All memberships of a file are processed together, so repeated options count once.
+            if members.last() != Some(&idx) {
+                members.push(idx);
+            }
         }
+        GroupKey::All => {}
     };
+
     for &idx in indices {
         let cell = rows[idx].cell_value(col, Some(ty));
         match cell {
             CellValue::List(items) if !items.is_empty() => {
                 for item in items {
-                    add_member(item.clone(), item, idx);
+                    add_member(GroupKey::Value(item.clone()), item, idx);
                 }
             }
             _ => {
@@ -902,12 +1009,30 @@ fn group_rows_table(
         }
     }
 
+    GroupedMembers { values, unset }
+}
+
+fn group_rows_table(
+    rows: &[DocumentRow],
+    indices: &[usize],
+    doc: &BaseDocument,
+    col: &ColumnKey,
+) -> Vec<RowGroup> {
+    let schema = match col {
+        ColumnKey::Property(key) => doc.property_schema(key),
+        _ => None,
+    };
+    let GroupedMembers {
+        mut values,
+        unset,
+    } = collect_group_members(rows, indices, doc, col);
+
     let mut ordered = Vec::new();
     if let Some(schema) = schema {
         for opt in &schema.options {
-            if let Some((label, color, row_indices)) = groups_map.remove(&opt.value) {
+            if let Some((label, color, row_indices)) = values.remove(&opt.value) {
                 ordered.push(RowGroup {
-                    key: opt.value.clone(),
+                    group_key: GroupKey::Value(opt.value.clone()),
                     label,
                     color: color.or(Some(opt.color)),
                     row_indices,
@@ -915,13 +1040,12 @@ fn group_rows_table(
             }
         }
     }
-    let unset = groups_map.remove(UNSET_GROUP_KEY);
     if *col == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
-        let sorted_keys = sort_folders_by_lca(groups_map.keys().cloned());
+        let sorted_keys = sort_folders_by_lca(values.keys().cloned());
         for key in sorted_keys {
-            if let Some((label, color, row_indices)) = groups_map.remove(&key) {
+            if let Some((label, color, row_indices)) = values.remove(&key) {
                 ordered.push(RowGroup {
-                    key,
+                    group_key: GroupKey::Value(key),
                     label,
                     color,
                     row_indices,
@@ -929,19 +1053,19 @@ fn group_rows_table(
             }
         }
     }
-    for (key, (label, color, row_indices)) in groups_map {
+    for (key, (label, color, row_indices)) in values {
         ordered.push(RowGroup {
-            key,
+            group_key: GroupKey::Value(key),
             label,
             color,
             row_indices,
         });
     }
-    if let Some((label, color, row_indices)) = unset {
+    if let Some((label, row_indices)) = unset {
         ordered.push(RowGroup {
-            key: UNSET_GROUP_KEY.to_owned(),
+            group_key: GroupKey::Unset,
             label,
-            color,
+            color: None,
             row_indices,
         });
     }
@@ -1012,6 +1136,15 @@ pub fn default_properties_for_new_row(
     view: &BaseView,
     group_value: Option<&str>,
 ) -> Vec<(String, FrontMatterValue)> {
+    let group_key = group_value.map(GroupKey::from_protocol_str);
+    default_properties_for_new_row_in_group(doc, view, group_key.as_ref())
+}
+
+pub fn default_properties_for_new_row_in_group(
+    doc: &BaseDocument,
+    view: &BaseView,
+    group_key: Option<&GroupKey>,
+) -> Vec<(String, FrontMatterValue)> {
     let mut map: BTreeMap<String, FrontMatterValue> = BTreeMap::new();
 
     if view.filters.logic == FilterLogic::And {
@@ -1028,9 +1161,8 @@ pub fn default_properties_for_new_row(
         }
     }
 
-    if let (Some(group_val), Some(ColumnKey::Property(key))) =
-        (group_value, view.group_by.as_ref())
-        && group_val != UNSET_GROUP_KEY
+    if let (Some(GroupKey::Value(group_val)), Some(ColumnKey::Property(key))) =
+        (group_key, view.group_by.as_ref())
     {
         let ty = doc.column_type(&ColumnKey::Property(key.clone()));
         let cell = CellValue::parse_for_type(group_val, ty);
@@ -1045,10 +1177,7 @@ pub fn default_properties_for_new_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        database::model::{FilterGroup, FilterValue},
-        files::FileKind,
-    };
+    use crate::model::{FilterGroup, FilterValue};
     use folio_properties::{PropertySchema, SelectOption};
 
     fn sample_rows() -> Vec<DocumentRow> {
@@ -1056,7 +1185,7 @@ mod tests {
             DocumentRow {
                 path: "papers/attention.md".into(),
                 title: "attention".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "papers".into(),
                 modified_ms: 1_700_000_000_000,
                 tags: vec!["Transformer".into(), "NLP".into()],
@@ -1070,7 +1199,7 @@ mod tests {
             DocumentRow {
                 path: "papers/deepseek.pdf".into(),
                 title: "deepseek".into(),
-                kind: FileKind::Pdf,
+                kind: DocumentKind::Pdf,
                 folder: "papers".into(),
                 modified_ms: 1_710_000_000_000,
                 tags: vec!["LLM".into()],
@@ -1083,7 +1212,7 @@ mod tests {
             DocumentRow {
                 path: "notes/idea.md".into(),
                 title: "idea".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "notes".into(),
                 modified_ms: 1_720_000_000_000,
                 tags: vec![],
@@ -1099,7 +1228,7 @@ mod tests {
         rows[0].tags.push("nlp".into());
         let mut text = rows[0].clone();
         text.path = "papers/references.bib".into();
-        text.kind = FileKind::Text;
+        text.kind = DocumentKind::Text;
         text.tags.clear();
         rows.insert(1, text);
         let mut doc = BaseDocument::default_for_folder(Some("papers"));
@@ -1109,14 +1238,19 @@ mod tests {
             value: FilterValue::Text("attention".into()),
         });
 
-        let tags = quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Tags), |_| 2);
+        let tags =
+            quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Tags), |_| 2);
         assert!(tags.has_empty);
-        assert_eq!(tags.values, [
-            ("Transformer".into(), "Transformer".into(), Some(2)),
-            ("NLP".into(), "NLP".into(), Some(2)),
-            ("LLM".into(), "LLM".into(), Some(2)),
-        ]);
-        let kinds = quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Kind), |_| 0);
+        assert_eq!(
+            tags.values,
+            [
+                ("Transformer".into(), "Transformer".into(), Some(2)),
+                ("NLP".into(), "NLP".into(), Some(2)),
+                ("LLM".into(), "LLM".into(), Some(2)),
+            ]
+        );
+        let kinds =
+            quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Kind), |_| 0);
         assert_eq!(kinds.values.last().unwrap().0, "others");
         assert_eq!(kinds.other_extensions, [".bib"]);
     }
@@ -1125,12 +1259,22 @@ mod tests {
     fn sorts_numbers_and_legacy_text_in_a_consistent_order() {
         let key = ColumnKey::Property("rating".into());
         let mut doc = BaseDocument::default();
-        doc.properties.push(PropertySchema::new("rating", PropertyType::Number));
-        doc.active_view_mut().sorts = vec![SortRule { column: key, descending: false }];
+        doc.properties
+            .push(PropertySchema::new("rating", PropertyType::Number));
+        doc.active_view_mut().sorts = vec![SortRule {
+            column: key,
+            descending: false,
+        }];
         let mut rows = sample_rows();
-        rows[0].properties.insert("rating".into(), CellValue::Number(10.0));
-        rows[1].properties.insert("rating".into(), CellValue::Text("11x".into()));
-        rows[2].properties.insert("rating".into(), CellValue::Number(2.0));
+        rows[0]
+            .properties
+            .insert("rating".into(), CellValue::Number(10.0));
+        rows[1]
+            .properties
+            .insert("rating".into(), CellValue::Text("11x".into()));
+        rows[2]
+            .properties
+            .insert("rating".into(), CellValue::Number(2.0));
         let result = execute_query(&rows[..3], &doc, doc.active_view(), "", &BTreeMap::new());
         assert_eq!(result.groups[0].row_indices, vec![2, 0, 1]);
     }
@@ -1169,13 +1313,19 @@ mod tests {
         }
         let view_clone = doc.active_view().clone();
 
-        let res = execute_query(&rows, &doc, &view_clone, "", &BTreeMap::new());
+        let matched = query_rows(&rows, &doc, &view_clone, "", &BTreeMap::new());
+        assert_eq!(matched.total_rows, 2);
+        assert_eq!(matched.row_indices, vec![1, 0]);
+
+        let res = project_table(&rows, &doc, &view_clone, &matched);
         assert_eq!(res.total_rows, 2);
         assert_eq!(res.filtered_rows, 2);
         assert_eq!(res.groups.len(), 1);
         assert_eq!(res.groups[0].row_indices, vec![1, 0]);
         assert_eq!(
-            res.stats.get(&ColumnKey::Property("year".into())).map(String::as_str),
+            res.stats
+                .get(&ColumnKey::Property("year".into()))
+                .map(String::as_str),
             Some("2020.5")
         );
     }
@@ -1189,9 +1339,18 @@ mod tests {
             label: None,
             ty: PropertyType::Select,
             options: vec![
-                SelectOption { value: "待读".into(), color: 0 },
-                SelectOption { value: "精读中".into(), color: 1 },
-                SelectOption { value: "已读".into(), color: 2 },
+                SelectOption {
+                    value: "待读".into(),
+                    color: 0,
+                },
+                SelectOption {
+                    value: "精读中".into(),
+                    color: 1,
+                },
+                SelectOption {
+                    value: "已读".into(),
+                    color: 2,
+                },
             ],
         });
         doc.sync_discovered_properties(&rows);
@@ -1199,7 +1358,7 @@ mod tests {
         let view = doc.active_view().clone();
 
         let res = execute_query(&rows, &doc, &view, "", &BTreeMap::new());
-        let keys: Vec<&str> = res.groups.iter().map(|g| g.key.as_str()).collect();
+        let keys: Vec<&str> = res.groups.iter().map(RowGroup::key).collect();
         assert_eq!(keys, vec!["精读中", "已读"]);
         assert_eq!(res.groups[0].row_indices, vec![1]);
         assert_eq!(res.groups[1].row_indices, vec![0]);
@@ -1209,6 +1368,27 @@ mod tests {
             defaults,
             vec![("status".into(), FrontMatterValue::Text("待读".into()))]
         );
+    }
+
+    #[test]
+    fn literal_unset_property_value_does_not_collide_with_missing_group() {
+        let mut rows = sample_rows();
+        rows[0]
+            .properties
+            .insert("status".into(), CellValue::Text(UNSET_GROUP_KEY.into()));
+        rows[1].properties.remove("status");
+        let mut doc = BaseDocument::default_for_folder(Some("papers"));
+        doc.active_view_mut().group_by = Some(ColumnKey::Property("status".into()));
+
+        let res = execute_query(&rows, &doc, doc.active_view(), "", &BTreeMap::new());
+        assert_eq!(res.groups.len(), 2);
+        assert_eq!(
+            res.groups[0].group_key,
+            GroupKey::Value(UNSET_GROUP_KEY.to_owned())
+        );
+        assert_eq!(res.groups[0].row_indices, vec![0]);
+        assert_eq!(res.groups[1].group_key, GroupKey::Unset);
+        assert_eq!(res.groups[1].row_indices, vec![1]);
     }
 
     #[test]
@@ -1223,7 +1403,7 @@ mod tests {
         let groups: BTreeMap<_, _> = result
             .groups
             .iter()
-            .map(|group| (group.key.as_str(), group.row_indices.as_slice()))
+            .map(|group| (group.key(), group.row_indices.as_slice()))
             .collect();
 
         assert_eq!(
@@ -1243,7 +1423,6 @@ mod tests {
         rows[0]
             .properties
             .insert("done".into(), CellValue::Bool(true));
-        // rows[1] has no "done" property (Empty) -> must match Bool(false)
 
         let mut doc = BaseDocument::default_for_folder(Some("papers"));
         doc.properties.push(PropertySchema {
@@ -1255,7 +1434,6 @@ mod tests {
         doc.sync_discovered_properties(&rows);
         let view = doc.active_view().clone();
 
-        // 1. Bool(false) includes Empty
         let mut qf = BTreeMap::new();
         qf.insert(
             ColumnKey::Property("done".into()),
@@ -1264,7 +1442,6 @@ mod tests {
         let res = execute_query(&rows, &doc, &view, "", &qf);
         assert_eq!(res.groups[0].row_indices, vec![1]);
 
-        // 2. Multi All vs Any
         qf.clear();
         qf.insert(
             ColumnKey::BuiltIn(BuiltInColumn::Tags),
@@ -1288,7 +1465,6 @@ mod tests {
         let res = execute_query(&rows, &doc, &view, "", &qf);
         assert_eq!(res.groups[0].row_indices, vec![1, 0]);
 
-        // 3. NumberRange closed bounds & multi-column AND composition
         qf.insert(
             ColumnKey::Property("year".into()),
             ColumnQuickFilter::NumberRange {
@@ -1299,7 +1475,6 @@ mod tests {
         let res = execute_query(&rows, &doc, &view, "", &qf);
         assert_eq!(res.groups[0].row_indices, vec![1]);
 
-        // 4. DatePreset closed 7-day window [today - 6d, today]
         doc.properties.push(PropertySchema {
             key: "due".into(),
             label: None,
@@ -1309,7 +1484,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
         let mut drow = rows[0].clone();
         drow.properties
-            .insert("due".into(), CellValue::Text("2026-11-30".into())); // today - 6d (inclusive)
+            .insert("due".into(), CellValue::Text("2026-11-30".into()));
         let mut date_cache = LocalDateCache::default();
         assert!(eval_quick_filter_with_today(
             &drow,
@@ -1320,7 +1495,7 @@ mod tests {
             &mut date_cache,
         ));
         drow.properties
-            .insert("due".into(), CellValue::Text("2026-11-29".into())); // today - 7d (outside)
+            .insert("due".into(), CellValue::Text("2026-11-29".into()));
         assert!(!eval_quick_filter_with_today(
             &drow,
             &doc,
@@ -1367,7 +1542,10 @@ mod tests {
     #[test]
     fn relative_time_matches_hour_week_and_month_buckets() {
         let now_ms = 1_700_000_000_000_i64;
-        assert_eq!(format_relative_timestamp_ms(now_ms - 1_800_000, now_ms), "<1h前");
+        assert_eq!(
+            format_relative_timestamp_ms(now_ms - 1_800_000, now_ms),
+            "<1h前"
+        );
         assert_eq!(
             format_relative_timestamp_ms(now_ms - 5 * 3_600_000, now_ms),
             "5h前"
@@ -1394,7 +1572,7 @@ mod tests {
             DocumentRow {
                 path: "b.md".into(),
                 title: "Beta".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "dir".into(),
                 modified_ms: day2 + 1000,
                 tags: vec![],
@@ -1404,7 +1582,7 @@ mod tests {
             DocumentRow {
                 path: "a.md".into(),
                 title: "alpha".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "dir".into(),
                 modified_ms: day2 + 5000,
                 tags: vec![],
@@ -1414,7 +1592,7 @@ mod tests {
             DocumentRow {
                 path: "c.md".into(),
                 title: "Gamma".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "dir".into(),
                 modified_ms: 0,
                 tags: vec![],
@@ -1424,7 +1602,7 @@ mod tests {
             DocumentRow {
                 path: "d.md".into(),
                 title: "Delta".into(),
-                kind: FileKind::Markdown,
+                kind: DocumentKind::Markdown,
                 folder: "dir".into(),
                 modified_ms: day1,
                 tags: vec![],
@@ -1436,11 +1614,9 @@ mod tests {
         let mut doc = BaseDocument::default_for_folder(None);
         doc.properties
             .push(PropertySchema::new("score", PropertyType::Number));
-        // Default view sorts by $modified desc, tie-break by lowercase title asc, empty last.
         let res = execute_query(&rows, &doc, &doc.views[0], "", &BTreeMap::new());
         assert_eq!(res.groups[0].row_indices, vec![1, 0, 3, 2]);
 
-        // Number sort asc: finite numbers (2.0 < 10.0) before non-numeric text before empty.
         let mut num_view = doc.views[0].clone();
         num_view.sorts = vec![SortRule {
             column: ColumnKey::Property("score".into()),
@@ -1449,7 +1625,6 @@ mod tests {
         let res_asc = execute_query(&rows, &doc, &num_view, "", &BTreeMap::new());
         assert_eq!(res_asc.groups[0].row_indices, vec![3, 1, 0, 2]);
 
-        // Number sort desc: text before numbers (10.0 > 2.0), empty still at bottom.
         num_view.sorts[0].descending = true;
         let res_desc = execute_query(&rows, &doc, &num_view, "", &BTreeMap::new());
         assert_eq!(res_desc.groups[0].row_indices, vec![0, 1, 3, 2]);

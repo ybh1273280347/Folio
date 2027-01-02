@@ -1,12 +1,13 @@
 //! Database pane events, overlay states, typography metrics, and drag preview types.
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
-use gpui::{Anchor, Bounds, Pixels, Point, Render, Window};
+use gpui::{Anchor, Bounds, Pixels, Point, Render, Size, Window};
 use gpui_kit::{
     assets::IconName,
     component::Theme as ComponentTheme,
@@ -152,6 +153,60 @@ pub(crate) enum PaneMode {
         scope_label: String,
         default_folder: Option<String>,
     },
+}
+
+/// Active per-view UI state owned by [`DatabasePane`]. Adding future views (e.g. Board)
+/// extends this enum cleanly without polluting shared pane state.
+pub(crate) enum ViewState {
+    Table(crate::database::table_view::TableViewState),
+}
+
+impl ViewState {
+    pub(crate) fn new_table() -> Self {
+        Self::Table(crate::database::table_view::TableViewState::new())
+    }
+
+    pub(crate) fn as_table(&self) -> &crate::database::table_view::TableViewState {
+        match self {
+            Self::Table(table) => table,
+        }
+    }
+
+    pub(crate) fn as_table_mut(&mut self) -> &mut crate::database::table_view::TableViewState {
+        match self {
+            Self::Table(table) => table,
+        }
+    }
+
+    pub(crate) fn has_escape_target(&self) -> bool {
+        match self {
+            Self::Table(table) => table.has_escape_target(),
+        }
+    }
+
+    pub(crate) fn clear_transient_interactions(&mut self) {
+        match self {
+            Self::Table(table) => table.clear_transient_interactions(),
+        }
+    }
+
+    pub(crate) fn clear_selection_and_edits(&mut self) {
+        match self {
+            Self::Table(table) => table.clear_selection_and_edits(),
+        }
+    }
+
+    pub(crate) fn prune_stale_targets(&mut self, live_paths: &HashSet<&str>) {
+        match self {
+            Self::Table(table) => table.prune_stale_targets(live_paths),
+        }
+    }
+
+    pub(crate) fn viewport_size(&self) -> Size<Pixels> {
+        match self {
+            Self::Table(table) => table.viewport_size.get(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

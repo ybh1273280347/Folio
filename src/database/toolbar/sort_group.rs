@@ -462,10 +462,11 @@ impl DatabasePane {
                                 .folio_tooltip("db-popover", i18n_db::BTN_COLLAPSE_ALL.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let keys: Vec<String> = this
-                                        .query_result
+                                        .table()
+                                        .projection
                                         .groups
                                         .iter()
-                                        .map(|g| g.key.clone())
+                                        .map(|g| g.key().to_owned())
                                         .collect();
                                     this.document.active_view_mut().collapsed_groups = keys;
                                     this.emit_document_change(cx);

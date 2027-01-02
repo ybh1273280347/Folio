@@ -28,7 +28,6 @@ use crate::{
         cell_editor::{column_icon, column_label, render_colored_pill},
         model::{BuiltInColumn, ColumnConfig, ColumnKey, RowHeight},
         pane::{self, ActiveOverlay, DatabasePane, DbType},
-        query::UNSET_GROUP_KEY,
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
@@ -63,136 +62,166 @@ impl DatabasePane {
         let (freeze_first, frozen_w, scroll_start, _total_scroll_w, avail_scroll_w, max_hx) =
             self.compute_table_layout(&cols, viewport_w);
         let scroll_cols = &cols[scroll_start..];
-        let has_vscroll = self.table_scroll.max_offset().y > px(0.5);
-        let hscroll_right_inset = if has_vscroll { 16.0 } else { 0.0 };
-        let track_viewport_w = (avail_scroll_w - hscroll_right_inset).max(1.0);
-        let hx = self.hscroll.sync_layout(max_hx, track_viewport_w);
-
         let now = std::time::Instant::now();
         let reduce_motion = cx.reduce_motion();
-        let col_drag_active = self.col_drag.as_ref().is_some_and(|d| d.active);
-        let col_drag_follow_x = if let Some(drag) = self.col_drag.as_mut().filter(|d| d.active) {
-            let (pt, moving) = drag.follower.step(now, reduce_motion);
-            if moving {
-                window.request_animation_frame();
-            }
-            Some(f32::from(pt.x))
-        } else {
-            None
-        };
-        let col_drag_lift = self
-            .col_drag
-            .as_ref()
-            .filter(|d| d.active)
-            .map(|d| {
-                if reduce_motion {
-                    return 1.0_f32;
-                }
-                let Some(started) = d.started_at else {
-                    return 1.0;
-                };
-                let (lift, animating) = folio_ui::lift_pop_curve(started.elapsed().as_secs_f32());
-                if animating {
-                    window.request_animation_frame();
-                }
-                lift
-            })
-            .unwrap_or(1.0);
-        let col_settle_state: Option<(pane::ColumnDropSettle, f32, f32)> =
-            if let Some(settle) = self.col_drop_settle.clone() {
-                if reduce_motion {
-                    self.col_drop_settle = None;
-                    None
+        let (
+            hscroll_right_inset,
+            hx,
+            col_drag_active,
+            col_drag_follow_x,
+            col_drag_lift,
+            col_settle_state,
+            active_folds,
+        ) = {
+            let table = self.table_mut();
+            let has_vscroll = table.table_scroll.max_offset().y > px(0.5);
+            let hscroll_right_inset = if has_vscroll { 16.0 } else { 0.0 };
+            let track_viewport_w = (avail_scroll_w - hscroll_right_inset).max(1.0);
+            let hx = table.hscroll.sync_layout(max_hx, track_viewport_w);
+
+            let col_drag_active = table.col_drag.as_ref().is_some_and(|d| d.active);
+            let col_drag_follow_x =
+                if let Some(drag) = table.col_drag.as_mut().filter(|d| d.active) {
+                    let (pt, moving) = drag.follower.step(now, reduce_motion);
+                    if moving {
+                        window.request_animation_frame();
+                    }
+                    Some(f32::from(pt.x))
                 } else {
-                    let (spring_p, active) =
-                        folio_ui::spring_settle_progress(settle.started_at.elapsed().as_secs_f32());
-                    if !active {
-                        self.col_drop_settle = None;
+                    None
+                };
+            let col_drag_lift = table
+                .col_drag
+                .as_ref()
+                .filter(|d| d.active)
+                .map(|d| {
+                    if reduce_motion {
+                        return 1.0_f32;
+                    }
+                    let Some(started) = d.started_at else {
+                        return 1.0;
+                    };
+                    let (lift, animating) =
+                        folio_ui::lift_pop_curve(started.elapsed().as_secs_f32());
+                    if animating {
+                        window.request_animation_frame();
+                    }
+                    lift
+                })
+                .unwrap_or(1.0);
+            let col_settle_state: Option<(pane::ColumnDropSettle, f32, f32)> =
+                if let Some(settle) = table.col_drop_settle.clone() {
+                    if reduce_motion {
+                        table.col_drop_settle = None;
                         None
                     } else {
-                        window.request_animation_frame();
-                        Some((settle, spring_p, (1.0 - spring_p).clamp(0.0, 1.0)))
-                    }
-                }
-            } else {
-                None
-            };
-        {
-            let mut ripple = self.col_ripple.borrow_mut();
-            if let Some(drag) = self.col_drag.as_ref().filter(|d| d.active) {
-                let unchanged = drag.outside
-                    || drag.target_slot == drag.from_visible_idx
-                    || drag.target_slot == drag.from_visible_idx + 1;
-                if unchanged {
-                    ripple.clear_gap(now);
-                } else {
-                    let mut before = Vec::new();
-                    let mut after = Vec::new();
-                    for (ix, c) in cols.iter().enumerate() {
-                        if ix == 0 || c.key == drag.col {
-                            continue;
-                        }
-                        if ix < drag.target_slot {
-                            before.push(c.key.clone());
+                        let (spring_p, active) = folio_ui::spring_settle_progress(
+                            settle.started_at.elapsed().as_secs_f32(),
+                        );
+                        if !active {
+                            table.col_drop_settle = None;
+                            None
                         } else {
-                            after.push(c.key.clone());
+                            window.request_animation_frame();
+                            Some((settle, spring_p, (1.0 - spring_p).clamp(0.0, 1.0)))
                         }
                     }
-                    let mut neighbors = Vec::with_capacity(14);
-                    for (n, key) in before.into_iter().rev().take(7).enumerate() {
-                        neighbors.push((key, -1.0_f32, n));
+                } else {
+                    None
+                };
+            {
+                let mut ripple = table.col_ripple.borrow_mut();
+                if let Some(drag) = table.col_drag.as_ref().filter(|d| d.active) {
+                    let unchanged = drag.outside
+                        || drag.target_slot == drag.from_visible_idx
+                        || drag.target_slot == drag.from_visible_idx + 1;
+                    if unchanged {
+                        ripple.clear_gap(now);
+                    } else {
+                        let mut before = Vec::new();
+                        let mut after = Vec::new();
+                        for (ix, c) in cols.iter().enumerate() {
+                            if ix == 0 || c.key == drag.col {
+                                continue;
+                            }
+                            if ix < drag.target_slot {
+                                before.push(c.key.clone());
+                            } else {
+                                after.push(c.key.clone());
+                            }
+                        }
+                        let mut neighbors = Vec::with_capacity(14);
+                        for (n, key) in before.into_iter().rev().take(7).enumerate() {
+                            neighbors.push((key, -1.0_f32, n));
+                        }
+                        for (n, key) in after.into_iter().take(7).enumerate() {
+                            neighbors.push((key, 1.0_f32, n));
+                        }
+                        ripple.set_gap(drag.target_slot as u64, neighbors, now);
                     }
-                    for (n, key) in after.into_iter().take(7).enumerate() {
-                        neighbors.push((key, 1.0_f32, n));
-                    }
-                    ripple.set_gap(drag.target_slot as u64, neighbors, now);
+                } else {
+                    ripple.clear_gap(now);
                 }
-            } else {
-                ripple.clear_gap(now);
+                if ripple.advance(now, reduce_motion) {
+                    window.request_animation_frame();
+                }
             }
-            if ripple.advance(now, reduce_motion) {
+            let mut active_folds = std::collections::BTreeMap::new();
+            table.group_folds.retain(|key, fold| {
+                let (progress, moving) = fold.sample(now);
+                let moving = moving && !reduce_motion;
+                if moving {
+                    active_folds.insert(key.clone(), (progress, fold.opening));
+                }
+                moving
+            });
+            if !active_folds.is_empty() {
                 window.request_animation_frame();
             }
-        }
-        let mut active_folds = std::collections::BTreeMap::new();
-        self.group_folds.retain(|key, fold| {
-            let (progress, moving) = fold.sample(now);
-            let moving = moving && !cx.reduce_motion();
-            if moving {
-                active_folds.insert(key.clone(), (progress, fold.opening));
-            }
-            moving
-        });
-        if !active_folds.is_empty() {
-            window.request_animation_frame();
-        }
+            (
+                hscroll_right_inset,
+                hx,
+                col_drag_active,
+                col_drag_follow_x,
+                col_drag_lift,
+                col_settle_state,
+                active_folds,
+            )
+        };
 
+        let table = self.table();
         let active_view = self.document.active_view();
         let row_h = db_type.row_h(RowHeight::Standard);
         let header_h = db_type.header_h;
         let footer_h = db_type.footer_h;
         let group_h = db_type.group_h;
 
-        let show_groups = active_view.group_by.is_some() || self.query_result.groups.len() > 1;
+        let show_groups = active_view.group_by.is_some() || table.projection.groups.len() > 1;
         let mut entries = Vec::new();
-        for (group_idx, group) in self.query_result.groups.iter().enumerate() {
-            let collapsed = show_groups && active_view.collapsed_groups.contains(&group.key);
+        for (group_idx, group) in table.projection.groups.iter().enumerate() {
+            let group_key = group.key();
+            let collapsed = show_groups
+                && active_view
+                    .collapsed_groups
+                    .iter()
+                    .any(|k| k == group_key);
             if show_groups {
                 if group_idx > 0 {
                     entries.push(TableEntry::GroupSpacer);
                 }
                 entries.push(TableEntry::GroupHeader {
-                    key: &group.key,
+                    key: group_key,
+                    is_unset: group.is_unset(),
                     label: &group.label,
                     color: group.color,
                     count: group.row_indices.len(),
                     collapsed,
                 });
             }
-            let fold = active_folds.get(&group.key).copied();
+            let fold = active_folds.get(group_key).copied();
             if (!collapsed || fold.is_some()) && !group.row_indices.is_empty() {
                 entries.push(TableEntry::Rows {
-                    group_key: &group.key,
+                    group_key,
                     row_indices: &group.row_indices,
                     fold,
                 });
@@ -210,12 +239,12 @@ impl DatabasePane {
                 }
             }
         };
-        let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
-        let measured_view_h = f32::from(self.viewport_size.get().height);
+        let scroll_y = f32::from(-table.table_scroll.offset().y).max(0.0);
+        let measured_view_h = f32::from(table.viewport_size.get().height);
         let viewport_h = if measured_view_h > 1.0 {
             measured_view_h
         } else {
-            f32::from(self.table_scroll.bounds().size.height).max(400.0)
+            f32::from(table.table_scroll.bounds().size.height).max(400.0)
         };
         let overscan = 8.0 * row_h;
         let viewport_top = (scroll_y - overscan).max(0.0);
@@ -276,12 +305,12 @@ impl DatabasePane {
             let hover_col = col.key.clone();
             let drag_col = col.key.clone();
             let th_key = format!("th:{}", col.key.as_str());
-            let resize_active = self.col_resize_hover.as_ref() == Some(&col.key)
-                || self
+            let resize_active = table.col_resize_hover.as_ref() == Some(&col.key)
+                || table
                     .col_resize
                     .as_ref()
                     .is_some_and(|(k, _, _)| k == &col.key);
-            let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
+            let drag_active_info = table.col_drag.as_ref().filter(|d| d.active);
             let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
             let settle_remaining = col_settle_state
                 .as_ref()
@@ -293,13 +322,13 @@ impl DatabasePane {
             let header_ripple_x = if is_drag_source {
                 0.0
             } else {
-                self.col_ripple.borrow().offset(&col.key)
+                table.col_ripple.borrow().offset(&col.key)
             };
             let insert_at = idx + 1;
             let can_insert_after = insert_at < cols.len()
-                && self.col_drag.is_none()
-                && self.col_resize.is_none();
-            let insert_hovered = can_insert_after && self.col_insert_hover == Some(insert_at);
+                && table.col_drag.is_none()
+                && table.col_resize.is_none();
+            let insert_hovered = can_insert_after && table.col_insert_hover == Some(insert_at);
             let insert_trigger_key = format!("db-th-insert-{insert_at}");
 
             div()
@@ -351,7 +380,7 @@ impl DatabasePane {
                                     ((mx - left).clamp(0.0, w), f32::from(b.top()), w)
                                 })
                                 .unwrap_or((col_w * 0.5, f32::from(ev.position.y) - 16.0, col_w));
-                            this.col_drag = Some(pane::ColumnDragState {
+                            this.table_mut().col_drag = Some(pane::ColumnDragState {
                                 col: drag_col.clone(),
                                 from_visible_idx: idx,
                                 start_x: mx,
@@ -374,8 +403,8 @@ impl DatabasePane {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if this.suppress_next_th_click {
-                        this.suppress_next_th_click = false;
+                    if this.table().suppress_next_th_click {
+                        this.table_mut().suppress_next_th_click = false;
                         return;
                     }
                     this.open_column_menu(&th_key, menu_col.clone(), window, cx);
@@ -394,8 +423,14 @@ impl DatabasePane {
                             let (visible_total, visible_selected) = if self.selected_rows.is_empty() {
                                 (0, 0)
                             } else {
-                                self.query_result.groups.iter()
-                                    .filter(|group| !show_groups || !active_view.collapsed_groups.contains(&group.key))
+                                table.projection.groups.iter()
+                                    .filter(|group| {
+                                        !show_groups
+                                            || !active_view
+                                                .collapsed_groups
+                                                .iter()
+                                                .any(|k| k == group.key())
+                                    })
                                     .flat_map(|group| &group.row_indices)
                                     .fold((0, 0), |(total, selected), &idx| {
                                         (total + 1, selected + usize::from(self.selected_rows.contains(&self.rows[idx].path)))
@@ -521,10 +556,11 @@ impl DatabasePane {
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                             let next = on.then(|| hover_col.clone());
-                            if this.col_resize_hover != next
-                                && (*on || this.col_resize_hover.as_ref() == Some(&hover_col))
+                            let table = this.table_mut();
+                            if table.col_resize_hover != next
+                                && (*on || table.col_resize_hover.as_ref() == Some(&hover_col))
                             {
-                                this.col_resize_hover = next;
+                                table.col_resize_hover = next;
                                 cx.notify();
                             }
                         }))
@@ -532,7 +568,7 @@ impl DatabasePane {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.col_resize =
+                                this.table_mut().col_resize =
                                     Some((resize_col.clone(), f32::from(ev.position.x), col_w));
                                 cx.notify();
                             }),
@@ -558,10 +594,11 @@ impl DatabasePane {
                             .child(self.anchor_marker(insert_trigger_key))
                             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                                 let next = on.then_some(insert_at);
-                                if this.col_insert_hover != next
-                                    && (*on || this.col_insert_hover == Some(insert_at))
+                                let table = this.table_mut();
+                                if table.col_insert_hover != next
+                                    && (*on || table.col_insert_hover == Some(insert_at))
                                 {
-                                    this.col_insert_hover = next;
+                                    table.col_insert_hover = next;
                                     cx.notify();
                                 }
                             }))
@@ -570,7 +607,7 @@ impl DatabasePane {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.col_insert_hover = None;
+                                this.table_mut().col_insert_hover = None;
                                 this.open_add_property_overlay(
                                     &trigger_key_click,
                                     false,
@@ -622,7 +659,10 @@ impl DatabasePane {
             .items_center()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
-                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                if horiz.abs() > 0.01
+                    && max_hx > 0.0
+                    && this.table().hscroll.scroll_by(-horiz, max_hx)
+                {
                     cx.notify();
                 }
                 if stop {
@@ -706,7 +746,10 @@ impl DatabasePane {
             .flex_col()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
-                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                if horiz.abs() > 0.01
+                    && max_hx > 0.0
+                    && this.table().hscroll.scroll_by(-horiz, max_hx)
+                {
                     cx.notify();
                 }
                 if stop {
@@ -746,7 +789,7 @@ impl DatabasePane {
                             .font_medium()
                             .text_color(muted)
                             .child(
-                                if self.document.source.is_manual() && self.query_result.total_rows == 0 {
+                                if self.document.source.is_manual() && self.matched_rows.total_rows == 0 {
                                     i18n_db::EMPTY_MANUAL_HINT.get()
                                 } else {
                                     i18n_db::EMPTY_ROWS.get()
@@ -754,7 +797,7 @@ impl DatabasePane {
                             ),
                     )
                     .when(
-                        self.document.source.is_manual() && self.query_result.total_rows == 0,
+                        self.document.source.is_manual() && self.matched_rows.total_rows == 0,
                         |empty| {
                             empty.child(
                                 div()
@@ -801,12 +844,12 @@ impl DatabasePane {
                         } else {
                             col.width.max(MIN_COL_W)
                         };
-                        let resize_line = self.col_resize_hover.as_ref() == Some(&col.key)
-                            || self
+                        let resize_line = table.col_resize_hover.as_ref() == Some(&col.key)
+                            || table
                                 .col_resize
                                 .as_ref()
                                 .is_some_and(|(k, _, _)| k == &col.key);
-                        let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
+                        let drag_active_info = table.col_drag.as_ref().filter(|d| d.active);
                         let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
                         let settle_remaining = col_settle_state
                             .as_ref()
@@ -855,8 +898,8 @@ impl DatabasePane {
                     .collect();
 
                 let primary_resize_line = freeze_first
-                    && (self.col_resize_hover.as_ref() == Some(&cols[0].key)
-                        || self
+                    && (table.col_resize_hover.as_ref() == Some(&cols[0].key)
+                        || table
                             .col_resize
                             .as_ref()
                             .is_some_and(|(k, _, _)| k == &cols[0].key));
@@ -1017,13 +1060,13 @@ impl DatabasePane {
                     }
                     TableEntry::GroupHeader {
                         key,
+                        is_unset,
                         label,
                         color,
                         count,
                         collapsed,
                     } => {
                         let toggle_key = key.to_owned();
-                        let is_unset = key == UNSET_GROUP_KEY;
                         let display_label = if is_unset {
                             match active_view.group_by.as_ref() {
                                 Some(ColumnKey::BuiltIn(BuiltInColumn::Folder)) => {
@@ -1061,11 +1104,12 @@ impl DatabasePane {
                                     };
                                     if !cx.reduce_motion() {
                                         let now = std::time::Instant::now();
-                                        let from = this.group_folds.get(&toggle_key).map_or(
+                                        let group_folds = &mut this.table_mut().group_folds;
+                                        let from = group_folds.get(&toggle_key).map_or(
                                             if opening { 0.0 } else { 1.0 },
                                             |fold| fold.sample(now).0,
                                         );
-                                        this.group_folds.insert(
+                                        group_folds.insert(
                                             toggle_key.clone(),
                                             crate::ui::FoldClip {
                                                 from,
@@ -1235,7 +1279,7 @@ impl DatabasePane {
                                 is_last_frozen: bool,
                                 cx: &mut Context<Self>|
          -> AnyElement {
-            let stat_val = self.query_result.stats.get(&col.key).cloned();
+            let stat_val = table.projection.stats.get(&col.key).cloned();
             let stat_col = col.key.clone();
             let stat_key = format!("stat:{}", col.key.as_str());
             let label = stat_val
@@ -1287,7 +1331,10 @@ impl DatabasePane {
             .items_center()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
-                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                if horiz.abs() > 0.01
+                    && max_hx > 0.0
+                    && this.table().hscroll.scroll_by(-horiz, max_hx)
+                {
                     cx.notify();
                 }
                 if stop {
@@ -1329,9 +1376,9 @@ impl DatabasePane {
                     .children(paper_fade_strip(header_bg, 0.0)),
             );
 
-        let dragging_any = self.col_resize.is_some() || self.col_drag.is_some();
-        let viewport_cell = self.viewport_size.clone();
-        let table_bounds_cell = self.table_bounds.clone();
+        let dragging_any = table.col_resize.is_some() || table.col_drag.is_some();
+        let viewport_cell = table.viewport_size.clone();
+        let table_bounds_cell = table.table_bounds.clone();
         let last_view_w = self.last_measured_view_w;
         let weak_self = cx.weak_entity();
         let measure_table = canvas(
@@ -1355,7 +1402,7 @@ impl DatabasePane {
         .inset_0();
 
         let col_drag_card_spec: Option<(ColumnKey, usize, f32, f32, f32, f32)> =
-            if let Some(drag) = self.col_drag.as_ref().filter(|d| d.active) {
+            if let Some(drag) = table.col_drag.as_ref().filter(|d| d.active) {
                 let fx = col_drag_follow_x.unwrap_or(drag.current_x);
                 Some((
                     drag.col.clone(),
@@ -1463,7 +1510,7 @@ impl DatabasePane {
             )
             .with_priority(gpui_kit::base::POPUP_PRIORITY - 2)
         });
-        let col_drop_target: Option<Bounds<Pixels>> = self
+        let col_drop_target: Option<Bounds<Pixels>> = table
             .col_drag
             .as_ref()
             .filter(|d| d.active)
@@ -1496,7 +1543,7 @@ impl DatabasePane {
                     size(px(thick), px(line_h)),
                 ))
             });
-        let (sampled_col_indicator, col_indicator_anim) = self
+        let (sampled_col_indicator, col_indicator_anim) = table
             .col_drop_indicator
             .borrow_mut()
             .sample(col_drop_target, now, reduce_motion);
@@ -1538,14 +1585,14 @@ impl DatabasePane {
                     .child(
                         div()
                             .id("db-table-scroll")
-                            .track_scroll(&self.table_scroll)
+                            .track_scroll(&table.table_scroll)
                             .size_full()
                             .overflow_y_scroll()
                             .restrict_scroll_to_axis()
                             .child(body_list),
                     )
                     .children(paper_fade_strip(bg, frozen_w))
-                    .child(scrollbar_vertical(&self.table_scroll))
+                    .child(scrollbar_vertical(&table.table_scroll))
                     .child(
                         div()
                             .absolute()
@@ -1554,7 +1601,7 @@ impl DatabasePane {
                             .left(px(frozen_w))
                             .right(px(hscroll_right_inset))
                             .child(
-                                scrollbar_horizontal_handle(Rc::new(self.hscroll.clone()))
+                                scrollbar_horizontal_handle(Rc::new(table.hscroll.clone()))
                                     .id("db-table-hscroll")
                                     .viewport_from_layout()
                                     .always_visible(true),

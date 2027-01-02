@@ -1,0 +1,11 @@
+[package]
+name = "folio-database"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+folio-properties = { path = "../folio-properties" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

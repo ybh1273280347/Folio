@@ -1,9 +1,15 @@
 //! Virtualized GPUI table grid layout, scrolling, drag/resize interactions, and floating find bar.
 
+mod cell;
 mod render;
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+};
 
+use gpui::{Bounds, Pixels, ScrollHandle, Size};
 use gpui_kit::{
     assets::IconName,
     base::ScrollbarHandle,
@@ -14,7 +20,8 @@ use gpui_kit::{
 
 use super::{
     model::{BuiltInColumn, ColumnConfig, ColumnKey, RowHeight},
-    pane::{DatabasePane, DbType},
+    pane::{ColumnDragState, ColumnDropSettle, DatabasePane, DbType},
+    query::TableProjection,
 };
 use crate::{
     i18n::database as i18n_db,
@@ -102,6 +109,88 @@ impl ScrollbarHandle for TableHScrollHandle {
     }
 }
 
+/// View-local runtime state owned exclusively by the Table view.
+pub(crate) struct TableViewState {
+    pub(crate) projection: TableProjection,
+    pub(crate) group_folds: BTreeMap<String, crate::ui::FoldClip>,
+    pub(crate) table_scroll: ScrollHandle,
+    pub(crate) selected_cell_scroll: ScrollHandle,
+    pub(crate) hscroll: TableHScrollHandle,
+    // A file can appear in several groups, each with its own focus and editor position.
+    pub(crate) selected_cell: Option<(String, ColumnKey, SharedString)>,
+    pub(crate) editing_cell: Option<(String, ColumnKey)>,
+    pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
+    pub(crate) col_resize_hover: Option<ColumnKey>,
+    pub(crate) col_drag: Option<ColumnDragState>,
+    pub(crate) col_drop_settle: Option<ColumnDropSettle>,
+    pub(crate) col_ripple: RefCell<folio_ui::RippleField<ColumnKey>>,
+    pub(crate) col_drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
+    pub(crate) table_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) suppress_next_th_click: bool,
+    pub(crate) col_insert_hover: Option<usize>,
+    pub(crate) viewport_size: Rc<Cell<Size<Pixels>>>,
+}
+
+impl TableViewState {
+    pub(crate) fn new() -> Self {
+        Self {
+            projection: TableProjection::default(),
+            group_folds: BTreeMap::new(),
+            table_scroll: ScrollHandle::new(),
+            selected_cell_scroll: ScrollHandle::new(),
+            hscroll: TableHScrollHandle::new(),
+            selected_cell: None,
+            editing_cell: None,
+            col_resize: None,
+            col_resize_hover: None,
+            col_drag: None,
+            col_drop_settle: None,
+            col_ripple: RefCell::new(folio_ui::RippleField::new(folio_ui::RipplePreset::Card)),
+            col_drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
+            table_bounds: Rc::new(Cell::new(Bounds::default())),
+            suppress_next_th_click: false,
+            col_insert_hover: None,
+            viewport_size: Rc::new(Cell::new(Size::default())),
+        }
+    }
+
+    pub(crate) fn has_escape_target(&self) -> bool {
+        self.col_drag.is_some() || self.editing_cell.is_some()
+    }
+
+    pub(crate) fn clear_transient_interactions(&mut self) {
+        self.editing_cell = None;
+        self.col_resize = None;
+        self.col_resize_hover = None;
+        self.col_drag = None;
+        self.col_drop_settle = None;
+        self.col_insert_hover = None;
+        self.suppress_next_th_click = false;
+    }
+
+    pub(crate) fn clear_selection_and_edits(&mut self) {
+        self.clear_transient_interactions();
+        self.selected_cell = None;
+        self.selected_cell_scroll
+            .set_offset(gpui::point(px(0.), px(0.)));
+    }
+
+    pub(crate) fn prune_stale_targets(&mut self, live_paths: &HashSet<&str>) {
+        if let Some((path, _, _)) = &self.selected_cell
+            && !live_paths.contains(path.as_str())
+        {
+            self.selected_cell = None;
+            self.selected_cell_scroll
+                .set_offset(gpui::point(px(0.), px(0.)));
+        }
+        if let Some((path, _)) = &self.editing_cell
+            && !live_paths.contains(path.as_str())
+        {
+            self.editing_cell = None;
+        }
+    }
+}
+
 /// Smooth ease-out reveal ratio (`0.0..=1.0`) for the frozen-column seam as `hx` grows.
 pub(super) fn frozen_seam_progress(hx: f32) -> f32 {
     let t = (hx / FROZEN_SEAM_RAMP_PX).clamp(0.0, 1.0);
@@ -129,6 +218,7 @@ pub(super) enum TableEntry<'a> {
     GroupSpacer,
     GroupHeader {
         key: &'a str,
+        is_unset: bool,
         label: &'a str,
         color: Option<u8>,
         count: usize,
@@ -162,21 +252,25 @@ impl DatabasePane {
 
     pub(crate) fn visible_rows_flat(&self) -> Vec<(usize, &str)> {
         let view = self.document.active_view();
-        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+        let projection = &self.table().projection;
+        let show_groups = view.group_by.is_some() || projection.groups.len() > 1;
         let mut out = Vec::new();
-        for group in &self.query_result.groups {
-            if show_groups && view.collapsed_groups.contains(&group.key) {
+        for group in &projection.groups {
+            if show_groups
+                && view
+                    .collapsed_groups
+                    .iter()
+                    .any(|collapsed| collapsed == group.key())
+            {
                 continue;
             }
-            out.extend(
-                group.row_indices.iter().map(|&idx| (idx, group.key.as_str())),
-            );
+            out.extend(group.row_indices.iter().map(|&idx| (idx, group.key())));
         }
         out
     }
 
     pub(super) fn measured_viewport_width(&self) -> f32 {
-        let w = f32::from(self.viewport_size.get().width);
+        let w = f32::from(self.view_state.viewport_size().width);
         if w > 1.0 {
             return w;
         }
@@ -231,30 +325,35 @@ impl DatabasePane {
             x += col.width.max(MIN_COL_W);
         }
         let w = cols[col_idx].width.max(MIN_COL_W);
-        let mut next_hx = self.hscroll.hx();
+        let mut next_hx = self.table().hscroll.hx();
         if x < next_hx {
             next_hx = x;
         } else if x + w > next_hx + avail_scroll_w {
             next_hx = x + w - avail_scroll_w;
         }
-        self.hscroll.set_hx_clamped(next_hx, max_hx);
+        self.table().hscroll.set_hx_clamped(next_hx, max_hx);
     }
 
     pub(crate) fn reveal_row(&mut self, flat_row_idx: usize, db_type: DbType) {
         let view = self.document.active_view();
+        let projection = &self.table().projection;
         let row_h = db_type.row_h(RowHeight::Standard);
         let group_h = db_type.group_h;
-        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+        let show_groups = view.group_by.is_some() || projection.groups.len() > 1;
 
         let mut y = 0.0_f32;
         let mut seen = 0usize;
         let mut target_top = None;
-        for (group_idx, group) in self.query_result.groups.iter().enumerate() {
+        for (group_idx, group) in projection.groups.iter().enumerate() {
             if show_groups {
                 if group_idx > 0 {
                     y += GROUP_GAP_H;
                 }
-                if view.collapsed_groups.contains(&group.key) {
+                if view
+                    .collapsed_groups
+                    .iter()
+                    .any(|collapsed| collapsed == group.key())
+                {
                     y += group_h;
                     continue;
                 }
@@ -270,16 +369,18 @@ impl DatabasePane {
         let Some(top) = target_top else {
             return;
         };
-        let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
-        let viewport_h = f32::from(self.table_scroll.bounds().size.height);
+        let table = self.table();
+        let scroll_y = f32::from(-table.table_scroll.offset().y).max(0.0);
+        let viewport_h = f32::from(table.table_scroll.bounds().size.height);
         if viewport_h <= 1.0 {
             return;
         }
         if top < scroll_y {
-            self.table_scroll.set_offset(gpui::point(px(0.), px(-top)));
+            table.table_scroll.set_offset(gpui::point(px(0.), px(-top)));
         } else if top + row_h > scroll_y + viewport_h {
             let next_y = (top + row_h - viewport_h).max(0.0);
-            self.table_scroll
+            table
+                .table_scroll
                 .set_offset(gpui::point(px(0.), px(-next_y)));
         }
     }
@@ -299,17 +400,16 @@ impl DatabasePane {
         let viewport_w = self.measured_viewport_width();
         let bar_w = (viewport_w - 24.0).clamp(200.0, 290.0);
         let has_query = !self.search_query.trim().is_empty();
+        let filtered_rows = self.matched_rows.filtered_rows();
+        let total_rows = self.matched_rows.total_rows;
         let count_text = if !has_query {
             String::new()
-        } else if self.query_result.filtered_rows == 0 {
+        } else if filtered_rows == 0 {
             i18n_db::FIND_NO_RESULTS.get().to_owned()
         } else {
-            format!(
-                "{}/{}",
-                self.query_result.filtered_rows, self.query_result.total_rows
-            )
+            format!("{filtered_rows}/{total_rows}")
         };
-        let count_color = if has_query && self.query_result.filtered_rows == 0 {
+        let count_color = if has_query && filtered_rows == 0 {
             danger
         } else {
             muted
@@ -370,7 +470,7 @@ impl DatabasePane {
     }
 
     pub(crate) fn update_column_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
-        let Some((col_key, start_x, start_w)) = self.col_resize.clone() else {
+        let Some((col_key, start_x, start_w)) = self.table().col_resize.clone() else {
             return;
         };
         let min_w = if col_key.is_primary() { 140.0 } else { MIN_COL_W };
@@ -388,7 +488,7 @@ impl DatabasePane {
     }
 
     pub(crate) fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
-        if self.col_resize.take().is_some() {
+        if self.table_mut().col_resize.take().is_some() {
             self.emit_document_change(cx);
             cx.notify();
         }
@@ -396,45 +496,50 @@ impl DatabasePane {
 
     pub(crate) fn update_column_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let mouse_x = f32::from(pos.x);
-        let Some(drag) = self.col_drag.as_mut() else {
-            return;
-        };
-        let now = std::time::Instant::now();
-        if !drag.active {
-            if (mouse_x - drag.start_x).abs() < COL_DRAG_SLOP {
+        let outside = {
+            let table = self.table_mut();
+            let Some(drag) = table.col_drag.as_mut() else {
                 return;
+            };
+            let now = std::time::Instant::now();
+            if !drag.active {
+                if (mouse_x - drag.start_x).abs() < COL_DRAG_SLOP {
+                    return;
+                }
+                drag.active = true;
+                drag.started_at = Some(now);
+                drag.follower = folio_ui::PointerFollower::new(pos, now);
+                table.col_drop_settle = None;
+                table.col_drop_indicator.borrow_mut().reset();
+                table.col_insert_hover = None;
             }
-            drag.active = true;
-            drag.started_at = Some(now);
-            drag.follower = folio_ui::PointerFollower::new(pos, now);
-            self.col_drop_settle = None;
-            self.col_drop_indicator.borrow_mut().reset();
-            self.col_insert_hover = None;
-        }
-        let outside = folio_ui::is_outside_cancel_bounds(
-            pos,
-            self.table_bounds.get(),
-            px(folio_ui::CANCEL_OUTSIDE_MARGIN_PX),
-        );
-        if let Some(drag) = self.col_drag.as_mut() {
-            drag.current_x = mouse_x;
-            drag.follower.set_target(pos);
-            drag.outside = outside;
-        }
+            let outside = folio_ui::is_outside_cancel_bounds(
+                pos,
+                table.table_bounds.get(),
+                px(folio_ui::CANCEL_OUTSIDE_MARGIN_PX),
+            );
+            if let Some(drag) = table.col_drag.as_mut() {
+                drag.current_x = mouse_x;
+                drag.follower.set_target(pos);
+                drag.outside = outside;
+            }
+            outside
+        };
         if !outside {
             let cols = self.visible_table_columns();
-            let anchors = self.anchors.borrow();
-            let slot = cols
-                .iter()
-                .skip(1)
-                .filter(|c| {
-                    anchors
-                        .get(format!("th:{}", c.key.as_str()).as_str())
-                        .is_some_and(|b| f32::from(b.left() + b.size.width / 2.0) < mouse_x)
-                })
-                .count()
-                + 1;
-            if let Some(drag) = self.col_drag.as_mut() {
+            let slot = {
+                let anchors = self.anchors.borrow();
+                cols.iter()
+                    .skip(1)
+                    .filter(|c| {
+                        anchors
+                            .get(format!("th:{}", c.key.as_str()).as_str())
+                            .is_some_and(|b| f32::from(b.left() + b.size.width / 2.0) < mouse_x)
+                    })
+                    .count()
+                    + 1
+            };
+            if let Some(drag) = self.table_mut().col_drag.as_mut() {
                 drag.target_slot = slot.clamp(1, cols.len());
             }
         }
@@ -442,17 +547,18 @@ impl DatabasePane {
     }
 
     pub(crate) fn cancel_column_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.col_drag.take() else {
+        let table = self.table_mut();
+        let Some(drag) = table.col_drag.take() else {
             return false;
         };
         let now = std::time::Instant::now();
-        self.col_ripple.borrow_mut().clear_gap(now);
+        table.col_ripple.borrow_mut().clear_gap(now);
         if !drag.active {
             return false;
         }
-        self.suppress_next_th_click = true;
+        table.suppress_next_th_click = true;
         let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
-        self.col_drop_settle = Some(super::pane::ColumnDropSettle {
+        table.col_drop_settle = Some(ColumnDropSettle {
             col: drag.col,
             col_idx: drag.from_visible_idx,
             release_x,
@@ -465,15 +571,19 @@ impl DatabasePane {
     }
 
     pub(crate) fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.col_drag.take() else {
-            return;
+        let (drag, now) = {
+            let table = self.table_mut();
+            let Some(drag) = table.col_drag.take() else {
+                return;
+            };
+            let now = std::time::Instant::now();
+            table.col_ripple.borrow_mut().clear_gap(now);
+            if !drag.active {
+                return;
+            }
+            table.suppress_next_th_click = true;
+            (drag, now)
         };
-        let now = std::time::Instant::now();
-        self.col_ripple.borrow_mut().clear_gap(now);
-        if !drag.active {
-            return;
-        }
-        self.suppress_next_th_click = true;
         let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
         let mut landed_idx = drag.from_visible_idx;
         let unchanged = drag.outside
@@ -502,7 +612,7 @@ impl DatabasePane {
                 self.emit_document_change(cx);
             }
         }
-        self.col_drop_settle = Some(super::pane::ColumnDropSettle {
+        self.table_mut().col_drop_settle = Some(ColumnDropSettle {
             col: drag.col,
             col_idx: landed_idx,
             release_x,
@@ -583,5 +693,32 @@ mod tests {
 
         assert!(handle.scroll_by(80.0, 200.0));
         assert_eq!(handle.sync_layout(50.0, 500.0), 50.0);
+    }
+
+    #[test]
+    fn table_view_state_prunes_deleted_targets_and_clears_transient_interactions() {
+        use std::collections::HashSet;
+        use crate::database::model::{BuiltInColumn, ColumnKey};
+        use super::TableViewState;
+
+        let mut state = TableViewState::new();
+        state.selected_cell = Some((
+            "gone.md".into(),
+            ColumnKey::BuiltIn(BuiltInColumn::Title),
+            gpui_kit::SharedString::from("g1"),
+        ));
+        state.editing_cell = Some(("keep.md".into(), ColumnKey::Property("status".into())));
+        state.col_resize = Some((ColumnKey::Property("status".into()), 10.0, 120.0));
+        assert!(state.has_escape_target());
+
+        let live = HashSet::from(["keep.md"]);
+        state.prune_stale_targets(&live);
+        assert!(state.selected_cell.is_none());
+        assert!(state.editing_cell.is_some());
+
+        state.clear_transient_interactions();
+        assert!(state.editing_cell.is_none());
+        assert!(state.col_resize.is_none());
+        assert!(!state.has_escape_target());
     }
 }

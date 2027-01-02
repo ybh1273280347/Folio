@@ -10,10 +10,9 @@ use gpui_kit::{
 
 use crate::{
     database::{
-        model::PreparedSource,
+        model::{DocumentKind, PreparedSource},
         pane::{DatabasePane, DbType, DropdownItem},
     },
-    files::FileKind,
     i18n::database as i18n_db,
     theme::palette as active_palette,
     ui::{FolioTooltipExt, RADIUS, SPACING, popover_card},
@@ -58,7 +57,7 @@ impl DatabasePane {
         // Gather available filter facets from all rows so active filters never hide alternatives.
         let mut root_count = 0usize;
         let mut folder_counts: BTreeMap<String, usize> = BTreeMap::new();
-        let mut kind_counts: BTreeMap<FileKind, usize> = BTreeMap::new();
+        let mut kind_counts: BTreeMap<DocumentKind, usize> = BTreeMap::new();
         for row in self.rows.iter() {
             *kind_counts.entry(row.kind).or_insert(0) += 1;
             if row.folder.is_empty() {
@@ -251,7 +250,7 @@ impl DatabasePane {
                     self.file_picker_kind_filters.len()
                 )
             };
-            let kind_entries: Vec<(Option<FileKind>, String)> = {
+            let kind_entries: Vec<(Option<DocumentKind>, String)> = {
                 let mut v = vec![(None, i18n_db::PICKER_FILTER_ALL_KINDS.get().to_owned())];
                 for (&kind, &count) in &kind_counts {
                     v.push((
@@ -310,7 +309,7 @@ impl DatabasePane {
                             },
                         })
                         .collect();
-                    let keys: Vec<Option<FileKind>> =
+                    let keys: Vec<Option<DocumentKind>> =
                         kind_entries.iter().map(|(k, _)| *k).collect();
                     this.open_dropdown_from_anchor(
                         "db-pick-filter-kind",

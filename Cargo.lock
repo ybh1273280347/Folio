@@ -2650,6 +2650,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-database"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "folio-properties",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "folio-gpui-prototype"
 version = "0.1.0"
 dependencies = [
@@ -2662,6 +2672,7 @@ dependencies = [
  "dunce",
  "folio-ai-tools",
  "folio-canvas",
+ "folio-database",
  "folio-graph",
  "folio-history",
  "folio-inference",

@@ -196,19 +196,19 @@ pub fn picker_add_confirm(count: usize) -> String {
     }
 }
 
-pub fn picker_kind_label(kind: crate::files::FileKind) -> &'static str {
-    use crate::files::FileKind;
+pub fn picker_kind_label(kind: super::model::DocumentKind) -> &'static str {
+    use super::model::DocumentKind;
     match (locale(), kind) {
-        (_, FileKind::Markdown) => "Markdown",
-        (_, FileKind::Pdf) => "PDF",
-        (_, FileKind::Canvas) => "Canvas",
-        (_, FileKind::Drawio) => "Draw.io",
-        (_, FileKind::Html) => "HTML",
-        (Locale::ZhCn, FileKind::Image) => "图片",
-        (Locale::En, FileKind::Image) => "Image",
-        (Locale::ZhCn, FileKind::Text) => "文本 / 代码",
-        (Locale::En, FileKind::Text) => "Text / Code",
-        (_, FileKind::Base) => "Base",
+        (_, DocumentKind::Markdown) => "Markdown",
+        (_, DocumentKind::Pdf) => "PDF",
+        (_, DocumentKind::Canvas) => "Canvas",
+        (_, DocumentKind::Drawio) => "Draw.io",
+        (_, DocumentKind::Html) => "HTML",
+        (Locale::ZhCn, DocumentKind::Image) => "图片",
+        (Locale::En, DocumentKind::Image) => "Image",
+        (Locale::ZhCn, DocumentKind::Text) => "文本 / 代码",
+        (Locale::En, DocumentKind::Text) => "Text / Code",
+        (_, DocumentKind::Base) => "Base",
     }
 }
 

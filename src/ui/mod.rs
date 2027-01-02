@@ -12,6 +12,7 @@ mod input;
 pub(crate) mod loading;
 mod menu;
 mod overlay;
+mod property_pills;
 pub(crate) mod result_popover;
 mod surface;
 
@@ -35,6 +36,7 @@ pub use menu::{
 };
 pub use motion::{FoldClip, MotionPresence, MotionSample, MotionSpec};
 pub use overlay::*;
+pub(crate) use property_pills::{pill_colors, property_type_icon, render_colored_pill};
 pub(crate) use surface::{PANEL_RADIUS, selectable_popover_card};
 pub use surface::{
     popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_horizontal_handle,

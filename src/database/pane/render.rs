@@ -9,7 +9,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DbType, PaneMode};
+use super::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DbType, PaneMode, ViewState};
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
@@ -98,8 +98,8 @@ impl Render for DatabasePane {
         let has_missing_files = is_manual && !self.missing_files.is_empty();
         let header_title = self.document_title();
         let count_text = i18n_db::doc_count_label(
-            self.query_result.filtered_rows,
-            self.query_result.total_rows,
+            self.matched_rows.filtered_rows(),
+            self.matched_rows.total_rows,
         );
 
         let source_capsule = (!is_instant).then(|| {
@@ -637,8 +637,10 @@ impl Render for DatabasePane {
                     }),
             );
 
-        // 3. Table Content + Floating Find Bar + Floating Batch Bar
-        let table_content = self.render_table_view(window, cx);
+        // 3. Active View Content + Floating Find Bar + Floating Batch Bar
+        let table_content = match &self.view_state {
+            ViewState::Table(_) => self.render_table_view(window, cx),
+        };
         let find_bar = self.render_floating_find_bar(db_type, cx);
         if !is_manual || self.selected_rows.is_empty() {
             *self.batch_untrack_bounds.lock().expect("batch untrack bounds") = None;

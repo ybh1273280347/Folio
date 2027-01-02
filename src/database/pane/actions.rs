@@ -13,7 +13,9 @@ use folio_properties::{CellValue, PropertyType, format_number};
 use crate::{
     database::{
         model::{self, BuiltInColumn, ColumnKey},
-        query::{self, ColumnQuickFilter, default_properties_for_new_row, execute_query},
+        query::{
+            self, ColumnQuickFilter, default_properties_for_new_row, project_table, query_rows,
+        },
     },
     i18n::database as i18n_db,
 };
@@ -274,13 +276,20 @@ impl DatabasePane {
         } else {
             Vec::new()
         };
-        self.query_result = execute_query(
+        let view = self.document.active_view();
+        self.matched_rows = query_rows(
             &self.rows,
             &self.document,
-            self.document.active_view(),
+            view,
             &self.search_query,
             &self.quick_filters,
         );
+        match &mut self.view_state {
+            super::ViewState::Table(table) => {
+                table.projection =
+                    project_table(&self.rows, &self.document, view, &self.matched_rows);
+            }
+        }
     }
 
     pub(crate) fn open_column_menu(
@@ -362,27 +371,30 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changed = self
+        let table = self.table_mut();
+        let changed = table
             .selected_cell
             .as_ref()
             .is_none_or(|(p, c, g)| p != &path || c != &col || g != &group);
-        self.selected_cell = Some((path, col, group));
+        table.selected_cell = Some((path, col, group));
         if changed {
-            self.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
+            table.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
     pub(crate) fn clear_selected_cell(&mut self, cx: &mut Context<Self>) {
-        if self.selected_cell.take().is_some() {
-            self.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
+        let table = self.table_mut();
+        if table.selected_cell.take().is_some() {
+            table.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         }
     }
 
-    pub(crate) fn cell_anchor_key(path: &str, col: &ColumnKey, group: &str) -> String {
-        format!("cell:{group:?}:{path}:{}", col.as_str())
+    pub(crate) fn cell_anchor_key(&self, path: &str, col: &ColumnKey, group: &str) -> String {
+        let view_id = &self.document.active_view().id;
+        format!("cell:{view_id}:{group:?}:{path}:{}", col.as_str())
     }
 
     pub(crate) fn start_editing_cell(
@@ -416,7 +428,7 @@ impl DatabasePane {
                 .map(|r| r.cell_value(col, Some(ty)).as_plain_text())
                 .unwrap_or_default(),
         };
-        self.editing_cell = Some((path.to_owned(), col.clone()));
+        self.table_mut().editing_cell = Some((path.to_owned(), col.clone()));
         self.cell_input.update(cx, |input, cx| {
             input.set_value(initial, window, cx);
             input.focus(window, cx);
@@ -437,8 +449,9 @@ impl DatabasePane {
             .unwrap_or_default()
             .to_owned();
         let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
-        self.selected_cell = Some((path.to_owned(), col.clone(), group));
-        self.editing_cell = Some((path.to_owned(), col));
+        let table = self.table_mut();
+        table.selected_cell = Some((path.to_owned(), col.clone(), group));
+        table.editing_cell = Some((path.to_owned(), col));
         self.cell_input.update(cx, |input, cx| {
             input.set_value(initial, window, cx);
             input.focus(window, cx);
@@ -453,7 +466,7 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, col)) = self.editing_cell.take() else {
+        let Some((path, col)) = self.table_mut().editing_cell.take() else {
             return;
         };
         match &col {
@@ -1005,11 +1018,12 @@ impl DatabasePane {
             for path in paths {
                 self.selected_rows.remove(path);
                 if self
+                    .table()
                     .selected_cell
                     .as_ref()
                     .is_some_and(|(p, _, _)| p == path)
                 {
-                    self.selected_cell = None;
+                    self.table_mut().selected_cell = None;
                 }
             }
             self.recompute_query();
@@ -1034,14 +1048,12 @@ impl DatabasePane {
     }
 
     pub(crate) fn convert_auto_to_manual(&mut self, cx: &mut Context<Self>) {
-        let mut captured: Vec<String> = Vec::new();
-        for group in &self.query_result.groups {
-            for &idx in &group.row_indices {
-                if let Some(row) = self.rows.get(idx) {
-                    captured.push(row.path.clone());
-                }
-            }
-        }
+        let captured: Vec<String> = self
+            .matched_rows
+            .row_indices
+            .iter()
+            .filter_map(|&idx| self.rows.get(idx).map(|row| row.path.clone()))
+            .collect();
         self.document.source.mode = model::BaseSourceMode::Manual;
         self.document.source.set_files(captured);
         self.selected_rows.clear();
@@ -1100,7 +1112,7 @@ impl DatabasePane {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        let view_h = self.viewport_size.get().height;
+        let view_h = self.view_state.viewport_size().height;
         let above = view_h > px(0.)
             && self
                 .anchors
@@ -1201,7 +1213,7 @@ impl DatabasePane {
         if flat_rows.is_empty() || cols.is_empty() {
             return;
         }
-        let (cur_r, cur_c) = if let Some((path, col, group)) = &self.selected_cell {
+        let (cur_r, cur_c) = if let Some((path, col, group)) = &self.table().selected_cell {
             let r = flat_rows
                 .iter()
                 .position(|&(idx, key)| self.rows[idx].path == *path && key == group.as_ref())
@@ -1241,7 +1253,7 @@ impl DatabasePane {
 
         if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
             && key == "a"
-            && self.editing_cell.is_none()
+            && self.table().editing_cell.is_none()
             && self.overlay == ActiveOverlay::None
             && !self.new_note_active
             && !self.find_open
@@ -1251,7 +1263,7 @@ impl DatabasePane {
             return;
         }
 
-        if self.editing_cell.is_some() && key == "tab" {
+        if self.table().editing_cell.is_some() && key == "tab" {
             cx.stop_propagation();
             let val = self.cell_input.read(cx).value().to_string();
             self.commit_cell_edit(val, false, window, cx);
@@ -1265,8 +1277,8 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
-            if self.editing_cell.is_some() {
-                self.editing_cell = None;
+            if self.table().editing_cell.is_some() {
+                self.table_mut().editing_cell = None;
                 self.focus_handle.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
@@ -1300,14 +1312,16 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
-            if self.selected_cell.take().is_some() {
+            if self.table_mut().selected_cell.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
                 return;
             }
         }
 
-        if self.editing_cell.is_some() || self.overlay != ActiveOverlay::None || self.new_note_active
+        if self.table().editing_cell.is_some()
+            || self.overlay != ActiveOverlay::None
+            || self.new_note_active
         {
             return;
         }
@@ -1341,7 +1355,7 @@ impl DatabasePane {
                     cx.emit(DatabaseEvent::DeleteFiles { paths });
                     return;
                 }
-                if let Some((path, col, _)) = self.selected_cell.clone() {
+                if let Some((path, col, _)) = self.table().selected_cell.clone() {
                     cx.stop_propagation();
                     match &col {
                         ColumnKey::BuiltIn(BuiltInColumn::Title) if key == "delete" => {
@@ -1365,10 +1379,10 @@ impl DatabasePane {
                 }
             }
             "enter" | "f2" => {
-                if let Some((path, col, group)) = self.selected_cell.clone() {
+                if let Some((path, col, group)) = self.table().selected_cell.clone() {
                     cx.stop_propagation();
                     let ty = self.document.column_type(&col);
-                    let trigger_key = Self::cell_anchor_key(&path, &col, group.as_ref());
+                    let trigger_key = self.cell_anchor_key(&path, &col, group.as_ref());
                     match &col {
                         ColumnKey::BuiltIn(BuiltInColumn::Title) => {
                             if key == "f2" {
@@ -1426,7 +1440,7 @@ impl DatabasePane {
                 }
             }
             "space" => {
-                if let Some((path, col, _)) = self.selected_cell.clone() {
+                if let Some((path, col, _)) = self.table().selected_cell.clone() {
                     cx.stop_propagation();
                     let ty = self.document.column_type(&col);
                     if let ColumnKey::Property(prop_key) = &col
@@ -1455,7 +1469,7 @@ impl DatabasePane {
                     && let Some(ch) = ev.keystroke.key_char.as_deref()
                     && !ch.is_empty()
                     && !ch.chars().all(char::is_control)
-                    && let Some((path, col, _)) = self.selected_cell.clone()
+                    && let Some((path, col, _)) = self.table().selected_cell.clone()
                 {
                     let ty = self.document.column_type(&col);
                     if matches!(col, ColumnKey::Property(_))
