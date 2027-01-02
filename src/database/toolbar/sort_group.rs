@@ -3,10 +3,6 @@
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
-    component::{
-        Sizable,
-        button::{Button, ButtonVariants},
-    },
     prelude::FluentBuilder,
     *,
 };
@@ -209,20 +205,33 @@ impl DatabasePane {
                                     .child(dir_seg(0, i18n_db::SORT_ASC.get(), !desc, false))
                                     .child(dir_seg(1, i18n_db::SORT_DESC.get(), desc, true)),
                             )
-                            .child(
-                                Button::new(SharedString::from(format!("db-s-rm-{idx}")))
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(13.))
-                                    .icon(crate::ui::icon(IconName::Close).size(px(13.)))
+                            .child({
+                                let danger = gpui_kit::rgb(palette.danger);
+                                div()
+                                    .id(SharedString::from(format!("db-s-rm-{idx}")))
+                                    .size(px(24.))
+                                    .rounded(RADIUS.chip)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(muted)
+                                    .hover(move |s| {
+                                        s.bg(palette.danger_surface()).text_color(danger)
+                                    })
+                                    .folio_tooltip(
+                                        "db-popover",
+                                        i18n_db::SORT_DELETE_TOOLTIP.get(),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dropdown = None;
                                         this.current_view_mut().sorts.remove(idx);
                                         this.recompute_query();
                                         this.emit_document_change(cx);
                                         cx.notify();
-                                    })),
-                            ),
+                                    }))
+                                    .child(crate::ui::icon(IconName::Trash).size(px(12.5)))
+                            }),
                     );
                 }
 
